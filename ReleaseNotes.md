@@ -10,6 +10,10 @@
 * Change `GenericMessage` to reject keys named after message headers (`msgID`, `inReplyTo`, `perf`, `recipient`, `sender`, `sentAt`) when sending to a remote container; the message is not relayed, a warning is logged, and `send` returns `false` unless the message was delivered locally
 * Change JSON decoding to reject a Base64 primitive array whose length is not a whole number of elements, or whose `clazz` names a different primitive array type than the field; such a message is now dropped with a warning, where before it was delivered with a truncated or reinterpreted array
 * Bugfix: `null` elements in plain JSON arrays of `float[]` and `double[]` now decode as NaN, as fjage.js sends them, instead of failing the message
+* Deprecate `Message.getJsonCache()` and `setJsonCache()`, which fjåge doesn't use; a cached string goes stale when the message changes
+* Bugfix: A `ParameterRsp` received without `readonly`, as fjagepy sends it, no longer throws a `NullPointerException` from `isReadonly()` and `set()`, and a missing `index` now decodes as -1 instead of 0
+* Bugfix: `Tunnel` now logs and skips a line it can't decode, instead of closing the connection
+* Bugfix: `JsonMessage.addTypeHierarchyAdapter()` and `addTypeAdapterFactory()` are now safe to call while other threads encode or decode messages
 * Bugfix: `TcpHubConnector` no longer discards incoming zero bytes when Telnet mode is disabled
 * Bugfix: JSON messages now keep null fields that follow a nested message, and requests and responses without a message no longer send `"message":null`
 * Bugfix: `TcpHubConnector` in Telnet mode now decodes an escaped `0xFF` byte (`IAC IAC`) as data instead of discarding it and the byte that follows
