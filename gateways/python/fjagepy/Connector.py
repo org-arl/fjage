@@ -1,15 +1,19 @@
 import logging
+import threading
 from abc import ABC, abstractmethod
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, List, Tuple
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
+
+_listeners_lock = threading.Lock()
 
 
 class Connector(ABC):
     """Abstract base class for fjåge transport connectors."""
 
-    _conn_callback: Optional[Callable[[bool], None]] = None
+    # copy-on-write, so notifying never iterates a tuple that is being changed
+    _conn_listeners: Tuple[Callable[[bool], None], ...] = ()
 
     def __init__(self, **kwargs: Any) -> None:
         """ Initialize the connector with any necessary parameters. Subclasses can define their own parameters as needed. """
@@ -55,24 +59,28 @@ class Connector(ABC):
         """Return a string with details about the connector (e.g., host and port)."""
         pass
 
-    def set_connection_callback(self, callback: Optional[Callable[[bool], None]]) -> None:
+    def add_connection_listener(self, listener: Callable[[bool], None]) -> None:
         """
-        Set a callback function to be notified when the connection is established or lost.
+        Add a listener to be notified when the connection is established or lost.
 
         Args:
-            callback: Function that receives True after every successful connect (including
-                reconnects) and False when the connection is lost, or None to clear it.
+            listener: Function that receives True after every successful connect (including
+                reconnects) and False when the connection is lost or closed.
         """
-        if callback is not None and not callable(callback):
-            raise ValueError("callback must be callable")
-        self._conn_callback = callback
+        if not callable(listener):
+            raise ValueError("listener must be callable")
+        with _listeners_lock:
+            self._conn_listeners = self._conn_listeners + (listener,)
+
+    def remove_connection_listener(self, listener: Callable[[bool], None]) -> None:
+        """Remove a listener added with add_connection_listener()."""
+        with _listeners_lock:
+            self._conn_listeners = tuple(cb for cb in self._conn_listeners if cb != listener)
 
     def _notify_connection(self, state: bool) -> None:
-        """Notify the connection callback. Subclasses must call this without holding any lock that send() takes."""
-        callback = self._conn_callback
-        if callback is None:
-            return
-        try:
-            callback(state)
-        except Exception as e:
-            logger.warning(f"Connection callback error: {e}")
+        """Notify the connection listeners. Subclasses must call this without holding any lock that send() takes."""
+        for listener in self._conn_listeners:
+            try:
+                listener(state)
+            except Exception as e:
+                logger.warning(f"Connection listener error: {e}")

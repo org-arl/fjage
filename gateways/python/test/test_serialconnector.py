@@ -72,16 +72,28 @@ def test_serialconnector_reassembles_split_lines(connector):
     assert len(lines) == 1  # incomplete line not delivered
 
 
-def test_serialconnector_connection_callback(connector):
-    """The connection callback should fire on connect and disconnect."""
+def test_serialconnector_connection_listener(connector):
+    """Connection listeners should fire on connect and disconnect."""
     states = []
     collect(connector)
-    connector.set_connection_callback(states.append)
+    connector.add_connection_listener(states.append)
     connector.connect()
     connector.connect()  # already connected, so no second notification
     connector.disconnect()
     assert states == [True, False]
 
+
+def test_serialconnector_multiple_listeners(connector):
+    """Each listener should be notified, and a removed listener should not be."""
+    a, b = [], []
+    collect(connector)
+    connector.add_connection_listener(a.append)
+    connector.add_connection_listener(b.append)
+    connector.connect()
+    connector.remove_connection_listener(b.append)
+    connector.disconnect()
+    assert a == [True, False]
+    assert b == [True]
 
 def test_serialconnector_disconnect(connector):
     """Disconnect should close the port and stop the read thread."""
