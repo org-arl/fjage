@@ -2,6 +2,14 @@
 
 This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** The built-in message classes (`ParameterReq`, `ParameterRsp`, `PutFileReq`, `GetFileReq`, `GetFileRsp`, `DeleteFileReq`, `ShellExecReq`) no longer define their own constructors and take fields as keyword arguments only, e.g. `GetFileReq(filename='a.txt')` instead of `GetFileReq('a.txt')`. Their first two positional arguments are now `in_reply_to_msg` and `perf`, as for `Message`.
+- `Message` subclasses can declare fields as annotated class attributes with defaults (`offset: int = 0`). Each instance gets a copy of these defaults, so custom message classes no longer need an `__init__`.
+- `Message(perf=...)` defaults to `None`, which picks up a class-level `perf` if the class declares one, and otherwise `REQUEST` for classes whose wire name ends in `Req` and `INFORM` for the rest. An explicitly passed `perf` is no longer changed from `INFORM` to `REQUEST` on `Req` classes.
+
 ## [3.1.0] - 2026-12-02
 
 ### Added
