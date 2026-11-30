@@ -327,6 +327,7 @@ def test_message_from_json_rejects_malformed_objects(json_obj):
 class DefaultsReq(Message):
     count: int = 3
     tags: list[str] = []
+    meta: dict[str, list[int]] = {'ids': []}
     note: Optional[str]
 
 
@@ -359,7 +360,9 @@ def test_message_class_mutable_defaults_are_not_shared():
     """Mutable defaults should not leak between instances."""
     a, b = DefaultsReq(), DefaultsReq()
     a.tags.append('x')
+    a.meta['ids'].append(1)
     assert b.tags == []
+    assert b.meta == {'ids': []}
     assert DefaultsReq.tags == []
 
 
@@ -403,6 +406,7 @@ def test_builtin_messages_use_class_defaults():
     assert ParameterReq().requests == []
     rsp = ParameterRsp()
     assert (rsp.index, rsp.values, rsp.perf) == (-1, {}, Performative.INFORM)
+    assert ParameterRsp(values={'x': 1}).parameters() == {'x': 1}
     gfr = GetFileReq(filename='a.txt')
     assert (gfr.filename, gfr.offset, gfr.length, gfr.perf) == ('a.txt', 0, 0, Performative.REQUEST)
     assert GetFileRsp().perf == Performative.INFORM

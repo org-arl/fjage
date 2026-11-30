@@ -104,7 +104,7 @@ class Message:
         self.__clazz__ = _message_clazz(type(self))
         # Fields declared with a class-level default are copied onto the instance
         for name, value in _field_defaults(type(self)).items():
-            setattr(self, name, copy.copy(value))
+            setattr(self, name, copy.deepcopy(value))
         self.msgID = str(UUID7.generate())
         self.perf = (perf or getattr(type(self), 'perf', None)
                      or (Performative.REQUEST if self.__clazz__.endswith('Req') else Performative.INFORM))
@@ -362,8 +362,8 @@ class ParameterReq(Message):
 class ParameterRsp(Message):
     index: int = -1
     values: Optional[dict] = {}
-    param: Optional[str] = None
-    value: Optional[Any] = None
+    param: Optional[str]
+    value: Optional[Any]
 
     def get(self, param:str):# -> Any | AgentID | _GenericObject | dict | Any | None:
         """Get the value of a parameter by name from the response.
