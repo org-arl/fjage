@@ -14,6 +14,9 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 ### Changed
 
 - Requires Python 3.11 or newer. Python 3.9 and 3.10 are end of life.
+- **Breaking:** The built-in message classes (`ParameterReq`, `ParameterRsp`, `PutFileReq`, `GetFileReq`, `GetFileRsp`, `DeleteFileReq`, `ShellExecReq`) no longer define their own constructors and take fields as keyword arguments only, e.g. `GetFileReq(filename='a.txt')` instead of `GetFileReq('a.txt')`. Their first two positional arguments are now `in_reply_to_msg` and `perf`, as for `Message`.
+- `Message` subclasses can declare fields as annotated class attributes with defaults (`offset: int = 0`). Each instance gets a copy of these defaults, so custom message classes no longer need an `__init__`.
+- `Message(perf=...)` defaults to `None`, which picks up a class-level `perf` if the class declares one, and otherwise `REQUEST` for classes whose wire name ends in `Req` and `INFORM` for the rest. An explicitly passed `perf` is no longer changed from `INFORM` to `REQUEST` on `Req` classes.
 - `@message` must be given a fully qualified class name, e.g. `@message('org.example.MyMsg')`. The bare `@message` form is no longer accepted.
 - Incoming messages inflate into a registered class only when their fully qualified `clazz` matches. There is no longer a fallback that matches on the short class name or on names defined in the `fjagepy.Message` module.
 - `Message` subclasses that are not registered now serialize with their Python class name as `clazz` instead of `org.arl.fjage.Message`.

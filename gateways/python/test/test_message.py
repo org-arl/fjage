@@ -1,9 +1,11 @@
 import inspect
 import sys
+from typing import Optional
 
 import pytest
 
 from fjagepy import Gateway, Message, AgentID, Performative, MessageClass, message
+from fjagepy import ParameterReq, ParameterRsp, GetFileReq, GetFileRsp
 
 
 @message('org.arl.fjage.test.DecoratedMessage')
@@ -319,3 +321,92 @@ def test_message_from_json_does_not_reflect_module_classes(monkeypatch):
 def test_message_from_json_rejects_malformed_objects(json_obj):
     """Objects without both clazz and data should remain invalid."""
     assert Message.from_json(json_obj) is None
+
+
+@message('org.arl.fjage.test.DefaultsReq')
+class DefaultsReq(Message):
+    count: int = 3
+    tags: list[str] = []
+    meta: dict[str, list[int]] = {'ids': []}
+    note: Optional[str]
+
+
+@message('org.arl.fjage.test.DefaultsChildReq')
+class DefaultsChildReq(DefaultsReq):
+    count: int = 5
+    extra: bool = True
+
+
+@message('org.arl.fjage.test.InformingReq')
+class InformingReq(Message):
+    perf = Performative.INFORM
+
+
+@message('org.arl.fjage.test.AgreeRsp')
+class AgreeRsp(Message):
+    perf = Performative.AGREE
+
+
+def test_message_class_defaults_become_instance_fields():
+    """Annotated class defaults should be copied onto each instance and serialized."""
+    msg = DefaultsReq(tags=['a'])
+    assert msg.count == 3
+    assert msg.tags == ['a']
+    assert 'note' not in msg.__dict__
+    assert msg.to_json()['data']['count'] == 3
+
+
+def test_message_class_mutable_defaults_are_not_shared():
+    """Mutable defaults should not leak between instances."""
+    a, b = DefaultsReq(), DefaultsReq()
+    a.tags.append('x')
+    a.meta['ids'].append(1)
+    assert b.tags == []
+    assert b.meta == {'ids': []}
+    assert DefaultsReq.tags == []
+
+
+def test_message_class_defaults_are_inherited_and_overridden():
+    """Subclass defaults should override base defaults along the MRO."""
+    msg = DefaultsChildReq()
+    assert (msg.count, msg.tags, msg.extra) == (5, [], True)
+
+
+def test_message_class_defaults_inflate_from_json():
+    """Inflated messages should keep defaults for fields missing on the wire."""
+    msg = Message.from_json({'clazz': 'org.arl.fjage.test.DefaultsReq', 'data': {'count': 7}})
+    assert isinstance(msg, DefaultsReq)
+    assert (msg.count, msg.tags) == (7, [])
+
+
+def test_message_perf_defaults():
+    """perf should come from the argument, then the class, then the class name."""
+    assert DefaultsReq().perf == Performative.REQUEST
+    assert DecoratedMessage().perf == Performative.INFORM
+    assert InformingReq().perf == Performative.INFORM
+    assert AgreeRsp().perf == Performative.AGREE
+    assert DefaultsReq(perf=Performative.INFORM).perf == Performative.INFORM
+    assert AgreeRsp(perf=Performative.REFUSE).perf == Performative.REFUSE
+
+
+def test_message_reply_sets_recipient_and_in_reply_to():
+    """in_reply_to_msg should address the reply to the original sender."""
+    req = DefaultsReq()
+    req.sender = AgentID('client')
+    rsp = AgreeRsp(req, text='done')
+    assert rsp.recipient == req.sender
+    assert rsp.inReplyTo == req.msgID
+    assert rsp.text == 'done'
+
+
+def test_builtin_messages_use_class_defaults():
+    """Built-in messages should keep their documented defaults."""
+    req = ParameterReq(index=2).get('x').get('y')
+    assert (req.index, req.param, req.requests, req.perf) == (2, 'x', [{'param': 'y'}], Performative.REQUEST)
+    assert ParameterReq().requests == []
+    rsp = ParameterRsp()
+    assert (rsp.index, rsp.values, rsp.perf) == (-1, {}, Performative.INFORM)
+    assert ParameterRsp(values={'x': 1}).parameters() == {'x': 1}
+    gfr = GetFileReq(filename='a.txt')
+    assert (gfr.filename, gfr.offset, gfr.length, gfr.perf) == ('a.txt', 0, 0, Performative.REQUEST)
+    assert GetFileRsp().perf == Performative.INFORM

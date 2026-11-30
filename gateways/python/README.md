@@ -128,12 +128,15 @@ gw.close()
 Register your own `Message` subclasses so outgoing JSON uses the correct `clazz` and incoming JSON inflates back into the right Python type. The `@message` decorator is the shortest form:
 
 ```python
+from typing import Optional
+
 from fjagepy import Message, message
 
 
 @message('org.example.CustomReq')
 class CustomReq(Message):
-    pass
+    text: Optional[str] = None
+    tags: list[str] = []
 
 
 outgoing = CustomReq(text='hello')
@@ -145,13 +148,32 @@ assert isinstance(incoming, CustomReq)
 assert incoming.text == 'hello'
 ```
 
-Without a custom `__init__`, the class inherits the default constructor
-`Message(in_reply_to_msg=None, perf=Performative.INFORM, **kwargs)`. Pass message
-fields as keyword arguments. When constructing a reply, `in_reply_to_msg` sets
-`recipient` and `inReplyTo` from the original message. Message classes whose names
-end in `Req` use `Performative.REQUEST` by default.
-
 The decorator requires a fully qualified wire name. Bare `@message` is not supported.
+
+#### Fields and construction
+
+Subclasses need no `__init__` of their own. They inherit the `Message` constructor, `Message(in_reply_to_msg=None, perf=None, **kwargs)`.
+
+* Declare fields as annotated class attributes. Each instance gets its own copy of the default, so mutable defaults such as `[]` are not shared between messages. A field declared without a default (`text: Optional[str]`) is unset until assigned.
+* Pass fields as keyword arguments: `CustomReq(text='hello')`. Fields not declared on the class are accepted too, and are serialized like any other.
+* `in_reply_to_msg` sets `recipient` and `inReplyTo` from the message being replied to.
+* `perf` defaults to a class-level `perf` if the class declares one. Otherwise it is `Performative.REQUEST` for classes whose wire name ends in `Req`, and `Performative.INFORM` for the rest.
+
+```python
+from fjagepy import Performative
+
+
+@message('org.example.CustomRsp')
+class CustomRsp(Message):
+    text: Optional[str] = None
+
+
+rsp = CustomRsp(incoming, Performative.AGREE, text='done')
+assert rsp.inReplyTo == incoming.msgID
+assert rsp.recipient == incoming.sender
+```
+
+A custom `__init__` is still supported for classes that need computed defaults or validation. Call `super().__init__(**kwargs)` from it.
 
 The equivalent programmatic form uses `Gateway.register_message()`:
 
@@ -176,9 +198,7 @@ CustomReq = MessageClass('org.example.CustomReq')
 
 with a normal `Message` subclass registered using `Gateway.register_message()` or `@message`.
 
-Incoming classes that have not been registered are inflated as `Message` instances.
-The received `clazz` and data fields are retained, but fjagepy does not search loaded
-Python modules for a class with the same name.
+Incoming classes that have not been registered are inflated as `Message` instances. The received `clazz` and data fields are retained, but fjagepy does not search loaded Python modules for a class with the same name.
 
 ## Advanced Usage
 
