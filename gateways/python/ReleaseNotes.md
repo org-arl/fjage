@@ -9,7 +9,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 - `DeleteFileReq` message class.
 - `Gateway.register_message(class_name, message_class)` to register a `Message` subclass under a fully qualified wire class name.
 - `serial` optional dependency, so `pip install fjagepy[serial]` installs pyserial for `SerialConnector`.
-- `Connector.set_connection_callback()` to be notified when a connector connects, reconnects or loses its connection. Custom connectors call `self._notify_connection(state)` to support it.
+- `Connector.add_connection_listener()` and `remove_connection_listener()` to be notified when a connector connects, reconnects or loses its connection. Custom connectors call `self._notify_connection(state)` to support it.
 
 ### Changed
 

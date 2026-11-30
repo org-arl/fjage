@@ -70,11 +70,11 @@ def wait_until(cond, timeout=TIMEOUT):
 
 
 def test_connector_reports_connection_changes(server):
-    """The connection callback should fire on connect, loss, reconnect and disconnect."""
+    """Connection listeners should fire on connect, loss, reconnect and disconnect."""
     states = []
     conn = TCPConnector('127.0.0.1', server.port, reconnect_delay=0.1)
     conn.set_receive_callback(lambda lines: None)
-    conn.set_connection_callback(states.append)
+    conn.add_connection_listener(states.append)
     conn.connect()
     server.accept()
     server.drop()
@@ -120,5 +120,5 @@ def test_gateway_close_stops_pending_reconnect(server):
     assert wait_until(lambda: not gw.is_connected())
     gw.close()
     server.sock.settimeout(0.6)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(socket.timeout):
         server.sock.accept()

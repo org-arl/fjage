@@ -101,7 +101,7 @@ class TCPConnector(Connector):
     # Internal methods
 
     def _open(self) -> None:
-        """Open the socket unless already connected or stopped, then notify the connection callback."""
+        """Open the socket unless already connected or stopped, then notify the connection listeners."""
         with self._lock:
             if self._connected or self._stop_event.is_set():
                 return
@@ -187,7 +187,7 @@ class TCPConnector(Connector):
 
     def _attempt_reconnect(self) -> None:
         """Attempt to reconnect with delay, until connected or disconnect() is called."""
-        while True:
+        while self.reconnect_delay >= 0:
             logger.debug(f"Attempting to reconnect in {self.reconnect_delay}s...")
             if self._stop_event.wait(timeout=self.reconnect_delay):
                 break

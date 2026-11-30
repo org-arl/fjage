@@ -91,14 +91,14 @@ class Gateway:
         self.aid = AgentID("gateway-" + str(uuid.uuid4()), owner=self)
         self.connector = connector or TCPConnector(hostname, port, 5 if reconnect else -1)
         self.connector.set_receive_callback(self._msg_rx)
+        # send the watch list on every (re)connect, since the container starts each connection afresh
+        self.connector.add_connection_listener(self._on_connection)
         try :
             self.connector.connect()
         except Exception as e:
             logger.error(f"Failed to connect to {self.connector.__details__()}: {e}")
+            self.connector.disconnect()
             raise e
-        self._update_watch()
-        # restore the watch list on every later (re)connect, since the container starts each connection afresh
-        self.connector.set_connection_callback(self._on_connection)
 
     def send(self, msg: Message) -> None:
         """Sends a message to the fjage container.
