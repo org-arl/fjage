@@ -106,14 +106,12 @@ class Message:
         for name, value in _field_defaults(type(self)).items():
             setattr(self, name, copy.copy(value))
         self.msgID = str(UUID7.generate())
-        self.perf = perf or getattr(type(self), 'perf', None) or Performative.INFORM
+        self.perf = (perf or getattr(type(self), 'perf', None)
+                     or (Performative.REQUEST if self.__clazz__.endswith('Req') else Performative.INFORM))
         self.sender: Optional[AgentID] = None
         self.recipient: Optional[AgentID] = in_reply_to_msg.sender if in_reply_to_msg else None
         self.inReplyTo: Optional[str] = in_reply_to_msg.msgID if in_reply_to_msg else None
         self.sentAt: Optional[int] = None
-
-        if self.__clazz__.endswith('Req') and self.perf == Performative.INFORM:
-            self.perf = Performative.REQUEST
 
         # Set extra kwargs
         for k, v in kwargs.items():
