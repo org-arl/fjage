@@ -6,7 +6,7 @@ title: "Python Gateway"
 
 This Python package provides a `Gateway` class to interact with the fjåge agents. The fjåge agents reside in one or more containers that provide agent management, directory and messaging services. Various containers may run on the same node or on different nodes in a network. This Python `Gateway` class allows the external Python scripts to interact with fjåge agents using an interface implemented in Python. The Python APIs use the package `fjagepy`, which lives in the [gateways/python](https://github.com/org-arl/fjage/tree/master/gateways/python) folder of the fjåge repository and is published on [PyPI](https://pypi.org/project/fjagepy/).
 
-The first step is to install the `fjagepy` package (Python 3.9 or higher required) using:
+The first step is to install the `fjagepy` package (Python 3.11 or higher required) using:
 
 ``` sh
 pip install fjagepy

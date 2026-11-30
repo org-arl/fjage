@@ -120,5 +120,5 @@ def test_gateway_close_stops_pending_reconnect(server):
     assert wait_until(lambda: not gw.is_connected())
     gw.close()
     server.sock.settimeout(0.6)
-    with pytest.raises(socket.timeout):
+    with pytest.raises(TimeoutError):
         server.sock.accept()

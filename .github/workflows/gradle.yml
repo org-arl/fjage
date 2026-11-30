@@ -15,10 +15,9 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        python-version: [3.9]
+        python-version: ['3.11']
         node-version: [24.x]
-        # Ubuntu 26.04 (ubuntu-latest) has no Python 3.9 build
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
     - uses: actions/checkout@v7
       with:
