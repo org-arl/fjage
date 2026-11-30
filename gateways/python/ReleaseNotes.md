@@ -13,6 +13,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 ### Changed
 
+- Requires Python 3.11 or newer. Python 3.9 and 3.10 are end of life.
 - `@message` must be given a fully qualified class name, e.g. `@message('org.example.MyMsg')`. The bare `@message` form is no longer accepted.
 - Incoming messages inflate into a registered class only when their fully qualified `clazz` matches. There is no longer a fallback that matches on the short class name or on names defined in the `fjagepy.Message` module.
 - `Message` subclasses that are not registered now serialize with their Python class name as `clazz` instead of `org.arl.fjage.Message`.

@@ -1,7 +1,7 @@
 # fjåge Gateway in Python (fjagepy)
 
 [![PyPI version](https://img.shields.io/pypi/v/fjagepy.svg)](https://pypi.org/project/fjagepy/)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](../../LICENSE)
 
 `fjagepy` is a Python gateway for the [fjåge](https://github.com/org-arl/fjage) multi-agent system framework. It enables Python applications to seamlessly communicate with fjåge agents over TCP connections, providing a Pythonic interface to the fjåge ecosystem.
@@ -322,7 +322,7 @@ open ../../build/docs/pydocs/index.html
 
 ## Compatibility
 
-- **Python**: 3.9 or higher
+- **Python**: 3.11 or higher
 - **fjåge**: Compatible with fjåge 1.7.x and 2.x
 - **NumPy**: Optional dependency for array support
 - **Operating Systems**: Linux, macOS, Windows
