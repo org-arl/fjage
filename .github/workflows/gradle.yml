@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        python-version: ['3.11']
+        python-version: ['3.10']
         node-version: [24.x]
         os: [ubuntu-latest, windows-latest]
     steps:
