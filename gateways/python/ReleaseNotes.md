@@ -2,7 +2,7 @@
 
 This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
-## [Unreleased]
+## [3.1.0] - 2026-12-02
 
 ### Added
 
@@ -38,8 +38,8 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 ### Changed
 
-- **Breaking:** The `Gateway` `connector` argument now takes a `Connector` instance instead of a class, e.g. `Gateway(connector=SerialConnector('/dev/ttyUSB0', 115200))`. `hostname`, `port` and `reconnect` are ignored when a connector is given.
-- **Breaking:** `TCPConnector` takes `TCPConnector(hostname='localhost', port=1100, reconnect_delay=5)` instead of keyword-only `host`/`port`/`reconnect_delay`, and the `host` attribute is now `hostname`.
+- The `Gateway` `connector` argument now takes a `Connector` instance instead of a class, e.g. `Gateway(connector=SerialConnector('/dev/ttyUSB0', 115200))`. `hostname`, `port` and `reconnect` are ignored when a connector is given.
+- `TCPConnector` takes `TCPConnector(hostname='localhost', port=1100, reconnect_delay=5)` instead of keyword-only `host`/`port`/`reconnect_delay`, and the `host` attribute is now `hostname`.
 - `TCPConnector` and `SerialConnector` validate their constructor arguments more strictly (booleans are rejected as ports, `reconnect_delay` must be finite and at least -1).
 
 ### Fixed
@@ -123,13 +123,13 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 ### Changed
 
-- **Breaking:** The package was rewritten as separate modules (`Gateway`, `AgentID`, `Message`, ...), built from `pyproject.toml`, and requires Python 3.9 or newer.
-- **Breaking:** numpy is no longer a dependency. numpy arrays are still serialized if numpy is installed, but received complex arrays come back as Python lists of `complex` instead of numpy arrays.
-- **Breaking:** `Performative` is now an `Enum`.
-- **Breaking:** `AgentID(name, topic=False, owner=None)`: `is_topic` is now a method, and `get_name()` was added. `str(aid)` now returns `AgentID(name=..., topic=..., owner=...)`.
-- **Breaking:** `Message(in_reply_to_msg=None, perf=INFORM)` takes the original message and sets `recipient` and `inReplyTo` from it, instead of an `inReplyTo` ID. `sender` and `recipient` on received messages are `AgentID` objects.
-- **Breaking:** `send()` returns `None` and raises `ValueError` for anything that is not a `Message`. Sending through an `AgentID` with no owner raises `RuntimeError`.
-- **Breaking:** `receive()` and `request()` default to the gateway timeout (10 s) instead of non-blocking and 1000 ms respectively. The `filter` argument of `receive()` is now `msg_filter` (`filter=` is still accepted).
+- The package was rewritten as separate modules (`Gateway`, `AgentID`, `Message`, ...), built from `pyproject.toml`, and requires Python 3.9 or newer.
+- numpy is no longer a dependency. numpy arrays are still serialized if numpy is installed, but received complex arrays come back as Python lists of `complex` instead of numpy arrays.
+- `Performative` is now an `Enum`.
+- `AgentID(name, topic=False, owner=None)`: `is_topic` is now a method, and `get_name()` was added. `str(aid)` now returns `AgentID(name=..., topic=..., owner=...)`.
+- `Message(in_reply_to_msg=None, perf=INFORM)` takes the original message and sets `recipient` and `inReplyTo` from it, instead of an `inReplyTo` ID. `sender` and `recipient` on received messages are `AgentID` objects.
+- `send()` returns `None` and raises `ValueError` for anything that is not a `Message`. Sending through an `AgentID` with no owner raises `RuntimeError`.
+- `receive()` and `request()` default to the gateway timeout (10 s) instead of non-blocking and 1000 ms respectively. The `filter` argument of `receive()` is now `msg_filter` (`filter=` is still accepted).
 - The gateway's agent name is now `gateway-<uuid>` instead of `PythonGW-<uuid>`.
 - `receive()` without a filter returns the oldest queued message; it used to return the newest. The receive queue holds at most 512 messages and drops the oldest when full.
 - `agent[i]` returns a new `AgentID` instead of changing the index on the shared one.
@@ -141,8 +141,8 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 ### Removed
 
-- **Breaking:** The `perf` argument of `MessageClass()`.
-- **Breaking:** `GenericMessage` is no longer exported from the package.
+- The `perf` argument of `MessageClass()`.
+- `GenericMessage` is no longer exported from the package.
 
 ### Fixed
 
@@ -238,7 +238,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 ### Changed
 
-- **Breaking:** `AgentID(name, is_topic=False, owner=None)` replaces `AgentID(gw, name, is_topic)` and rejects empty names or names starting with `#`. `getAgentID()` returns an `AgentID` instead of a string.
+- `AgentID(name, is_topic=False, owner=None)` replaces `AgentID(gw, name, is_topic)` and rejects empty names or names starting with `#`. `getAgentID()` returns an `AgentID` instead of a string.
 - The `port` argument of `Gateway()` defaults to 1100.
 - The gateway tells the master which agent and topics it wants messages for (`wantsMessagesFor`), so only those are forwarded. It also sends `alive` notifications on connect and close.
 - Received messages are deserialized on arrival, and `receive()` with a class filter also matches subclasses.
@@ -249,9 +249,9 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 ### Removed
 
-- **Breaking:** The `name` argument of `Gateway()`.
-- **Breaking:** `Gateway.shutdown()`; use `close()`.
-- **Breaking:** The `relay` argument of `send()` and the `timeout` argument of `agentForService()`/`agentsForService()`.
+- The `name` argument of `Gateway()`.
+- `Gateway.shutdown()`; use `close()`.
+- The `relay` argument of `send()` and the `timeout` argument of `agentForService()`/`agentsForService()`.
 
 ### Fixed
 
