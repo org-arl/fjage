@@ -24,6 +24,7 @@ import org.junit.Test;
 public class ArrayAdapterFactoryTest {
 
   public static class ArrayMsg extends Message {
+    private static final long serialVersionUID = 1L;
     public byte[] b;
     public short[] s;
     public int[] i;
@@ -33,6 +34,7 @@ public class ArrayAdapterFactoryTest {
   }
 
   public static class TagMsg extends Message {
+    private static final long serialVersionUID = 1L;
     public String tag;
   }
 
