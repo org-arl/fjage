@@ -234,9 +234,6 @@ def test_gateway_resubscribes_after_reconnect(gateway):
     finally:
         pub.tick = False
 
-def test_gateway_cancel_requests_on_disconnect():
-    pass
-
 def test_gateway_request_all_agents(gateway):
     """Gateway should be able to request for all agents from the master container."""
     agents = gateway.agents()
