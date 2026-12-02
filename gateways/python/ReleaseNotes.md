@@ -2,6 +2,13 @@
 
 This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
+## [Unreleased]
+
+### Fixed
+
+- `Gateway.close()` wakes every pending `receive()`, `request()` and directory query on other threads, which return `None` (or their empty default) right away. A `receive()` called after `close()` also returns `None` instead of blocking. Previously a `receive(timeout=Gateway.BLOCKING)` stayed blocked forever, and timed calls waited out their full timeout ([#578](https://github.com/org-arl/fjage/issues/578)).
+- With reconnection disabled, losing the connection wakes pending calls the same way, since no reply can arrive.
+
 ## [3.1.0] - 2026-12-02
 
 ### Added

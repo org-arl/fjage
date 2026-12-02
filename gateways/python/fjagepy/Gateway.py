@@ -86,6 +86,7 @@ class Gateway:
         self._queue = ThreadSafeDeque(maxlen=DEFAULT_MAX_QUEUE_SIZE)
         self._subscriptions:dict[AgentID, bool] = dict()
         self._watch_lock = threading.Lock()
+        self._closed = threading.Event()
         self._timeout = timeout
         self._directory_timeout = directory_timeout
         self.aid = AgentID("gateway-" + str(uuid.uuid4()), owner=self)
@@ -134,21 +135,25 @@ class Gateway:
         if msg_filter is None and 'filter' in kwargs:
             msg_filter = kwargs['filter']
 
+        if self._closed.is_set():
+            return None
         msg = self._retrieve_from_queue(msg_filter)
-        if (msg is not None or timeout == self.NON_BLOCKING):
+        if msg is not None or timeout == self.NON_BLOCKING or self._is_closed():
             return msg
 
         lid = str(UUID7.generate())
-        self._pending_requests[lid] = ChannelFilter(msg_filter)
-        if timeout != self.BLOCKING:
-            msg = self._pending_requests[lid].get(timeout=timeout / 1000)
-            if msg is None:
+        receiver = ChannelFilter(msg_filter)
+        self._pending_requests[lid] = receiver
+        try:
+            # recheck after registering, since _cancel_pending() may have run in between
+            if self._is_closed():
+                return None
+            msg = receiver.get(None if timeout == self.BLOCKING else timeout / 1000)
+            if msg is None and not self._is_closed():
                 logger.warning(f"Receive timeout after {timeout} ms for filter {msg_filter}")
-        else:
-            msg = self._pending_requests[lid].get()
-        if lid in self._pending_requests:
-            del self._pending_requests[lid]
-        return msg
+            return msg
+        finally:
+            self._pending_requests.pop(lid, None)
 
     def request(self, msg: Message, timeout: Optional[int] = None) -> Any:
         """Sends a request message and waits for a reply.
@@ -293,7 +298,16 @@ class Gateway:
         self._queue.clear()
 
     def close(self):
-        """Closes the gateway and disconnects from the fjage container."""
+        """Closes the gateway and disconnects from the fjage container.
+
+        Pending receive(), request() and directory calls on other threads return None
+        (or their empty default) right away, and so does any later receive(). The
+        gateway cannot be used after it is closed. Calling close() again does nothing.
+        """
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        self._cancel_pending()
         if self.is_connected():
             try:
                 self.connector.send('{"alive": false}')  # signal to container that we're disconnecting
@@ -328,6 +342,23 @@ class Gateway:
             return self._queue.popleft()
         else:
             return self._queue.pop_first_matching(lambda m: Gateway.match_filter(filter, m))
+
+    def _is_closed(self) -> bool:
+        """True if the gateway is closed, or has lost its connection with no reconnection to come."""
+        if self._closed.is_set():
+            return True
+        return not self.connector.is_connected() and not self._reconnects()
+
+    def _reconnects(self) -> bool:
+        # connectors without a reconnect_delay are assumed to manage reconnection themselves
+        return getattr(self.connector, 'reconnect_delay', 0) >= 0
+
+    def _cancel_pending(self) -> None:
+        """Wakes every pending receive and directory call, which then return None."""
+        for receiver in self._pending_requests.pop_all():
+            receiver.cancel()
+        for chan in self._pending_actions.pop_all():
+            chan.put(None)
 
     def _send_receivers(self, msg: Message) -> bool:
         receiver = self._pending_requests.pop_first(lambda _, r: r.tryput(msg))
@@ -405,17 +436,19 @@ class Gateway:
         if not isinstance(timeout, int):
             raise ValueError("timeout must be an integer")
 
-        self._pending_actions[json_msg.id] = OneShotChannel[JSONMessage]()
-        self._msg_tx(json_msg)
-        if timeout != self.BLOCKING:
-            msg = self._pending_actions[json_msg.id].get(timeout=timeout / 1000)
-            if msg is None:
+        chan = OneShotChannel[JSONMessage]()
+        self._pending_actions[json_msg.id] = chan
+        try:
+            self._msg_tx(json_msg)
+            # check after registering, since _cancel_pending() may have run in between
+            if self._is_closed():
+                return None
+            msg = chan.get(None if timeout == self.BLOCKING else timeout / 1000)
+            if msg is None and not self._is_closed():
                 logger.warning(f"Request timeout after {timeout} ms for action {json_msg.action}")
-        else:
-            msg = self._pending_actions[json_msg.id].get()
-        if json_msg.id in self._pending_actions:
-            del self._pending_actions[json_msg.id]
-        return msg
+            return msg
+        finally:
+            self._pending_actions.pop(json_msg.id, None)
 
     def _update_watch(self):
         # serialized, since a reconnect may replay the watch list while subscribe() updates it
@@ -428,6 +461,9 @@ class Gateway:
     def _on_connection(self, connected: bool) -> None:
         if connected:
             self._update_watch()
+        elif not self._reconnects():
+            # the connection is gone for good, so nothing pending can be answered
+            self._cancel_pending()
 
     def isConnected(self) -> bool:
         """ Java style method name for is_connected()
@@ -491,6 +527,9 @@ class ChannelFilter:
 
     def get(self, timeout: Optional[float] = None) -> Optional[Message]:
         return self.channel.get(timeout)
+
+    def cancel(self) -> None:
+        self.channel.put(None)
 
     def tryput(self, msg: Message) -> bool:
         if Gateway.match_filter(self.msg_filter, msg):
@@ -616,6 +655,17 @@ class ThreadSafeDict(MutableMapping):
     def __len__(self):
         with self._lock:
             return len(self._dict)
+
+    def pop(self, k, *default):
+        with self._lock:
+            return self._dict.pop(k, *default)
+
+    def pop_all(self) -> list:
+        """Remove all items and return their values."""
+        with self._lock:
+            values = list(self._dict.values())
+            self._dict.clear()
+            return values
 
     def safe_iter(self, predicate):
         """Traverse and remove items matching predicate."""
