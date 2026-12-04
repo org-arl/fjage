@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.logging.Level;
@@ -219,13 +220,19 @@ public class Agent implements Runnable, TimestampProvider, Messenger {
    * @param millis timeout in milliseconds
    */
   protected void block(long millis) {
+    // the timer may fire before block() starts waiting, so latch its expiry
+    // and check it under the monitor, or its wake-up would be lost
+    AtomicBoolean expired = new AtomicBoolean();
     platform.schedule(new TimerTask() {
         @Override
         public void run() {
+          expired.set(true);
           wake();
         }
       }, millis);
-    block();
+    synchronized (this) {
+      if (!expired.get()) block();
+    }
   }
 
   /**

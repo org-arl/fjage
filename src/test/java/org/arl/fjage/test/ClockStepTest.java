@@ -309,6 +309,35 @@ public class ClockStepTest {
     assertNotNull("receive() returned before the message arrived", msg.get());
   }
 
+  @Test(timeout = 5000)
+  public void testDelaySurvivesTimerFiringBeforeWait() throws InterruptedException {
+    // a timer that fires before the agent starts waiting must still end the delay
+    platform = new SteppedClockPlatform() {
+      @Override
+      public void schedule(TimerTask task, long millis) {
+        Thread t = new Thread(task);
+        t.start();
+        try {
+          t.join();
+        } catch (InterruptedException ex) {
+          Thread.currentThread().interrupt();
+        }
+      }
+    };
+    CountDownLatch done = new CountDownLatch(1);
+    new Container(platform).add("a", new Agent() {
+      @Override
+      protected void init() {
+        add(new OneShotBehavior(() -> {
+          delay(50);
+          done.countDown();
+        }));
+      }
+    });
+    platform.start();
+    assertTrue("delay() did not return", done.await(4, SECONDS));
+  }
+
   @Test
   public void testSimulatorNanoTimeUnits() throws InterruptedException {
     CountDownLatch done = new CountDownLatch(1);
