@@ -160,6 +160,11 @@ class AgentID:
     def __hash__(self) -> int:
         return hash(self.to_json())
 
+    def __deepcopy__(self, memo) -> "AgentID":
+        # An AgentID is a reference to an agent. Copying it must not copy its owner
+        # gateway, or reach __getattr__, which would read a parameter of the agent.
+        return self
+
     def __str__(self) -> str:
         """Gets a string representation of the agent id.
 

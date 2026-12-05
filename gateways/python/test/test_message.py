@@ -1,6 +1,6 @@
 import inspect
 import sys
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 
@@ -410,3 +410,82 @@ def test_builtin_messages_use_class_defaults():
     gfr = GetFileReq(filename='a.txt')
     assert (gfr.filename, gfr.offset, gfr.length, gfr.perf) == ('a.txt', 0, 0, Performative.REQUEST)
     assert GetFileRsp().perf == Performative.INFORM
+
+
+def test_message_class_defaults_do_not_evaluate_annotations():
+    """Class defaults should work when an annotation names a type that is not defined at runtime."""
+    if sys.version_info < (3, 14):
+        pytest.skip('annotations are evaluated when the class is defined before Python 3.14')
+
+    class LazyAnnotationMessage(Message):
+        gw: Optional[UndefinedGateway] = None  # type: ignore[name-defined] # noqa: F821
+
+    assert LazyAnnotationMessage().gw is None
+
+
+def test_message_class_defaults_keep_fields_set_before_super_init():
+    """A subclass __init__ that sets a field before calling super().__init__() should keep it."""
+    class EarlySetMessage(Message):
+        count: int = 1
+
+        def __init__(self, count=5, **kwargs):
+            self.count = count
+            super().__init__(**kwargs)
+
+    assert EarlySetMessage(count=9).count == 9
+    assert EarlySetMessage().count == 5
+
+
+def test_message_custom_init_passes_reply_and_perf_through():
+    """The custom __init__ pattern documented in the README should keep reply fields and perf."""
+    class TrimmedRsp(Message):
+        text: Optional[str] = None
+
+        def __init__(self, in_reply_to_msg=None, perf=None, text=None, **kwargs):
+            super().__init__(in_reply_to_msg, perf, **kwargs)
+            self.text = text.strip() if text else text
+
+    req = DefaultsReq()
+    req.sender = AgentID('client')
+    rsp = TrimmedRsp(req, Performative.AGREE, text=' done ')
+    assert (rsp.text, rsp.recipient, rsp.inReplyTo, rsp.perf) == ('done', req.sender, req.msgID, Performative.AGREE)
+
+
+@pytest.mark.parametrize('field', ['msgID', 'sender', 'recipient', 'inReplyTo', 'sentAt'])
+def test_message_rejects_class_defaults_for_reserved_fields(field):
+    """Fields set by Message.__init__ cannot be given class defaults."""
+    with pytest.raises(TypeError, match=f'{field} is set by Message'):
+        type('ReservedFieldMessage', (Message,), {'__annotations__': {field: Any}, field: None})
+
+
+def test_message_allows_class_level_perf():
+    """perf is the one Message field a subclass may give a class default."""
+    class AnnotatedPerfMessage(Message):
+        perf: Performative = Performative.AGREE
+
+    assert AnnotatedPerfMessage().perf == Performative.AGREE
+
+
+def test_message_agentid_class_default_is_not_copied():
+    """AgentID defaults should be shared references, not deep copies."""
+    class TargetedMessage(Message):
+        target: AgentID = AgentID('phy')
+
+    assert TargetedMessage().target is TargetedMessage.target
+
+
+@pytest.mark.parametrize('make', [
+    lambda: GetFileReq('a.txt'),
+    lambda: ParameterReq(5),
+    lambda: GetFileReq(''),
+])
+def test_message_rejects_positional_fields(make):
+    """Old positional field arguments should fail with a pointer to keyword arguments."""
+    with pytest.raises(TypeError, match='in_reply_to_msg must be a Message.*keyword arguments'):
+        make()
+
+
+def test_message_rejects_non_performative_perf():
+    """perf must be a Performative."""
+    with pytest.raises(TypeError, match='perf must be a Performative.*keyword arguments'):
+        GetFileReq(None, 0)

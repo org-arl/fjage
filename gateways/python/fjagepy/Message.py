@@ -3,8 +3,9 @@ from __future__ import annotations
 import copy
 import logging
 import keyword
+import sys
 import warnings
-from typing import Callable, Optional, Any, Dict, TYPE_CHECKING, get_type_hints
+from typing import Callable, ClassVar, Iterable, Optional, Any, Dict, TYPE_CHECKING, get_type_hints
 
 from .AgentID import AgentID
 from .Performative import Performative
@@ -71,14 +72,15 @@ def _message_clazz(class_: type["Message"]) -> str:
         return "org.arl.fjage.Message"
     return class_.__name__
 
-def _field_defaults(class_: type) -> Dict[str, Any]:
-    """Class-level defaults for annotated fields, collected along the MRO."""
-    defaults: Dict[str, Any] = {}
-    for klass in reversed(class_.__mro__):
-        for name in getattr(klass, '__annotations__', {}):
-            if not name.startswith('_') and name in klass.__dict__:
-                defaults[name] = klass.__dict__[name]
-    return defaults
+# Fields set by Message.__init__ itself, which subclasses cannot give class defaults
+_RESERVED_FIELDS = ('msgID', 'sender', 'recipient', 'inReplyTo', 'sentAt')
+
+def _own_annotation_names(class_: type) -> Iterable[str]:
+    """Names of the fields annotated on the class itself, without evaluating the annotations."""
+    if sys.version_info >= (3, 14):
+        import annotationlib
+        return annotationlib.get_annotations(class_, format=annotationlib.Format.FORWARDREF)
+    return class_.__dict__.get('__annotations__', {})
 
 def _instantiate_message(class_: type["Message"]) -> "Message":
     try:
@@ -98,13 +100,32 @@ class Message:
     inReplyTo: Optional[str]
     sentAt: Optional[int]
     __clazz__: str
+    __field_defaults__: ClassVar[Dict[str, Any]] = {}
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        for name in _RESERVED_FIELDS:
+            if name in cls.__dict__:
+                raise TypeError(f"{cls.__name__}.{name} is set by Message and cannot have a class default")
+        defaults = dict(getattr(cls, '__field_defaults__', {}))
+        for name in _own_annotation_names(cls):
+            if not name.startswith('_') and name in cls.__dict__:
+                defaults[name] = cls.__dict__[name]
+        cls.__field_defaults__ = defaults
 
     def __init__(self, in_reply_to_msg: Optional["Message"] = None,
                  perf: Optional[Performative] = None, **kwargs):
+        if in_reply_to_msg is not None and not isinstance(in_reply_to_msg, Message):
+            raise TypeError(f"in_reply_to_msg must be a Message, not {type(in_reply_to_msg).__name__}. "
+                            "Pass message fields as keyword arguments.")
+        if perf is not None and not isinstance(perf, Performative):
+            raise TypeError(f"perf must be a Performative, not {type(perf).__name__}. "
+                            "Pass message fields as keyword arguments.")
         self.__clazz__ = _message_clazz(type(self))
-        # Fields declared with a class-level default are copied onto the instance
-        for name, value in _field_defaults(type(self)).items():
-            setattr(self, name, copy.deepcopy(value))
+        # Copy class-level field defaults onto the instance, unless a subclass __init__ already set them
+        for name, value in type(self).__field_defaults__.items():
+            if _normalize_field_name(name) not in self.__dict__:
+                setattr(self, name, copy.deepcopy(value))
         self.msgID = str(UUID7.generate())
         self.perf = (perf or getattr(type(self), 'perf', None)
                      or (Performative.REQUEST if self.__clazz__.endswith('Req') else Performative.INFORM))

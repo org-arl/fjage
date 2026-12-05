@@ -158,6 +158,7 @@ Subclasses need no `__init__` of their own. They inherit the `Message` construct
 * Pass fields as keyword arguments: `CustomReq(text='hello')`. Fields not declared on the class are accepted too, and are serialized like any other.
 * `in_reply_to_msg` sets `recipient` and `inReplyTo` from the message being replied to.
 * `perf` defaults to a class-level `perf` if the class declares one. Otherwise it is `Performative.REQUEST` for classes whose wire name ends in `Req`, and `Performative.INFORM` for the rest.
+* `msgID`, `sender`, `recipient`, `inReplyTo` and `sentAt` are reserved. They are set by `Message` itself, and giving one a class default raises `TypeError`.
 
 ```python
 from fjagepy import Performative
@@ -173,7 +174,17 @@ assert rsp.inReplyTo == incoming.msgID
 assert rsp.recipient == incoming.sender
 ```
 
-A custom `__init__` is still supported for classes that need computed defaults or validation. Call `super().__init__(**kwargs)` from it.
+A custom `__init__` is still supported for classes that need computed defaults or validation. Pass `in_reply_to_msg`, `perf` and any other keyword arguments through to `super().__init__()`, or replies lose their `recipient` and `inReplyTo` and the performative falls back to the default:
+
+```python
+@message('org.example.TrimmedRsp')
+class TrimmedRsp(Message):
+    text: Optional[str] = None
+
+    def __init__(self, in_reply_to_msg=None, perf=None, text=None, **kwargs):
+        super().__init__(in_reply_to_msg, perf, **kwargs)
+        self.text = text.strip() if text else text
+```
 
 The equivalent programmatic form uses `Gateway.register_message()`:
 
