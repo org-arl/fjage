@@ -4,7 +4,6 @@ import copy
 import logging
 import keyword
 import sys
-import warnings
 from typing import Callable, ClassVar, Iterable, Optional, Any, Dict, TYPE_CHECKING, get_type_hints
 
 from .AgentID import AgentID
@@ -245,38 +244,6 @@ class GenericMessage(Message):
         super().__init__()
         self.__clazz__ = "org.arl.fjage.GenericMessage"
 
-
-def MessageClass(name: str, parent: type[Message] = Message) -> type[Message]:
-    """Creates an unqualified message class based on a fully qualified name.
-
-    Deprecated. Use :py:meth:`Gateway.register_message` or :py:func:`message` instead.
-
-    Args:
-        name : fully qualified name of the message class
-        parent : parent class to inherit from. Defaults to :py:class:`Message`.
-
-    Returns:
-        A new subclass of Message with the given name.
-    """
-
-    warnings.warn(
-        "MessageClass is deprecated and will be removed in a future version. "
-        "Use Gateway.register_message or the @message decorator instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
-
-    sname = name.split('.')[-1]
-
-    def __init__(self, **kwargs):
-        parent.__init__(self)
-        self.__clazz__ = name
-        if name.endswith('Req'):
-            self.perf = Performative.REQUEST
-        _update_attributes(self, kwargs)
-
-    class_ = type(sname, (parent,), {"__init__": __init__})
-    return register_message(name, class_)
 
 def message(class_name: str) -> Callable[[type[Message]], type[Message]]:
     """Decorator to register a Message subclass for JSON inflation.

@@ -199,15 +199,7 @@ class CustomReq(Message):
 Gateway.register_message('org.example.CustomReq', CustomReq)
 ```
 
-`MessageClass` is deprecated. Replace code such as:
-
-```python
-from fjagepy import MessageClass
-
-CustomReq = MessageClass('org.example.CustomReq')
-```
-
-with a normal `Message` subclass registered using `Gateway.register_message()` or `@message`.
+`MessageClass` has been removed. Replace `CustomReq = MessageClass('org.example.CustomReq')` with a `Message` subclass registered using `@message` or `Gateway.register_message()`.
 
 Incoming classes that have not been registered are inflated as `Message` instances. The received `clazz` and data fields are retained, but fjagepy does not search loaded Python modules for a class with the same name.
 

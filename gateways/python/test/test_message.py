@@ -4,7 +4,7 @@ from typing import Any, Optional
 
 import pytest
 
-from fjagepy import Gateway, Message, AgentID, Performative, MessageClass, message
+from fjagepy import Gateway, Message, AgentID, Performative, message
 from fjagepy import ParameterReq, ParameterRsp, GetFileReq, GetFileRsp
 
 
@@ -123,12 +123,11 @@ def test_register_message_is_not_exported_from_fjagepy():
     assert not hasattr(fjagepy, 'register_message')
 
 
-def test_messageclass_is_deprecated():
-    """MessageClass should remain available during the deprecation period."""
-    with pytest.warns(DeprecationWarning, match='Use Gateway.register_message or the @message decorator'):
-        DeprecatedMessage = MessageClass('org.arl.fjage.test.DeprecatedMessage')
+def test_messageclass_is_removed():
+    """MessageClass was removed in favour of @message and Gateway.register_message."""
+    import fjagepy
 
-    assert isinstance(DeprecatedMessage(), DeprecatedMessage)
+    assert not hasattr(fjagepy, 'MessageClass')
 
 
 def test_message_encode_numpy_array():

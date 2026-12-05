@@ -10,6 +10,10 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 - `Message` subclasses can declare fields as annotated class attributes with defaults (`offset: int = 0`). Each instance gets a deep copy of these defaults, so custom message classes no longer need an `__init__`. `msgID`, `sender`, `recipient`, `inReplyTo` and `sentAt` are reserved, and giving one a class default raises `TypeError`.
 - `Message(perf=...)` defaults to `None`, which picks up a class-level `perf` if the class declares one, and otherwise `REQUEST` for classes whose wire name ends in `Req` and `INFORM` for the rest. An explicitly passed `perf` is no longer changed from `INFORM` to `REQUEST` on `Req` classes.
 
+### Removed
+
+- **Breaking:** `MessageClass()`, deprecated in 3.1.0. Use a `Message` subclass registered with `@message` or `Gateway.register_message()` instead.
+
 ## [3.1.0] - 2026-12-02
 
 ### Added
