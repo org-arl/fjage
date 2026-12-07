@@ -26,7 +26,7 @@ importers:
         version: 16.0.3(rollup@4.68.8)
       '@rollup/plugin-terser':
         specifier: ^1.0.2
-        version: 1.0.2(rollup@4.68.8)
+        version: 1.1.0(rollup@4.68.8)
       '@types/node':
         specifier: ^26.6.5
         version: 26.6.11
@@ -337,11 +337,11 @@ packages:
       rollup:
         optional: true
 
-  '@rollup/plugin-terser@1.0.2':
-    resolution: {integrity: sha512-+UihHnuLnQDQ/9wog7ym+7oawCXkjTIo0WwkK7s//0mkktTN0VhYk6fGVxH+NtGzW064w5RCGgreMDxRVhHCzw==}
+  '@rollup/plugin-terser@1.1.0':
+    resolution: {integrity: sha512-b6C6M5XyeKyMe+gmoquyRmrKEmaBfgHO1A/Z5NHDV060ECJEfmi4XV/7UuPm2UcT9IHmB65l0Hmi7ZZYSPRAtA==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
-      rollup: ^2.0.0||^3.0.0||^4.0.0
+      rollup: ^2.0.0||^3.0.0||^4.0.0||^5.0.0
     peerDependenciesMeta:
       rollup:
         optional: true
@@ -2207,7 +2207,7 @@ snapshots:
     optionalDependencies:
       rollup: 4.68.8
 
-  '@rollup/plugin-terser@1.0.2(rollup@4.68.8)':
+  '@rollup/plugin-terser@1.1.0(rollup@4.68.8)':
     dependencies:
       serialize-javascript: 7.1.2
       smob: 1.6.2
