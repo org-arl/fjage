@@ -16,15 +16,9 @@ Gateways report failures with the following error types. Languages with exceptio
 | `ConnectionLostError` | An established connection fails and the operation cannot complete, either because the gateway will not reconnect or because fail-fast on disconnect is enabled. |
 | `ProtocolError` | A response arrives but is not of the expected type, for example a `ParameterReq` answered by something other than a `ParameterRsp`. |
 
-A timeout in `receive()` or `request()` is not an error. These methods return `null` (or the language equivalent, such as `None` in Python or `nothing` in Julia) when no message arrives in time. JavaScript must use `null`, not `undefined`.
+A timeout in `receive()` or `request()` is not an error. These methods return `null`, or the language's equivalent, when no message arrives in time.
 
-Language mappings:
-
-- Java: subclasses of the existing `FjageException`.
-- Python: `FjageTimeoutError` also subclasses the built-in `TimeoutError`; `GatewayClosedError`, `ConnectionFailedError` and `ConnectionLostError` also subclass the built-in `ConnectionError`.
-- JavaScript: subclasses of `Error` with `name` set to the error type.
-- Julia: exception types with the same names.
-- Languages without exceptions must report these errors through their native mechanism, such as status codes or result types. Each gateway documents its own representation.
+Languages without exceptions must report these errors through their native mechanism, such as status codes or result types. How each language represents the error types, `null` and the other details of this contract is recorded in [LanguageMappings.md](LanguageMappings.md).
 
 ### Timeouts
 
@@ -301,9 +295,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Gateways may offer property access as a shorthand for `get()` and `set()`, with the parameter name as the property name and the index as the array index, for example `agent.property[index]` and `agent.property[index] = value`.
 - Property access is a convenience and may keep returning `null` on timeout or error instead of throwing. Some languages cannot return the agent-reported value from an assignment. Code that needs the error behavior or the reported value must call `get()` or `set()`.
-- Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language.
-- Python: names starting with `_` (this covers dunder methods and IPython/Jupyter display hooks such as `_repr_html_`), so that `hasattr()` and `getattr()` with a default keep working.
-- JavaScript: symbol keys and `then`, which must read as `undefined`, so that awaiting an AgentID does not send a request and still resolves to the AgentID.
+- Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language. The reserved names for each language are listed in [LanguageMappings.md](LanguageMappings.md).
 
 ### Notes
 
