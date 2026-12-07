@@ -24,7 +24,12 @@ Language mappings:
 - Python: `FjageTimeoutError` also subclasses the built-in `TimeoutError`; `GatewayClosedError`, `ConnectionFailedError` and `ConnectionLostError` also subclass the built-in `ConnectionError`.
 - JavaScript: subclasses of `Error` with `name` set to the error type.
 - Julia: exception types with the same names.
-- C: functions return an `int` status and deliver results through pointer arguments. The status is `FJAGE_OK` (`0`) on success, or one of the negative codes `FJAGE_ERR_TIMEOUT`, `FJAGE_ERR_CLOSED`, `FJAGE_ERR_CONNECTION_FAILED`, `FJAGE_ERR_CONNECTION_LOST` or `FJAGE_ERR_PROTOCOL`. Where another language returns `null` on timeout, the C function returns `FJAGE_OK` and sets the result to `NULL`. For example, `int fjage_request(fjage_gw_t gw, const fjage_msg_t request, long timeout, fjage_msg_t* response)`.
+- Languages without exceptions must report these errors through their native mechanism, such as status codes or result types. Each gateway documents its own representation.
+
+### Timeouts
+
+- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. Operations that send a request send it even when the timeout is 0.
+- Default timeouts may be configured at the gateway level. The _AgentID_ convenience methods (`request()`, `<<`, `get()`, `set()`) use the gateway's default request timeout.
 
 ### Connection state
 
@@ -44,9 +49,10 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-- The gateway makes a single attempt to connect to the master container. If it fails, the gateway closes. A target that does not exist is not retried.
+- The gateway makes a single attempt to connect to the master container. The attempt succeeds when the transport is open, for example when a TCP connection is established or a serial port is opened. If it fails, the gateway closes. A target that does not exist is not retried.
 - Automatic reconnection, if supported, applies only after the first connection has succeeded.
 - While connecting or reconnecting, `send()` queues outgoing messages. The queue may be bounded. When a bounded queue is full, the oldest message is dropped and a warning is logged. The queue is discarded when the gateway closes.
+- `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default and end with their normal timeout result. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
 - When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. After that, `send()` returns `false` and every other operation throws `GatewayClosedError`.
 
@@ -59,7 +65,7 @@ This error handling contract is new. Gateways adopt it in their next major relea
 | JavaScript | Pending, next major release. |
 | Python | Pending, next major release. |
 | Java | Pending. Requires changes to `AgentID.get()`/`set()` and the `SlaveContainer` directory queries, which agents also use, so it needs a fjåge major release. |
-| C | Pending, including the `fjage_close()`/`fjage_free()` split. |
+| C | Pending. |
 | Julia | Pending. |
 
 Until a gateway conforms, it may return `null` or an empty value on timeout instead of throwing.
@@ -93,7 +99,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Creates a gateway connecting to the master container specified by the arguments.
 - Must accept `String hostname, Int port` arguments for TCP connections.
 - May support `String devname, Int baud, String settings` arguments if serial connections are supported.
-- Must make a single attempt to connect to the master container. If it fails, the gateway closes and the failure is reported as `ConnectionFailedError`: thrown from the constructor in synchronous languages, or through `ready` in asynchronous languages. In C, the constructor returns `NULL`.
+- Must make a single attempt to connect to the master container. If it fails, the gateway closes and the failure is reported as `ConnectionFailedError`: thrown from the constructor in synchronous languages, or through `ready` in asynchronous languages.
 - May reconnect automatically if an established connection to the master container fails. See [Connection state](#connection-state).
 - Must NOT set the message's `sentAt` field. The container populates this field when it receives the message.
 - Must respond to JSON message `{"alive": true}` from the master container with `{"alive": true}` as soon as possible to indicate that the gateway is alive.
@@ -103,6 +109,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Required in languages where the gateway connects asynchronously, such as JavaScript.
 - Resolves once the first connection to the master container succeeds.
 - Rejects with `ConnectionFailedError` if the first connection attempt fails.
+- Rejects with `GatewayClosedError` if the gateway is closed before the first connection succeeds.
 - Messages sent before `ready` resolves are queued. If the connection fails, they are discarded.
 
 ### `getAgentID()` :: Void -> AgentID
@@ -113,17 +120,16 @@ If a gateway's agent name collides with an existing agent known to the master, t
 ### `close()` :: Void -> Void
 
 - Closes the _Gateway_.
-- Must send a `{"alive": false}` message to the master container before closing.
+- Must send a `{"alive": false}` message to the master container before closing, if connected.
 - Must wake every pending operation, which then fails with `GatewayClosedError`.
 - Must discard any queued outgoing messages.
 - After closing, `send()` must return `false` and every other operation must throw `GatewayClosedError`.
-- In C, `fjage_close()` closes the gateway but does not release it. `fjage_free()` releases the gateway and must be called only after no other thread is using it.
 
 ### `send()` :: Message -> Boolean
 
 - Sends a _Message_ to the recipient indicated in the message.
 - Must not block.
-- Must return `true` if the message was written to the transport or queued while connecting or reconnecting.
+- Must return `true` if the message was accepted for transmission: written to the transport, buffered by it, or queued while connecting or reconnecting.
 - Must return `false` only if the gateway is closed.
 - `true` does not guarantee delivery.
 
@@ -260,13 +266,13 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 ### `request()` :: Message -> Message
 
-- Sends a request to the agent represented by this ID and waits for a response, with a timeout of 1000 milliseconds.
+- Sends a request to the agent represented by this ID and waits for a response, using the gateway's default request timeout (1000 milliseconds unless configured).
 - Convenience method that sends a _Message_ to the agent represented by this ID and waits for a response.
 - Optional if the language doesn't support self-referencing.
 
 ### `<<` :: Message -> Message
 
-- Sends a request to the agent represented by this ID and waits for a response, with a timeout of 1000 milliseconds.
+- Sends a request to the agent represented by this ID and waits for a response, using the gateway's default request timeout (1000 milliseconds unless configured).
 - Optional if the language doesn't support operator overloading.
 - Overloads the left shift operator.
 - Convenience method that sends a _Message_ to the agent represented by this ID and waits for a response.
@@ -276,26 +282,28 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Gets a parameter value from the agent that the AgentID refers to.
 - Convenience method that replaces sending a ParameterReq to get a parameter from an agent.
-- If `name` is `null`, must return all parameters on the agent, as `ParameterReq` does.
-- May be implemented as a property getter on the AgentID object, with the parameter name as the property name and the index as the array index, for example `agent.property[index]`.
+- If `name` is `null`, must return all parameters reported by the agent, as `ParameterReq` does, or an empty collection if the agent reports none.
+- Must be provided as a method. Gateways may also offer property access as a shorthand. See [Dynamic parameter access](#dynamic-parameter-access).
 - May accept an optional timeout. If not specified, must use the gateway's default request timeout (1000 milliseconds unless configured).
-- Must return `null` if the agent responds with a `ParameterRsp` that does not contain the parameter, which means the agent has no such parameter.
-- Must throw `FjageTimeoutError` if no response arrives within the timeout. An agent that does not handle `ParameterReq` never responds, so this is also the result for such agents.
+- Must return `null` if the agent responds with a `ParameterRsp` that does not contain the parameter, meaning the agent reported no value for it.
+- Must throw `FjageTimeoutError` if no response arrives within the timeout. This includes agents that do not respond to `ParameterReq` at all.
 - Must throw `ProtocolError` if the response is not a `ParameterRsp`.
 
 ### `set()` :: String name, Object value, (Int index), (Int timeout) -> Object
 
 - Sets a parameter value on the agent that the AgentID refers to.
 - Convenience method that replaces sending a ParameterReq to set a parameter on an agent.
-- May be implemented as a property setter on the AgentID object, with the parameter name as the property name and the index as the array index, for example `agent.property[index] = value`.
+- Must be provided as a method. Gateways may also offer property assignment as a shorthand. See [Dynamic parameter access](#dynamic-parameter-access).
 - Must return the value reported by the agent in its response. This may differ from the requested value, for example when the parameter is read-only or the agent adjusts the value. Callers that care must compare the two.
 - Timeout, `null` and error behavior is the same as for `get()`.
 
 ### Dynamic parameter access
 
-- Gateways that implement `get()` and `set()` as property access must not send a request for names reserved by the language or its tooling. For those names, they must raise the language's normal missing-attribute error.
+- Gateways may offer property access as a shorthand for `get()` and `set()`, with the parameter name as the property name and the index as the array index, for example `agent.property[index]` and `agent.property[index] = value`.
+- Property access is a convenience and may keep returning `null` on timeout or error instead of throwing. Some languages cannot return the agent-reported value from an assignment. Code that needs the error behavior or the reported value must call `get()` or `set()`.
+- Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language.
 - Python: names starting with `_` (this covers dunder methods and IPython/Jupyter display hooks such as `_repr_html_`), so that `hasattr()` and `getattr()` with a default keep working.
-- JavaScript: symbol keys and `then`, so that awaiting an AgentID does not send a request.
+- JavaScript: symbol keys and `then`, which must read as `undefined`, so that awaiting an AgentID does not send a request and still resolves to the AgentID.
 
 ### Notes
 
