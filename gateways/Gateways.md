@@ -28,10 +28,10 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 ### `Gateway()` :: String hostname, Int port, (String settings) -> Gateway
 
-- Creates a gateway connected to the master container specified by the arguments.
+- Creates a gateway connecting to the master container specified by the arguments.
 - Must accept `String hostname, Int port` arguments for TCP connections.
 - May support `String devname, Int baud, String settings` arguments if serial connections are supported.
-- Must return `null` or throw an exception if the initial connection to the master container fails.
+- Must return `null` or throw an exception if the first connection attempt to the master container fails.
 - May reconnect automatically if an established connection to the master container fails.
 - Must NOT set the message's `sentAt` field. The container populates this field when it receives the message.
 - Must respond to JSON message `{"alive": true}` from the master container with `{"alive": true}` as soon as possible to indicate that the gateway is alive.
@@ -170,13 +170,13 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 ### `request()` :: Message -> Message
 
-- Sends a request to the agent represented by this ID and waits up to one second for a response.
+- Sends a request to the agent represented by this ID and waits for a response, with a timeout of 1000 milliseconds.
 - Convenience method that sends a _Message_ to the agent represented by this ID and waits for a response.
 - Optional if the language doesn't support self-referencing.
 
 ### `<<` :: Message -> Message
 
-- Sends a request to the agent represented by this ID and waits up to one second for a response.
+- Sends a request to the agent represented by this ID and waits for a response, with a timeout of 1000 milliseconds.
 - Optional if the language doesn't support operator overloading.
 - Overloads the left shift operator.
 - Convenience method that sends a _Message_ to the agent represented by this ID and waits for a response.
