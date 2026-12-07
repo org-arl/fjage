@@ -47,8 +47,8 @@ stateDiagram-v2
 - Automatic reconnection, if supported, applies only after the first connection has succeeded.
 - While connecting or reconnecting, `send()` queues outgoing messages. The queue may be bounded. When a bounded queue is full, the oldest message is dropped and a warning is logged. The queue is discarded when the gateway closes.
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
-- When the connection is lost and the gateway reconnects, pending operations keep waiting by default and end with their normal timeout result. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
-- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. After that, `send()` returns `false` and every other operation throws `GatewayClosedError`.
+- When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
+- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. After that, `send()` returns `false`, `close()` does nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
 
 ### Conformance
 
@@ -103,7 +103,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Required in languages where the gateway connects asynchronously, such as JavaScript.
 - Resolves once the first connection to the master container succeeds.
 - Rejects with `ConnectionFailedError` if the first connection attempt fails.
-- Rejects with `GatewayClosedError` if the gateway is closed before the first connection succeeds.
+- Rejects with `GatewayClosedError` if `close()` is called before the first connection succeeds.
 - Messages sent before `ready` resolves are queued. If the connection fails, they are discarded.
 
 ### `getAgentID()` :: Void -> AgentID
@@ -117,7 +117,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must send a `{"alive": false}` message to the master container before closing, if connected.
 - Must wake every pending operation, which then fails with `GatewayClosedError`.
 - Must discard any queued outgoing messages.
-- After closing, `send()` must return `false` and every other operation must throw `GatewayClosedError`.
+- After closing, `send()` must return `false`, `close()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`.
 
 ### `send()` :: Message -> Boolean
 
