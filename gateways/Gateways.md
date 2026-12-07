@@ -6,7 +6,7 @@ All fjåge Gateway implementations should provide the following classes and meth
 
 ### JSON messages
 
-A fjåge Gateway connects to a fjåge master container and sends and receives messages to and from it. Each gateway contains a gateway agent that handles messages sent to the gateway. A gateway agent must handle messages with the following actions:
+A fjåge Gateway connects to a fjåge master container and sends and receives messages to and from it. Each gateway contains a gateway agent that handles all messages sent to the gateway. A gateway agent must handle messages with the following actions:
 
 - `action: agents`: reply with gateway agent information in the format `{agentIDs: [<>], agentTypes: [<>]}`.
 - `action: agentForService`: reply if the gateway agent supports the service, in the format `{agentID: <>}`.
@@ -155,7 +155,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Gets the name of the agent or topic.
 - May be implemented as a `name` property on the _AgentID_ object.
-- May be used to generate a JSON string for serialization.
+- Can be used to generate a JSON string for serialization.
 
 ### `isTopic()` :: Void -> Boolean
 
@@ -199,7 +199,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - When serializing an AgentID that represents a topic, its name must be prefixed with `#`.
 
-## MessageClass class, deprecated
+## MessageClass class (deprecated)
 
 ### `MessageClass()` :: String -> Class
 
