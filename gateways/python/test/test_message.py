@@ -411,7 +411,7 @@ def test_builtin_messages_use_class_defaults():
     assert GetFileRsp().perf == Performative.INFORM
 
 
-def test_message_class_defaults_do_not_evaluate_annotations():
+def test_message_class_defaults_allow_undefined_annotation_names():
     """Class defaults should work when an annotation names a type that is not defined at runtime."""
     if sys.version_info < (3, 14):
         pytest.skip('annotations are evaluated when the class is defined before Python 3.14')

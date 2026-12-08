@@ -75,7 +75,7 @@ def _message_clazz(class_: type["Message"]) -> str:
 _RESERVED_FIELDS = ('msgID', 'sender', 'recipient', 'inReplyTo', 'sentAt')
 
 def _own_annotation_names(class_: type) -> Iterable[str]:
-    """Names of the fields annotated on the class itself, without evaluating the annotations."""
+    """Names of the fields annotated on the class itself. Names that are not defined at runtime are allowed."""
     if sys.version_info >= (3, 14):
         import annotationlib
         return annotationlib.get_annotations(class_, format=annotationlib.Format.FORWARDREF)

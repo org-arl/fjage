@@ -48,7 +48,7 @@ class WeatherForecastReq(Message):
 msg = WeatherForecastReq(city='Singapore')
 ```
 
-Fields are passed to the constructor as keyword arguments. Classes whose name ends in `Req` default to the `REQUEST` performative, and others to `INFORM`. The same registration can be done without the decorator using `Gateway.register_message('org.example.WeatherForecastReq', WeatherForecastReq)`. The fully qualified class names that are already supported by fjåge are documented [here](https://org-arl.github.io/fjage/javadoc/).
+Fields are passed to the constructor as keyword arguments. Classes whose wire name (the fully qualified name given to `@message`) ends in `Req` default to the `REQUEST` performative, and others to `INFORM`. The same registration can be done without the decorator using `Gateway.register_message('org.example.WeatherForecastReq', WeatherForecastReq)`. The fully qualified class names that are already supported by fjåge are documented [here](https://org-arl.github.io/fjage/javadoc/).
 
 ## Open a connection
 
