@@ -303,7 +303,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must return the value reported by the agent in its response. This may differ from the requested value, for example when the agent adjusts the value. Callers that care must compare the two.
 - A read-only parameter may be reported with its current value, or left out of the response, depending on how the agent defines it. In the second case `set()` throws `ParameterUnavailableError`.
 - Must throw the language's invalid-argument error if `name` is `null`, without sending a request.
-- Callers must not pass `null` as the value. A `ParameterReq` entry with a `null` value is a get request, so the agent returns the current value without changing it.
+- Callers must not pass `null` as the value. A `ParameterReq` entry with a `null` value is a get request, so the agent returns the current value without changing it. See [#144](https://github.com/org-arl/fjage/issues/144).
 - Index, timeout, `null` and error behavior is the same as for `get()`.
 
 ### Dynamic parameter access
