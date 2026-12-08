@@ -34,7 +34,7 @@ The gateway supports the same messaging primitives as the other gateways — `se
 
 ## Working with message classes
 
-Message types corresponding to fjåge message classes are declared with the `@message` macro, which plays the role that `MessageClass` plays in the [Python](pythongw.qmd) and [JavaScript](jsgw.qmd) gateways. The declaration specifies the fully qualified Java class name and the message fields:
+Message types corresponding to fjåge message classes are declared with the `@message` macro, much like the `@message` decorator in the [Python](pythongw.qmd) gateway or `Gateway.registerMessage()` in the [JavaScript](jsgw.qmd) gateway. The declaration specifies the fully qualified Java class name and the message fields:
 
 ```julia
 @message "org.arl.fjage.demo.WeatherForecastReqMsg" struct WeatherForecastReqMsg

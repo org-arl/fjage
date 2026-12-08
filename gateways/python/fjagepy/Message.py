@@ -190,11 +190,16 @@ class Message:
         if registered_cls is None:
             rv.__clazz__ = qclazz
 
+        try:
+            hints = get_type_hints(rv_cls)
+        except NameError as e:
+            raise NameError(f"{rv_cls.__name__} is not fully defined: field annotations must be resolvable at runtime ({e})") from e
+
         for key, value in json_obj["data"].items():
             normalized_key = _normalize_field_name(key)
             if normalized_key in ("sender", "recipient") and isinstance(value, str):
                 setattr(rv, normalized_key, AgentID.from_json(value, owner=owner))
-            elif get_type_hints(rv_cls).get(normalized_key) == Optional[AgentID] and isinstance(value, str):
+            elif hints.get(normalized_key) == Optional[AgentID] and isinstance(value, str):
                 setattr(rv, normalized_key, AgentID.from_json(value, owner=owner))
             elif normalized_key == "perf" and isinstance(value, str):
                 setattr(rv, normalized_key, Performative(value))

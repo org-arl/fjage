@@ -422,6 +422,16 @@ def test_message_class_defaults_do_not_evaluate_annotations():
     assert LazyAnnotationMessage().gw is None
 
 
+def test_from_json_names_class_with_unresolvable_annotation():
+    """Inflating a class whose annotations cannot be resolved should say which class and why."""
+    @message('org.example.test.UnresolvableRsp')
+    class UnresolvableRsp(Message):
+        gw: 'Optional[UndefinedGateway]' = None  # type: ignore[name-defined] # noqa: F821
+
+    with pytest.raises(NameError, match='UnresolvableRsp is not fully defined.*UndefinedGateway'):
+        Message.from_json({'clazz': 'org.example.test.UnresolvableRsp', 'data': {'msgID': 'x'}})
+
+
 def test_message_class_defaults_keep_fields_set_before_super_init():
     """A subclass __init__ that sets a field before calling super().__init__() should keep it."""
     class EarlySetMessage(Message):

@@ -155,6 +155,7 @@ The decorator requires a fully qualified wire name. Bare `@message` is not suppo
 Subclasses need no `__init__` of their own. They inherit the `Message` constructor, `Message(in_reply_to_msg=None, perf=None, **kwargs)`.
 
 * Declare fields as annotated class attributes. Each instance gets its own copy of the default, so mutable defaults such as `[]` are not shared between messages. A field declared without a default (`text: Optional[str]`) is unset until assigned.
+* Every type named in a field annotation must be importable at runtime, not only under `if TYPE_CHECKING:`. fjagepy resolves the annotations when it receives the message, and raises `NameError` if it cannot.
 * Pass fields as keyword arguments: `CustomReq(text='hello')`. Fields not declared on the class are accepted too, and are serialized like any other.
 * `in_reply_to_msg` sets `recipient` and `inReplyTo` from the message being replied to.
 * `perf` defaults to a class-level `perf` if the class declares one. Otherwise it is `Performative.REQUEST` for classes whose wire name ends in `Req`, and `Performative.INFORM` for the rest.
