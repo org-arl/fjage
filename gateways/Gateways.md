@@ -21,6 +21,8 @@ A timeout in `receive()` or `request()` is not an error. These methods return `n
 
 Languages without exceptions must report these errors through their native mechanism, such as status codes or result types. How each language represents the error types, `null` and the other details of this contract is recorded in [LanguageMappings.md](LanguageMappings.md).
 
+Invalid arguments, such as a `null` parameter name in `set()`, are not reported with these types. Gateways must reject them with the language's own invalid-argument error, without sending a request. [LanguageMappings.md](LanguageMappings.md) names that error for each language.
+
 ### Timeouts
 
 - Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. Operations that send a request send it even when the timeout is 0.
@@ -300,6 +302,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must be provided as a method. Gateways may also offer property assignment as a shorthand. See [Dynamic parameter access](#dynamic-parameter-access).
 - Must return the value reported by the agent in its response. This may differ from the requested value, for example when the agent adjusts the value. Callers that care must compare the two.
 - A read-only parameter may be reported with its current value, or left out of the response, depending on how the agent defines it. In the second case `set()` throws `ParameterUnavailableError`.
+- Must throw the language's invalid-argument error if `name` is `null`, without sending a request.
 - Callers must not pass `null` as the value. A `ParameterReq` entry with a `null` value is a get request, so the agent returns the current value without changing it.
 - Index, timeout, `null` and error behavior is the same as for `get()`.
 
