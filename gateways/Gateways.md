@@ -11,6 +11,7 @@ Gateways report failures with the following error types. Languages with exceptio
 | Error | Raised when |
 |---|---|
 | `FjageTimeoutError` | A parameter or directory operation gets no response within its timeout. |
+| `ParameterUnavailableError` | The agent's `ParameterRsp` does not contain a requested parameter, because the agent does not have it, the index is not valid, or the agent could not get or set it. |
 | `GatewayClosedError` | An operation is called on a closed gateway, an operation is pending when the gateway closes, or `request()` cannot send its request because the gateway is closed. |
 | `ConnectionFailedError` | The first connection attempt to the master container fails. |
 | `ConnectionLostError` | An established connection fails and the operation cannot complete, either because the gateway will not reconnect or because fail-fast on disconnect is enabled. |
@@ -62,7 +63,7 @@ This error handling contract is new. Gateways adopt it in their next major relea
 | C | Pending. |
 | Julia | Pending. |
 
-Until a gateway conforms, it may return `null` or an empty value on timeout instead of throwing.
+Until a gateway conforms, it may return `null` or an empty value on timeout, or for an unavailable parameter, instead of throwing.
 
 ## Gateway class
 
@@ -267,7 +268,6 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Sends a request to the agent represented by this ID and waits for a response.
 - Convenience method that sends a _Message_ to the agent represented by this ID and waits for a response.
 - May accept an optional timeout. If not specified, must use the gateway's default request timeout (1000 milliseconds unless configured).
-- Timeout and error behavior is the same as for the gateway's `request()`.
 - Optional if the language doesn't support self-referencing.
 
 ### `<<` :: Message -> Message
@@ -287,8 +287,9 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Getting several named parameters in one call is not specified here; use `ParameterReq` directly. Gateways may offer it as an extension.
 - Must be provided as a method. Gateways may also offer property access as a shorthand. See [Dynamic parameter access](#dynamic-parameter-access).
 - May accept an optional timeout. If not specified, must use the gateway's default request timeout (1000 milliseconds unless configured).
-- Must return `null` if the agent responds with a `ParameterRsp` that does not contain the parameter, meaning the agent reported no value for it.
-- Must not return `null` to report an error. Errors are thrown as described below.
+- For a named parameter, must return `null` only if the agent's `ParameterRsp` contains the parameter with a `null` value.
+- For a named parameter, must throw `ParameterUnavailableError` if the agent's `ParameterRsp` does not contain it. A response contains the parameter if its `param` field, or a key in its `values` field, names it. Names match with or without their qualifier, so `x` matches `com.example.MyParams.x`.
+- Must not return `null` to report an error.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout. This includes agents that do not respond to `ParameterReq` at all.
 - Must throw `ProtocolError` if the response is not a `ParameterRsp`.
 
@@ -297,7 +298,9 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Sets a parameter value on the agent that the AgentID refers to.
 - Convenience method that replaces sending a ParameterReq to set a parameter on an agent.
 - Must be provided as a method. Gateways may also offer property assignment as a shorthand. See [Dynamic parameter access](#dynamic-parameter-access).
-- Must return the value reported by the agent in its response. This may differ from the requested value, for example when the parameter is read-only or the agent adjusts the value. Callers that care must compare the two.
+- Must return the value reported by the agent in its response. This may differ from the requested value, for example when the agent adjusts the value. Callers that care must compare the two.
+- A read-only parameter may be reported with its current value, or left out of the response, depending on how the agent defines it. In the second case `set()` throws `ParameterUnavailableError`.
+- Callers must not pass `null` as the value. A `ParameterReq` entry with a `null` value is a get request, so the agent returns the current value without changing it.
 - Index, timeout, `null` and error behavior is the same as for `get()`.
 
 ### Dynamic parameter access
@@ -366,6 +369,10 @@ The `clazz` field should identify the type of the encoded base64 array.
 - Gateways may support encoding numerical arrays in the compressed base64 format if required.
 
 - An `AgentID` must be encoded as a string. If it refers to a topic, the string must be prefixed with `#`. When decoding, fields such as `message.sender` and `message.recipient` may be decoded into AgentID objects if the language supports them.
+
+### Parameter responses
+
+- An agent answering a `ParameterReq` must include every requested parameter it has, even when its value is `null`, and must leave out parameters it does not have or could not get. When it cannot set a parameter, for example because it is read-only, it may report the current value or leave the parameter out. Gateways rely on this to tell a `null` value apart from an unavailable parameter. See `AgentID.get()`.
 
 ## Predefined messages
 

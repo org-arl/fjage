@@ -10,7 +10,7 @@ This file records language-specific decisions for implementing the timeout and e
 ## Python
 
 - `null` is `None`.
-- `FjageTimeoutError` also subclasses the built-in `TimeoutError`. `GatewayClosedError`, `ConnectionFailedError` and `ConnectionLostError` also subclass the built-in `ConnectionError`.
+- `FjageTimeoutError` also subclasses the built-in `TimeoutError`. `GatewayClosedError`, `ConnectionFailedError` and `ConnectionLostError` also subclass the built-in `ConnectionError`. `ParameterUnavailableError` and `ProtocolError` subclass only `FjageError`.
 - The `Gateway` constructor raises `ConnectionFailedError` if the first connection attempt fails.
 - `send()` returns `False` when the gateway is closed, instead of raising `ConnectionError`. While connecting or reconnecting it queues messages.
 - `AgentID` gains explicit `get()` and `set()` methods that implement the contract. `__getattr__` and `__setattr__` call them but keep their current behavior of returning `None` on timeout or error.
@@ -31,8 +31,8 @@ This file records language-specific decisions for implementing the timeout and e
 ## C
 
 - Functions return an `int` status and deliver results through pointer arguments.
-- The status is `FJAGE_OK` (`0`) on success, or one of the negative codes `FJAGE_ERR_TIMEOUT`, `FJAGE_ERR_CLOSED`, `FJAGE_ERR_CONNECTION_FAILED`, `FJAGE_ERR_CONNECTION_LOST` or `FJAGE_ERR_PROTOCOL`.
+- The status is `FJAGE_OK` (`0`) on success, or one of the negative codes `FJAGE_ERR_TIMEOUT`, `FJAGE_ERR_CLOSED`, `FJAGE_ERR_CONNECTION_FAILED`, `FJAGE_ERR_CONNECTION_LOST`, `FJAGE_ERR_PARAM_UNAVAILABLE` or `FJAGE_ERR_PROTOCOL`.
 - Where another language returns `null` on timeout, the C function returns `FJAGE_OK` and sets the result to `NULL`. For example, `int fjage_request(fjage_gw_t gw, const fjage_msg_t request, long timeout, fjage_msg_t* response)`.
-- The typed parameter getters (`fjage_param_get_int()` and others) replace their `defval` argument with a pointer for the result. A scalar result cannot be `NULL`, so a missing parameter needs its own representation, such as a dedicated status code or a presence flag. Not yet decided.
+- The typed parameter getters (`fjage_param_get_int()` and others) replace their `defval` argument with a pointer for the result. They return `FJAGE_ERR_PARAM_UNAVAILABLE` if the parameter is unavailable, and leave the result unchanged. A scalar result cannot be `NULL`, so how they report a parameter whose value is `null` is not yet decided.
 - `fjage_close()` closes the gateway and wakes pending calls with `FJAGE_ERR_CLOSED`, but does not release it. A new `fjage_free()` releases the gateway and must be called only after no other thread is using it.
 - The open functions return `NULL` if the first connection attempt fails.
