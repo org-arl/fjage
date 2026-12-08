@@ -258,7 +258,7 @@ public class Observer extends Agent implements MessageListener {
       if (f != null && !f.matches(msg)) return false;
       long t = System.currentTimeMillis();
       synchronized (wlock) {
-        if (!allow(monotonicMillis())) {
+        if (!allow()) {
           dropped.incrementAndGet();
           return false;
         }
@@ -336,9 +336,10 @@ public class Observer extends Agent implements MessageListener {
     return sb.toString();
   }
 
-  /** Rate limiter, called with wlock held, with t in monotonic milliseconds. */
-  protected boolean allow(long t) {
+  /** Rate limiter, called with wlock held. */
+  protected boolean allow() {
     if (maxRate <= 0) return true;
+    long t = monotonicMillis();
     if (t - windowStart >= 1000) {
       windowStart = t;
       windowCount = 0;
