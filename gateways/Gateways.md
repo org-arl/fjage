@@ -23,7 +23,7 @@ Languages without exceptions must report these errors through their native mecha
 ### Timeouts
 
 - Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. Operations that send a request send it even when the timeout is 0.
-- Default timeouts may be configured at the gateway level. The _AgentID_ convenience methods (`request()`, `<<`, `get()`, `set()`) use the gateway's default request timeout.
+- Default timeouts may be configured at the gateway level. The _AgentID_ convenience methods (`request()`, `<<`, `get()`, `set()`) use the gateway's default request timeout when no timeout is given.
 
 ### Connection state
 
@@ -48,7 +48,7 @@ stateDiagram-v2
 - While connecting or reconnecting, `send()` queues outgoing messages. The queue may be bounded. When a bounded queue is full, the oldest message is dropped and a warning is logged. The queue is discarded when the gateway closes.
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
-- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. After that, `send()` returns `false`, `close()` does nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
+- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. After that, `send()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `flush()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
 
 ### Conformance
 
@@ -117,7 +117,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must send a `{"alive": false}` message to the master container before closing, if connected.
 - Must wake every pending operation, which then fails with `GatewayClosedError`.
 - Must discard any queued outgoing messages.
-- After closing, `send()` must return `false`, `close()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`.
+- After closing, `send()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` must return `false`, `close()` and `flush()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`.
 
 ### `send()` :: Message -> Boolean
 
@@ -193,10 +193,12 @@ If a gateway's agent name collides with an existing agent known to the master, t
 ### `subscribe()` :: AgentID -> Boolean
 
 - Subscribes the gateway to receive all messages sent to the given topic.
+- Must return `false` if the gateway is closed.
 
 ### `unsubscribe()` :: AgentID -> Boolean
 
 - Unsubscribes the gateway from a given topic.
+- Must return `false` if the gateway is closed.
 
 ### `agentForService()` :: String service, (Int timeout) -> AgentID
 
@@ -216,6 +218,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 ### `flush()` :: Void -> Void
 
 - Flushes the gateway's incoming queue.
+- Must do nothing if the gateway is closed.
 
 ### `registerMessage()` :: String className, Class messageClass -> Class
 
@@ -252,16 +255,19 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Returns true if the AgentID represents a topic.
 - May be implemented as an `isTopic` property on the _AgentID_ object.
 
-### `send()` :: Message -> Void
+### `send()` :: Message -> Boolean
 
 - Sends a message to the agent represented by this ID.
 - Convenience method that sends a _Message_ to the agent represented by this ID.
+- Must return the result of the gateway's `send()`, so it returns `false` only if the gateway is closed.
 - Optional if the language doesn't support self-referencing.
 
-### `request()` :: Message -> Message
+### `request()` :: Message, (Int timeout) -> Message
 
-- Sends a request to the agent represented by this ID and waits for a response, using the gateway's default request timeout (1000 milliseconds unless configured).
+- Sends a request to the agent represented by this ID and waits for a response.
 - Convenience method that sends a _Message_ to the agent represented by this ID and waits for a response.
+- May accept an optional timeout. If not specified, must use the gateway's default request timeout (1000 milliseconds unless configured).
+- Timeout and error behavior is the same as for the gateway's `request()`.
 - Optional if the language doesn't support self-referencing.
 
 ### `<<` :: Message -> Message
@@ -276,10 +282,13 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Gets a parameter value from the agent that the AgentID refers to.
 - Convenience method that replaces sending a ParameterReq to get a parameter from an agent.
-- If `name` is `null`, must return all parameters reported by the agent, as `ParameterReq` does, or an empty collection if the agent reports none.
+- `index` defaults to -1, meaning the parameter is not indexed. Other values are passed to the agent unchanged. The agent defines what an index means, including whether indexing starts at 0 or 1.
+- If `name` is `null`, must return all parameters reported by the agent, as `ParameterReq` does, or an empty collection if the agent reports none. If an index is given, these are the parameters at that index.
+- Getting several named parameters in one call is not specified here; use `ParameterReq` directly. Gateways may offer it as an extension.
 - Must be provided as a method. Gateways may also offer property access as a shorthand. See [Dynamic parameter access](#dynamic-parameter-access).
 - May accept an optional timeout. If not specified, must use the gateway's default request timeout (1000 milliseconds unless configured).
 - Must return `null` if the agent responds with a `ParameterRsp` that does not contain the parameter, meaning the agent reported no value for it.
+- Must not return `null` to report an error. Errors are thrown as described below.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout. This includes agents that do not respond to `ParameterReq` at all.
 - Must throw `ProtocolError` if the response is not a `ParameterRsp`.
 
@@ -289,7 +298,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Convenience method that replaces sending a ParameterReq to set a parameter on an agent.
 - Must be provided as a method. Gateways may also offer property assignment as a shorthand. See [Dynamic parameter access](#dynamic-parameter-access).
 - Must return the value reported by the agent in its response. This may differ from the requested value, for example when the parameter is read-only or the agent adjusts the value. Callers that care must compare the two.
-- Timeout, `null` and error behavior is the same as for `get()`.
+- Index, timeout, `null` and error behavior is the same as for `get()`.
 
 ### Dynamic parameter access
 
