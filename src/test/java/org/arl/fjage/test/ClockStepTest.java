@@ -218,7 +218,9 @@ public class ClockStepTest {
     container.add("a", new Agent() {
       @Override
       protected void init() {
-        // mean interval of an hour, so a tick within the test is very unlikely
+        // a fixed seed makes the first interval about 19 minutes (mean of an hour),
+        // so a tick within the test can only come from the clock step
+        AgentLocalRandom.current().setSeed(1);
         add(new PoissonBehavior(HOUR, ticks::incrementAndGet));
         // step the wall clock far forward, then wake the agent with an unrelated message
         add(new WakerBehavior(100, () -> {
