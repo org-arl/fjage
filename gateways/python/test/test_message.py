@@ -1,9 +1,11 @@
 import inspect
 import sys
+from typing import Any, Optional
 
 import pytest
 
-from fjagepy import Gateway, Message, AgentID, Performative, MessageClass, message
+from fjagepy import Gateway, Message, AgentID, Performative, message
+from fjagepy import ParameterReq, ParameterRsp, GetFileReq, GetFileRsp
 
 
 @message('org.arl.fjage.test.DecoratedMessage')
@@ -121,12 +123,11 @@ def test_register_message_is_not_exported_from_fjagepy():
     assert not hasattr(fjagepy, 'register_message')
 
 
-def test_messageclass_is_deprecated():
-    """MessageClass should remain available during the deprecation period."""
-    with pytest.warns(DeprecationWarning, match='Use Gateway.register_message or the @message decorator'):
-        DeprecatedMessage = MessageClass('org.arl.fjage.test.DeprecatedMessage')
+def test_messageclass_is_removed():
+    """MessageClass was removed in favour of @message and Gateway.register_message."""
+    import fjagepy
 
-    assert isinstance(DeprecatedMessage(), DeprecatedMessage)
+    assert not hasattr(fjagepy, 'MessageClass')
 
 
 def test_message_encode_numpy_array():
@@ -319,3 +320,181 @@ def test_message_from_json_does_not_reflect_module_classes(monkeypatch):
 def test_message_from_json_rejects_malformed_objects(json_obj):
     """Objects without both clazz and data should remain invalid."""
     assert Message.from_json(json_obj) is None
+
+
+@message('org.arl.fjage.test.DefaultsReq')
+class DefaultsReq(Message):
+    count: int = 3
+    tags: list[str] = []
+    meta: dict[str, list[int]] = {'ids': []}
+    note: Optional[str]
+
+
+@message('org.arl.fjage.test.DefaultsChildReq')
+class DefaultsChildReq(DefaultsReq):
+    count: int = 5
+    extra: bool = True
+
+
+@message('org.arl.fjage.test.InformingReq')
+class InformingReq(Message):
+    perf = Performative.INFORM
+
+
+@message('org.arl.fjage.test.AgreeRsp')
+class AgreeRsp(Message):
+    perf = Performative.AGREE
+
+
+def test_message_class_defaults_become_instance_fields():
+    """Annotated class defaults should be copied onto each instance and serialized."""
+    msg = DefaultsReq(tags=['a'])
+    assert msg.count == 3
+    assert msg.tags == ['a']
+    assert 'note' not in msg.__dict__
+    assert msg.to_json()['data']['count'] == 3
+
+
+def test_message_class_mutable_defaults_are_not_shared():
+    """Mutable defaults should not leak between instances."""
+    a, b = DefaultsReq(), DefaultsReq()
+    a.tags.append('x')
+    a.meta['ids'].append(1)
+    assert b.tags == []
+    assert b.meta == {'ids': []}
+    assert DefaultsReq.tags == []
+
+
+def test_message_class_defaults_are_inherited_and_overridden():
+    """Subclass defaults should override base defaults along the MRO."""
+    msg = DefaultsChildReq()
+    assert (msg.count, msg.tags, msg.extra) == (5, [], True)
+
+
+def test_message_class_defaults_inflate_from_json():
+    """Inflated messages should keep defaults for fields missing on the wire."""
+    msg = Message.from_json({'clazz': 'org.arl.fjage.test.DefaultsReq', 'data': {'count': 7}})
+    assert isinstance(msg, DefaultsReq)
+    assert (msg.count, msg.tags) == (7, [])
+
+
+def test_message_perf_defaults():
+    """perf should come from the argument, then the class, then the class name."""
+    assert DefaultsReq().perf == Performative.REQUEST
+    assert DecoratedMessage().perf == Performative.INFORM
+    assert InformingReq().perf == Performative.INFORM
+    assert AgreeRsp().perf == Performative.AGREE
+    assert DefaultsReq(perf=Performative.INFORM).perf == Performative.INFORM
+    assert AgreeRsp(perf=Performative.REFUSE).perf == Performative.REFUSE
+
+
+def test_message_reply_sets_recipient_and_in_reply_to():
+    """in_reply_to_msg should address the reply to the original sender."""
+    req = DefaultsReq()
+    req.sender = AgentID('client')
+    rsp = AgreeRsp(req, text='done')
+    assert rsp.recipient == req.sender
+    assert rsp.inReplyTo == req.msgID
+    assert rsp.text == 'done'
+
+
+def test_builtin_messages_use_class_defaults():
+    """Built-in messages should keep their documented defaults."""
+    req = ParameterReq(index=2).get('x').get('y')
+    assert (req.index, req.param, req.requests, req.perf) == (2, 'x', [{'param': 'y'}], Performative.REQUEST)
+    assert ParameterReq().requests == []
+    rsp = ParameterRsp()
+    assert (rsp.index, rsp.values, rsp.perf) == (-1, {}, Performative.INFORM)
+    assert ParameterRsp(values={'x': 1}).parameters() == {'x': 1}
+    gfr = GetFileReq(filename='a.txt')
+    assert (gfr.filename, gfr.offset, gfr.length, gfr.perf) == ('a.txt', 0, 0, Performative.REQUEST)
+    assert GetFileRsp().perf == Performative.INFORM
+
+
+def test_message_class_defaults_allow_undefined_annotation_names():
+    """Class defaults should work when an annotation names a type that is not defined at runtime."""
+    if sys.version_info < (3, 14):
+        pytest.skip('annotations are evaluated when the class is defined before Python 3.14')
+
+    class LazyAnnotationMessage(Message):
+        gw: Optional[UndefinedGateway] = None  # type: ignore[name-defined] # noqa: F821
+
+    assert LazyAnnotationMessage().gw is None
+
+
+def test_from_json_names_class_with_unresolvable_annotation():
+    """Inflating a class whose annotations cannot be resolved should say which class and why."""
+    @message('org.example.test.UnresolvableRsp')
+    class UnresolvableRsp(Message):
+        gw: 'Optional[UndefinedGateway]' = None  # type: ignore[name-defined] # noqa: F821
+
+    with pytest.raises(NameError, match='UnresolvableRsp is not fully defined.*UndefinedGateway'):
+        Message.from_json({'clazz': 'org.example.test.UnresolvableRsp', 'data': {'msgID': 'x'}})
+
+
+def test_message_class_defaults_keep_fields_set_before_super_init():
+    """A subclass __init__ that sets a field before calling super().__init__() should keep it."""
+    class EarlySetMessage(Message):
+        count: int = 1
+
+        def __init__(self, count=5, **kwargs):
+            self.count = count
+            super().__init__(**kwargs)
+
+    assert EarlySetMessage(count=9).count == 9
+    assert EarlySetMessage().count == 5
+
+
+def test_message_custom_init_passes_reply_and_perf_through():
+    """The custom __init__ pattern documented in the README should keep reply fields and perf."""
+    class TrimmedRsp(Message):
+        text: Optional[str] = None
+
+        def __init__(self, in_reply_to_msg=None, perf=None, text=None, **kwargs):
+            super().__init__(in_reply_to_msg, perf, **kwargs)
+            self.text = text.strip() if text else text
+
+    req = DefaultsReq()
+    req.sender = AgentID('client')
+    rsp = TrimmedRsp(req, Performative.AGREE, text=' done ')
+    assert (rsp.text, rsp.recipient, rsp.inReplyTo, rsp.perf) == ('done', req.sender, req.msgID, Performative.AGREE)
+
+
+@pytest.mark.parametrize('field', ['msgID', 'sender', 'recipient', 'inReplyTo', 'sentAt'])
+def test_message_rejects_class_defaults_for_reserved_fields(field):
+    """Fields set by Message.__init__ cannot be given class defaults."""
+    with pytest.raises(TypeError, match=f'{field} is set by Message'):
+        type('ReservedFieldMessage', (Message,), {'__annotations__': {field: Any}, field: None})
+
+
+def test_message_allows_class_level_perf():
+    """perf is the one Message field a subclass may give a class default."""
+    class AnnotatedPerfMessage(Message):
+        perf: Performative = Performative.AGREE
+
+    assert AnnotatedPerfMessage().perf == Performative.AGREE
+
+
+def test_message_agentid_class_default_is_not_copied():
+    """AgentID defaults should be shared references, not deep copies."""
+    class TargetedMessage(Message):
+        target: AgentID = AgentID('phy')
+
+    assert TargetedMessage().target is TargetedMessage.target
+
+
+@pytest.mark.parametrize('make', [
+    lambda: GetFileReq('a.txt'),
+    lambda: ParameterReq(5),
+    lambda: GetFileReq(''),
+])
+def test_message_rejects_positional_fields(make):
+    """Old positional field arguments should fail with a pointer to keyword arguments."""
+    with pytest.raises(TypeError, match='in_reply_to_msg must be a Message.*keyword arguments'):
+        make()
+
+
+def test_message_rejects_non_performative_perf():
+    """perf must be a Performative."""
+    with pytest.raises(TypeError, match='perf must be a Performative.*keyword arguments'):
+        GetFileReq(None, 0)

@@ -1,7 +1,7 @@
 import logging
 
 from .Gateway import Gateway
-from .Message import Message, MessageClass, message, ParameterReq, ParameterRsp, PutFileReq, GetFileReq, DeleteFileReq, ShellExecReq, GetFileRsp
+from .Message import Message, message, ParameterReq, ParameterRsp, PutFileReq, GetFileReq, DeleteFileReq, ShellExecReq, GetFileRsp
 from .Performative import Performative
 from .AgentID import AgentID
 from .Services import Services
@@ -19,7 +19,6 @@ logger.addHandler(logging.NullHandler())
 __all__ = [
     "Gateway",
     "Message",
-    "MessageClass",
     "message",
     "Performative",
     "AgentID",

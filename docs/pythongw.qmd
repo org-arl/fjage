@@ -15,7 +15,7 @@ pip install fjagepy
 Import all the necessary symbols from `fjagepy` package:
 
 ``` python
-from fjagepy import Gateway, AgentID, Message, MessageClass, Performative, Services
+from fjagepy import Gateway, AgentID, Message, Performative, Services, message
 ```
 
 or just:
@@ -24,21 +24,31 @@ or just:
 from fjagepy import *
 ```
 
-## Import message classes
+## Message classes
 
-Since the Java/Groovy message classes are not directly available in Python, we use the `MessageClass` utility to dynamically create specified message classes. An example of such is shown:
-
-``` python
-ShellExecReq = MessageClass('org.arl.fjage.shell.ShellExecReq')
-```
-
-The `ShellExecReq` class can now be used to instantiate new objects like:
+A few commonly used message classes (for example `ShellExecReq`, `ParameterReq` and `ParameterRsp`) are predefined in `fjagepy` and can simply be imported from the package:
 
 ``` python
-msg = ShellExecReq()
+from fjagepy import ShellExecReq
+
+msg = ShellExecReq(command='ps')
 ```
 
-The fully qualified class name as a string must be provided as an argument to this method. The fully qualified class names that are already supported by fjåge are documented [here](https://org-arl.github.io/fjage/javadoc/). A few commonly used message classes (e.g. `ShellExecReq`, `ParameterReq`, `ParameterRsp`) are already predefined in `fjagepy`, and can simply be imported from the package.
+Other Java/Groovy message classes are not directly available in Python. To use one, declare a `Message` subclass with the `@message` decorator, giving the fully qualified Java class name and the message fields as annotated class attributes with defaults:
+
+``` python
+from typing import Optional
+from fjagepy import Message, message
+
+@message('org.example.WeatherForecastReq')
+class WeatherForecastReq(Message):
+    city: Optional[str] = None
+    country: Optional[str] = None
+
+msg = WeatherForecastReq(city='Singapore')
+```
+
+Fields are passed to the constructor as keyword arguments. Classes whose wire name (the fully qualified name given to `@message`) ends in `Req` default to the `REQUEST` performative, and others to `INFORM`. The same registration can be done without the decorator using `Gateway.register_message('org.example.WeatherForecastReq', WeatherForecastReq)`. The fully qualified class names that are already supported by fjåge are documented [here](https://org-arl.github.io/fjage/javadoc/).
 
 ## Open a connection
 
@@ -78,8 +88,9 @@ In the above code snippet, a request method is used to send a message and receiv
 A simple example of executing a shell command from remote connection opened using Gateway class is as shown below:
 
 ``` python
+from fjagepy import Gateway, ShellExecReq
+
 gw = Gateway(hostname, port)
-ShellExecReq = MessageClass('org.arl.fjage.shell.ShellExecReq')
 shell = gw.agentForService('org.arl.fjage.shell.Services.SHELL')
 req = ShellExecReq(recipient=shell, command='ps')
 rsp = gw.request(req, 1000)
@@ -87,7 +98,7 @@ print(rsp)
 gw.close()
 ```
 
-In the code above, we first open a connection to the fjåge server. Next, we import the `ShellExecReq` message that we will require later. We want to send this message to an agent which supports the `SHELL` service (honoring the `ShellExecReq` messages). The `agentForService` method of the `Gateway` class allows us to look up that agent. Next, we construct the `ShellExecReq` message to request execution of a shell command (in this case `ps`). The `request` method then sends the message and waits for a response, which we then print and close the connection.
+In the code above, we first open a connection to the fjåge server. The `ShellExecReq` message is predefined in `fjagepy`, so it is imported directly. We want to send this message to an agent which supports the `SHELL` service (honoring the `ShellExecReq` messages). The `agentForService` method of the `Gateway` class allows us to look up that agent. Next, we construct the `ShellExecReq` message to request execution of a shell command (in this case `ps`). The `request` method then sends the message and waits for a response, which we then print and close the connection.
 
 ## Generic messages
 
@@ -96,7 +107,9 @@ As the use case of `GenericMessage` is already explained before, we will illustr
 ``` python
 import numpy as np
 
-GenericMessage = MessageClass('org.arl.fjage.GenericMessage')
+@message('org.arl.fjage.GenericMessage')
+class GenericMessage(Message):
+    pass
 
 gw = Gateway(hostname, port)
 shell = gw.agentForService('org.arl.fjage.shell.Services.SHELL')

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import copy
 import logging
 import keyword
-import warnings
-from typing import Callable, Optional, Any, Dict, TYPE_CHECKING, get_type_hints
+import sys
+from typing import Callable, ClassVar, Iterable, Optional, Any, Dict, TYPE_CHECKING, get_type_hints
 
 from .AgentID import AgentID
 from .Performative import Performative
@@ -70,6 +71,16 @@ def _message_clazz(class_: type["Message"]) -> str:
         return "org.arl.fjage.Message"
     return class_.__name__
 
+# Fields set by Message.__init__ itself, which subclasses cannot give class defaults
+_RESERVED_FIELDS = ('msgID', 'sender', 'recipient', 'inReplyTo', 'sentAt')
+
+def _own_annotation_names(class_: type) -> Iterable[str]:
+    """Names of the fields annotated on the class itself. Names that are not defined at runtime are allowed."""
+    if sys.version_info >= (3, 14):
+        import annotationlib
+        return annotationlib.get_annotations(class_, format=annotationlib.Format.FORWARDREF)
+    return class_.__dict__.get('__annotations__', {})
+
 def _instantiate_message(class_: type["Message"]) -> "Message":
     try:
         return class_()
@@ -88,19 +99,39 @@ class Message:
     inReplyTo: Optional[str]
     sentAt: Optional[int]
     __clazz__: str
+    __field_defaults__: ClassVar[Dict[str, Any]] = {}
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        for name in _RESERVED_FIELDS:
+            if name in cls.__dict__:
+                raise TypeError(f"{cls.__name__}.{name} is set by Message and cannot have a class default")
+        defaults = dict(getattr(cls, '__field_defaults__', {}))
+        for name in _own_annotation_names(cls):
+            if not name.startswith('_') and name in cls.__dict__:
+                defaults[name] = cls.__dict__[name]
+        cls.__field_defaults__ = defaults
 
     def __init__(self, in_reply_to_msg: Optional["Message"] = None,
-                 perf: Performative = Performative.INFORM, **kwargs):
+                 perf: Optional[Performative] = None, **kwargs):
+        if in_reply_to_msg is not None and not isinstance(in_reply_to_msg, Message):
+            raise TypeError(f"in_reply_to_msg must be a Message, not {type(in_reply_to_msg).__name__}. "
+                            "Pass message fields as keyword arguments.")
+        if perf is not None and not isinstance(perf, Performative):
+            raise TypeError(f"perf must be a Performative, not {type(perf).__name__}. "
+                            "Pass message fields as keyword arguments.")
         self.__clazz__ = _message_clazz(type(self))
+        # Copy class-level field defaults onto the instance, unless a subclass __init__ already set them
+        for name, value in type(self).__field_defaults__.items():
+            if _normalize_field_name(name) not in self.__dict__:
+                setattr(self, name, copy.deepcopy(value))
         self.msgID = str(UUID7.generate())
-        self.perf = perf
+        self.perf = (perf or getattr(type(self), 'perf', None)
+                     or (Performative.REQUEST if self.__clazz__.endswith('Req') else Performative.INFORM))
         self.sender: Optional[AgentID] = None
         self.recipient: Optional[AgentID] = in_reply_to_msg.sender if in_reply_to_msg else None
         self.inReplyTo: Optional[str] = in_reply_to_msg.msgID if in_reply_to_msg else None
         self.sentAt: Optional[int] = None
-
-        if self.__clazz__.endswith('Req') and self.perf == Performative.INFORM:
-            self.perf = Performative.REQUEST
 
         # Set extra kwargs
         for k, v in kwargs.items():
@@ -159,11 +190,16 @@ class Message:
         if registered_cls is None:
             rv.__clazz__ = qclazz
 
+        try:
+            hints = get_type_hints(rv_cls)
+        except NameError as e:
+            raise NameError(f"{rv_cls.__name__} is not fully defined: field annotations must be resolvable at runtime ({e})") from e
+
         for key, value in json_obj["data"].items():
             normalized_key = _normalize_field_name(key)
             if normalized_key in ("sender", "recipient") and isinstance(value, str):
                 setattr(rv, normalized_key, AgentID.from_json(value, owner=owner))
-            elif get_type_hints(rv_cls).get(normalized_key) == Optional[AgentID] and isinstance(value, str):
+            elif hints.get(normalized_key) == Optional[AgentID] and isinstance(value, str):
                 setattr(rv, normalized_key, AgentID.from_json(value, owner=owner))
             elif normalized_key == "perf" and isinstance(value, str):
                 setattr(rv, normalized_key, Performative(value))
@@ -213,38 +249,6 @@ class GenericMessage(Message):
         super().__init__()
         self.__clazz__ = "org.arl.fjage.GenericMessage"
 
-
-def MessageClass(name: str, parent: type[Message] = Message) -> type[Message]:
-    """Creates an unqualified message class based on a fully qualified name.
-
-    Deprecated. Use :py:meth:`Gateway.register_message` or :py:func:`message` instead.
-
-    Args:
-        name : fully qualified name of the message class
-        parent : parent class to inherit from. Defaults to :py:class:`Message`.
-
-    Returns:
-        A new subclass of Message with the given name.
-    """
-
-    warnings.warn(
-        "MessageClass is deprecated and will be removed in a future version. "
-        "Use Gateway.register_message or the @message decorator instead.",
-        DeprecationWarning,
-        stacklevel=2
-    )
-
-    sname = name.split('.')[-1]
-
-    def __init__(self, **kwargs):
-        parent.__init__(self)
-        self.__clazz__ = name
-        if name.endswith('Req'):
-            self.perf = Performative.REQUEST
-        _update_attributes(self, kwargs)
-
-    class_ = type(sname, (parent,), {"__init__": __init__})
-    return register_message(name, class_)
 
 def message(class_name: str) -> Callable[[type[Message]], type[Message]]:
     """Decorator to register a Message subclass for JSON inflation.
@@ -303,20 +307,10 @@ class _GenericObject:
 
 @message('org.arl.fjage.param.ParameterReq')
 class ParameterReq(Message):
-    index: int
-    requests: list[dict]
-    perf: Performative
-    param: Optional[str]
-    value: Optional[Any]
-
-    def __init__(self, index=-1, **kwargs):
-        super().__init__()
-        self.index = index
-        self.requests = []
-        self.perf = Performative.REQUEST
-        self.param = None
-        self.value = None
-        _update_attributes(self, kwargs)
+    index: int = -1
+    requests: list[dict] = []
+    param: Optional[str] = None
+    value: Optional[Any] = None
 
     def get(self, param: str):
         """ Request a parameter by name.
@@ -359,18 +353,10 @@ class ParameterReq(Message):
 
 @message("org.arl.fjage.param.ParameterRsp")
 class ParameterRsp(Message):
-    index: int
-    values: Optional[dict]
-    perf: Performative
+    index: int = -1
+    values: Optional[dict] = {}
     param: Optional[str]
     value: Optional[Any]
-
-    def __init__(self, **kwargs):
-        super().__init__()
-        self.index = -1
-        self.values = dict()
-        self.perf = Performative.INFORM
-        _update_attributes(self, kwargs)
 
     def get(self, param:str):# -> Any | AgentID | _GenericObject | dict | Any | None:
         """Get the value of a parameter by name from the response.
@@ -424,71 +410,34 @@ class ParameterRsp(Message):
 
 @message('org.arl.fjage.shell.PutFileReq')
 class PutFileReq(Message):
-    filename: Optional[str]
-    contents: Optional[list[int]]
-    offset: int
-
-    def __init__(self, filename: Optional[str] = None, contents: Optional[list[int]] = None,
-                 offset: int = 0, **kwargs):
-        super().__init__(perf=Performative.REQUEST)
-        self.filename: Optional[str] = filename
-        self.contents: Optional[list[int]] = contents
-        self.offset: int = offset
-        _update_attributes(self, kwargs)
+    filename: Optional[str] = None
+    contents: Optional[list[int]] = None
+    offset: int = 0
 
 
 @message('org.arl.fjage.shell.DeleteFileReq')
 class DeleteFileReq(Message):
-    filename: Optional[str]
-
-    def __init__(self, filename: Optional[str] = None, **kwargs):
-        super().__init__(perf=Performative.REQUEST)
-        self.filename: Optional[str] = filename
-        _update_attributes(self, kwargs)
+    filename: Optional[str] = None
 
 
 @message('org.arl.fjage.shell.GetFileReq')
 class GetFileReq(Message):
-    filename: Optional[str]
-    offset: int
-    length: int
-
-    def __init__(self, filename: Optional[str] = None, offset: int = 0,
-                 length: int = 0, **kwargs):
-        super().__init__(perf=Performative.REQUEST)
-        self.filename: Optional[str] = filename
-        self.offset: int = offset
-        self.length: int = length
-        _update_attributes(self, kwargs)
+    filename: Optional[str] = None
+    offset: int = 0
+    length: int = 0
 
 
 @message('org.arl.fjage.shell.ShellExecReq')
 class ShellExecReq(Message):
-    command: Optional[str]
-    script: Optional[str]
-    scriptArgs: Optional[list[str]]
-    ans: bool
-
-    def __init__(self, command: Optional[str] = None, script: Optional[str] = None,
-                 scriptArgs: Optional[list[str]] = None, ans: bool = False, **kwargs):
-        super().__init__(perf=Performative.REQUEST)
-        self._command: Optional[str] = None
-        self._script: Optional[str] = None
-        self.command = command
-        self.script = script
-        self.scriptArgs: Optional[list[str]] = scriptArgs
-        self.ans: bool = ans
-        _update_attributes(self, kwargs)
+    command: Optional[str] = None
+    script: Optional[str] = None
+    scriptArgs: Optional[list[str]] = None
+    ans: bool = False
 
 
 @message('org.arl.fjage.shell.GetFileRsp')
 class GetFileRsp(Message):
-
-    def __init__(self, filename: Optional[str] = None, offset: int = 0,
-                 contents: Optional[list[int]] = None, directory: bool = False, **kwargs):
-        super().__init__(perf=Performative.INFORM)
-        self.filename: Optional[str] = filename
-        self.offset: int = offset
-        self.contents: Optional[list[int]] = contents
-        self.directory: bool = directory
-        _update_attributes(self, kwargs)
+    filename: Optional[str] = None
+    offset: int = 0
+    contents: Optional[list[int]] = None
+    directory: bool = False

@@ -47,13 +47,12 @@ All gateways follow the same pattern: open a connection to the master container,
 ## Python
 
 ```python
-from fjagepy import Gateway, MessageClass
+from fjagepy import Gateway, ShellExecReq
 
-ShellExecReq = MessageClass('org.arl.fjage.shell.ShellExecReq')
 gw = Gateway('localhost', 1100)
 shell = gw.agentForService('org.arl.fjage.shell.Services.SHELL')
 rsp = gw.request(ShellExecReq(recipient=shell, command='ps'))
-print(rsp.performative)
+print(rsp.perf)
 gw.close()
 ```
 
