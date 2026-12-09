@@ -1,6 +1,7 @@
-"""Reconnection tests against a loopback fake server, so connections can be dropped on demand."""
+"""Reconnection and close tests against a loopback fake server, so connections can be dropped on demand."""
 import json
 import socket
+import threading
 import time
 
 import pytest
@@ -122,3 +123,119 @@ def test_gateway_close_stops_pending_reconnect(server):
     server.sock.settimeout(0.6)
     with pytest.raises(TimeoutError):
         server.sock.accept()
+
+
+class Call:
+    """Runs fn on a background thread until it waits on gw, and records its result and how long it took."""
+
+    def __init__(self, gw, fn):
+        self.result = self.error = self.elapsed = None
+        self.thread = threading.Thread(target=self._run, args=(fn,), daemon=True)
+        self.thread.start()
+        assert wait_until(lambda: len(gw._pending_requests) + len(gw._pending_actions) > 0), 'call did not start waiting'
+
+    def _run(self, fn):
+        t0 = time.monotonic()
+        try:
+            self.result = fn()
+        except Exception as e:
+            self.error = e
+        self.elapsed = time.monotonic() - t0
+
+    def join(self):
+        self.thread.join(TIMEOUT)
+        assert not self.thread.is_alive(), 'call is still blocked'
+        if self.error:
+            raise self.error
+        return self.result
+
+
+@pytest.fixture
+def gw(server):
+    gw = Gateway(connector=TCPConnector('127.0.0.1', server.port, reconnect_delay=0.1))
+    server.accept()
+    yield gw
+    gw.close()
+
+
+def request_msg(gw):
+    msg = Message(perf=Performative.REQUEST)
+    msg.recipient = gw.agent('nobody')
+    return msg
+
+
+def test_close_wakes_blocking_receive(gw):
+    """A receive() blocked forever should return None as soon as the gateway is closed."""
+    call = Call(gw, lambda: gw.receive(timeout=Gateway.BLOCKING))
+    gw.close()
+    assert call.join() is None
+
+
+@pytest.mark.parametrize('fn', [
+    lambda gw: gw.receive(timeout=10000),
+    lambda gw: gw.request(request_msg(gw), timeout=10000),
+], ids=['receive', 'request'])
+def test_close_wakes_timed_calls(gw, fn):
+    """A timed receive() or request() in progress should return None at once on close, not wait out its timeout."""
+    call = Call(gw, lambda: fn(gw))
+    gw.close()
+    assert call.join() is None
+    assert call.elapsed < 1.0
+
+
+def test_close_wakes_directory_call(gw, server):
+    """A directory query in progress should return its empty default on close."""
+    call = Call(gw, lambda: gw.agents(timeout=Gateway.BLOCKING))
+    server.expect(lambda line: json.loads(line).get('action') == 'agents')
+    gw.close()
+    assert call.join() == []
+
+
+def test_receive_after_close_returns_none(gw):
+    """A receive() after close should return None instead of blocking, even with messages queued."""
+    gw._queue.append(Message(perf=Performative.INFORM))
+    gw.close()
+    result = []
+    call = threading.Thread(target=lambda: result.append(gw.receive(timeout=Gateway.BLOCKING)), daemon=True)
+    call.start()
+    call.join(1.0)
+    assert result == [None]
+
+
+def test_close_twice(gw):
+    """Closing an already closed gateway should do nothing."""
+    gw.close()
+    gw.close()
+    assert not gw.is_connected()
+
+
+def test_drop_without_reconnect_wakes_receive(server):
+    """With reconnection disabled, losing the connection should wake pending calls like close() does."""
+    gw = Gateway(connector=TCPConnector('127.0.0.1', server.port, reconnect_delay=-1))
+    try:
+        server.accept()
+        call = Call(gw, lambda: gw.receive(timeout=Gateway.BLOCKING))
+        server.drop()
+        assert call.join() is None
+        t0 = time.monotonic()
+        assert gw.receive(timeout=Gateway.BLOCKING) is None
+        assert time.monotonic() - t0 < 1.0
+    finally:
+        gw.close()
+
+
+def test_drop_with_reconnect_keeps_receive_waiting(gw, server):
+    """With reconnection enabled, a pending receive() should survive a dropped connection and get its message."""
+    topic = gw.topic('test-topic')
+    gw.subscribe(topic)
+    server.expect(watching('#test-topic'))
+    call = Call(gw, lambda: gw.receive(timeout=int(TIMEOUT * 1000)))
+    server.drop()
+    server.accept()
+    server.expect(watching('#test-topic'))
+    ntf = Message(perf=Performative.INFORM)
+    ntf.recipient = topic
+    ntf.sender = gw.agent('pub')
+    server.send(JSONMessage.createSend(msg=ntf, relay=True).to_json())
+    rx = call.join()
+    assert rx is not None and rx.recipient == topic
