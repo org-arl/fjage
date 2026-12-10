@@ -158,6 +158,84 @@ public class GatewayConnectionTest {
     }
   }
 
+  @Test
+  public void platformWithMasterAndSlaveStartsWithoutDelay() throws Exception {
+    setup();
+    master.add("in-master", new Agent());
+    SlaveContainer slave = new SlaveContainer(platform, "localhost", master.getPort());
+    slave.add("in-slave", new Agent());
+    assertTrue("Slave connection not established", waitUntil(() -> master.getConnectionHandlers().length == 1));
+    long started = System.nanoTime();
+    platform.start();
+    long elapsed = System.nanoTime() - started;
+    try {
+      assertTrue("Platform start waited for a slave on the same platform", elapsed < TimeUnit.MILLISECONDS.toNanos(5000));
+      assertTrue("Slave was not alive when the master started", master.getConnectionHandlers()[0].isConnectionAlive());
+      assertTrue(master.canLocateAgent(new AgentID("in-slave")));
+      assertTrue(slave.canLocateAgent(new AgentID("in-master")));
+    } finally {
+      slave.shutdown();
+    }
+  }
+
+  @Test
+  public void slaveLocatesAgentsInAllContainers() throws Exception {
+    setup();
+    master.add("in-master", new Agent());
+    SlaveContainer slave1 = new SlaveContainer(platform, "localhost", master.getPort());
+    SlaveContainer slave2 = new SlaveContainer(platform, "localhost", master.getPort());
+    platform.start();
+    Gateway gw = new Gateway("localhost", master.getPort());
+    try {
+      assertTrue("Slave connections not established", waitUntil(() -> master.getConnectionHandlers().length == 3));
+      assertTrue("Slaves not connected", waitUntil(() ->
+        slave1.canLocateAgent(new AgentID("in-master")) && slave2.canLocateAgent(new AgentID("in-master"))));
+      assertNotNull(slave1.add("in-slave1", new Agent()));
+      assertTrue(slave1.canLocateAgent(new AgentID("in-slave1")));
+      assertTrue("Agent in another slave not located", slave2.canLocateAgent(new AgentID("in-slave1")));
+      assertTrue("Gateway agent not located", slave2.canLocateAgent(gw.getAgentID()));
+      assertFalse(slave2.canLocateAgent(new AgentID("nonexistent-agent")));
+      assertFalse("containsAgent() must only check the container itself", slave2.containsAgent(new AgentID("in-slave1")));
+      assertNull("Agent name in use in another slave was accepted", slave2.add("in-slave1", new Agent()));
+      assertNull("Agent name in use in master was accepted", slave2.add("in-master", new Agent()));
+      assertNotNull(slave2.add("in-slave2", new Agent()));
+    } finally {
+      gw.close();
+      slave1.shutdown();
+      slave2.shutdown();
+    }
+  }
+
+  @Test
+  public void gatewayDirectoryCoversAllContainers() throws Exception {
+    setup();
+    master.add("in-master", new Agent());
+    SlaveContainer slave = new SlaveContainer(platform, "localhost", master.getPort());
+    platform.start();
+    Gateway gw = new Gateway("localhost", master.getPort());
+    try {
+      assertTrue("Gateway not connected", waitUntil(() -> gw.containsAgent(new AgentID("in-master"))));
+      assertTrue("Slave not connected", waitUntil(() -> slave.canLocateAgent(new AgentID("in-master"))));
+      assertNotNull(slave.add("in-slave", new Agent()));
+      assertTrue("Agent in slave not visible through gateway", gw.containsAgent(new AgentID("in-slave")));
+      assertTrue(gw.containsAgent(gw.getAgentID()));
+      assertFalse(gw.containsAgent(new AgentID("nonexistent-agent")));
+      assertFalse(gw.containsAgent(null));
+      List<String> names = new ArrayList<>();
+      for (AgentID aid: gw.agents()) names.add(aid.getName());
+      assertTrue(names.containsAll(Arrays.asList("in-master", "in-slave", gw.getAgentID().getName())));
+      assertFalse(names.contains("nonexistent-agent"));
+      assertNotNull("Agents found through a gateway must be usable for messaging", gw.agents()[0].getOwner());
+      master.register(new AgentID("in-master"), "master-service");
+      slave.register(new AgentID("in-slave"), "slave-service");
+      List<String> services = Arrays.asList(gw.services());
+      assertTrue(services.containsAll(Arrays.asList("master-service", "slave-service")));
+    } finally {
+      gw.close();
+      slave.shutdown();
+    }
+  }
+
   //////// helpers
 
   private void setup() {

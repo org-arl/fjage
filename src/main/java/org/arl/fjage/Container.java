@@ -257,7 +257,8 @@ public class Container {
 
   /**
    * Checks if an agent can be located. If agent in not found in current
-   * container, any available remote containers are checked too.
+   * container, all remote containers and gateways connected to the same
+   * master container are checked too.
    *
    * @param aid agent id to locate.
    * @return true if the agent can be located, false otherwise.

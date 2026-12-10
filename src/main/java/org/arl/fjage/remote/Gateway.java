@@ -405,6 +405,44 @@ public class Gateway implements Messenger, Closeable {
   }
 
   /**
+   * Finds all agents visible through the gateway. This includes agents in the
+   * master container, and in any container or gateway connected to it.
+   *
+   * @return an array of agent ids, or null if the agents cannot be determined.
+   */
+  public AgentID[] agents() {
+    if (container == null) return null;
+    AgentID[] t = container.getAgents();
+    if (t == null) return null;
+    for (int i = 0; i < t.length; i++)
+      t[i] = new AgentID(t[i], this);
+    return t;
+  }
+
+  /**
+   * Finds all services visible through the gateway. This includes services provided
+   * by agents in the master container, and in any container connected to it.
+   *
+   * @return an array of service names, or null if the services cannot be determined.
+   */
+  public String[] services() {
+    if (container == null) return null;
+    return container.getServices();
+  }
+
+  /**
+   * Checks if an agent is visible through the gateway. This includes agents in the
+   * master container, and in any container or gateway connected to it.
+   *
+   * @param aid agent id to check.
+   * @return true if the agent is visible, false otherwise.
+   */
+  public boolean containsAgent(AgentID aid) {
+    if (container == null || aid == null) return false;
+    return container.canLocateAgent(aid);
+  }
+
+  /**
    * Finds an agent that provides a named service. If multiple agents are registered
    * to provide a given service, any of the agents' id may be returned.
    *
