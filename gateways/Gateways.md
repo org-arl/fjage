@@ -81,6 +81,8 @@ A fjåge Gateway connects to a fjåge master container and sends and receives me
 - `action: send`: parse and process the message according to the gateway logic.
 - `action: shutdown`: close and stop the gateway.
 
+Only the master container sends `action: containsAgent`. It asks a connected container or gateway whether that container itself has the agent. Gateways must not send it. To check whether an agent is visible, a gateway uses `action: agents` instead. See [`canLocateAgent()`](#canlocateagent--agentid-int-timeout---boolean).
+
 All gateway agents must use names prefixed with `gateway-`. This prefix is reserved for gateway agents; non-gateway agents must not use it.
 
 A master container may classify a connection presenting exactly one `gateway-`-prefixed agent as a lightweight gateway connection. Once classified:
@@ -98,7 +100,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - May support `String devname, Int baud, String settings` arguments if serial connections are supported.
 - Must make a single attempt to connect to the master container. If it fails, the gateway closes and the failure is reported as `ConnectionFailedError`: thrown from the constructor in synchronous languages, or through `ready` in asynchronous languages.
 - May reconnect automatically if an established connection to the master container fails. See [Connection state](#connection-state).
-- Must NOT set the message's `sentAt` field. The container populates this field when it receives the message.
+- Should not set the message's `sentAt` field. If it is not set, the container sets it when it receives the message.
 - Must respond to JSON message `{"alive": true}` from the master container with `{"alive": true}` as soon as possible to indicate that the gateway is alive.
 
 ### `ready` :: Promise
@@ -163,12 +165,14 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Returns an array/list.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
 
-### `containsAgent()` :: AgentID, (Int timeout) -> Boolean
+### `canLocateAgent()` :: AgentID, (Int timeout) -> Boolean
 
-- Checks if an agent is visible through the gateway.
+- Checks if an agent is visible through the gateway: in the master container, or in any container or gateway connected to it.
+- Must get the list of visible agents with `action: agents` and check whether the agent is in it. Must not use `action: containsAgent`, which only checks the master container's own agents.
 - Must default timeout to 6000 milliseconds if not specified.
 - Must return `false` if the agent is not visible.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
+- May keep an existing `containsAgent()` method as a deprecated alias for `canLocateAgent()`.
 
 ### `services()` :: (Int timeout) -> [String]
 
