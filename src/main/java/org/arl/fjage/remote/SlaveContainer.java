@@ -144,10 +144,9 @@ public class SlaveContainer extends RemoteContainer {
     if (super.isDuplicate(aid)) return true;
     ConnectionHandler localMaster = master;
     if (localMaster == null) return false;
-    JsonMessage rq = JsonMessage.createActionRequest(Action.CONTAINS_AGENT);
-    rq.agentID = aid;
+    JsonMessage rq = JsonMessage.createActionRequest(Action.AGENTS);
     JsonMessage rsp = localMaster.request(rq, DIRECTORY_QUERY_TIMEOUT);
-    return rsp != null && rsp.answer != null && rsp.answer;
+    return rsp != null && rsp.agentIDs != null && Arrays.asList(rsp.agentIDs).contains(aid);
   }
 
   @Override

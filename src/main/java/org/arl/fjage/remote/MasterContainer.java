@@ -423,26 +423,12 @@ public class MasterContainer extends RemoteContainer implements ConnectionListen
   protected void initComplete() {
     for (ConnectionHandler slave: slaves)
       if (!slave.isAlive()) slave.start();
-    if (!slaves.isEmpty()) {
-      log.fine("Waiting for slaves...");
-      boolean allAlive = false;
-      for (int i = 0; !allAlive && i < ALIVE_TIMEOUT/ALIVE_POLL_INTERVAL; i++) {
-        try {
-          Thread.sleep(ALIVE_POLL_INTERVAL);
-        } catch(InterruptedException e) {
-          Thread.currentThread().interrupt();
-        }
-        allAlive = true;
-        for (ConnectionHandler slave: slaves) {
-          if (!slave.isConnectionAlive()) {
-            allAlive = false;
-            break;
-          }
-        }
-      }
-      if (allAlive) log.fine("All slaves are alive");
-      else log.warning("Some slaves timed out!");
-    }
+  }
+
+  @Override
+  protected void start() {
+    if (!running) waitForSlaves();
+    super.start();
   }
 
   @Override
@@ -539,6 +525,28 @@ public class MasterContainer extends RemoteContainer implements ConnectionListen
   }
 
   /////////////// Private stuff
+
+  private void waitForSlaves() {
+    if (slaves.isEmpty()) return;
+    log.fine("Waiting for slaves...");
+    boolean allAlive = false;
+    for (int i = 0; !allAlive && i < ALIVE_TIMEOUT/ALIVE_POLL_INTERVAL; i++) {
+      try {
+        Thread.sleep(ALIVE_POLL_INTERVAL);
+      } catch(InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      allAlive = true;
+      for (ConnectionHandler slave: slaves) {
+        if (!slave.isConnectionAlive()) {
+          allAlive = false;
+          break;
+        }
+      }
+    }
+    if (allAlive) log.fine("All slaves are alive");
+    else log.warning("Some slaves timed out!");
+  }
 
   private void openTcpServer(int port) {
     tcpListener = new TcpServer(port, this);
