@@ -1,7 +1,10 @@
 # Release Notes
 
-### 2.7.1
+### Not released
 
+* Add `Gateway.agents()`, `Gateway.services()` and `Gateway.containsAgent()` to list the agents and services visible through a Java gateway, and to check if an agent is visible
+* Bugfix: Starting a platform that holds a master container and its slave containers no longer takes 15 seconds
+* Bugfix: `SlaveContainer.canLocateAgent()` now finds agents in other slave containers and gateway agents, so a slave container no longer accepts an agent name that is in use elsewhere
 * Fix `WebServer` uploads to save files under their submitted names instead of URL-encoded names; names that are not plain file names (absolute paths, path components, `.` or `..`) are rejected with HTTP 400
 * Bugfix: `TcpHubConnector` no longer discards incoming zero bytes when Telnet mode is disabled
 * Bugfix: `TcpHubConnector` in Telnet mode now decodes an escaped `0xFF` byte (`IAC IAC`) as data instead of discarding it and the byte that follows
