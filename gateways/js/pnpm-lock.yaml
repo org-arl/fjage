@@ -41,7 +41,7 @@ importers:
         version: 65.7.1(eslint@10.16.0(supports-color@9.4.0))(supports-color@9.4.0)(typescript@5.9.3)
       globals:
         specifier: ^17.14.0
-        version: 17.14.0
+        version: 17.15.0
       jasmine:
         specifier: ^7.0.0
         version: 7.0.0
@@ -990,8 +990,8 @@ packages:
   globals-docs@2.4.1:
     resolution: {integrity: sha512-qpPnUKkWnz8NESjrCvnlGklsgiQzlq+rcCxoG5uNQ+dNA7cFMCmn231slLAwS2N/PlkzZ3COL8CcS10jXmLHqg==}
 
-  globals@17.14.0:
-    resolution: {integrity: sha512-UtdkTVyAJePQv0J2M9Xe4L0ruNSDV314XiIJsADI2Zf40bcdAonE/D/OhAU8AT99oij9mhLByb+NvA3QWZYgCg==}
+  globals@17.15.0:
+    resolution: {integrity: sha512-OyBOdPnzu9B2lFpums9/4wcyNHx4haAxY2X5PgO9LqCvXJgKYMMr/1y4TU7om/vTy4eYqRsVes1ZTJEJYKap8Q==}
     engines: {node: '>=18'}
 
   hashery@1.5.1:
@@ -2846,7 +2846,7 @@ snapshots:
 
   globals-docs@2.4.1: {}
 
-  globals@17.14.0: {}
+  globals@17.15.0: {}
 
   hashery@1.5.1:
     dependencies:
