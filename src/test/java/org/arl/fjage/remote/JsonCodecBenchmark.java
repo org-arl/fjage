@@ -203,6 +203,8 @@ public final class JsonCodecBenchmark {
     decode(cases, "unknown-message-class", 1000,
       "{\"message\":{\"clazz\":\"missing.application.UnknownMessage\",\"data\":{"
       + "\"msgID\":\"benchmark-message\",\"text\":\"discarded\"}}}");
+    decode(cases, "unknown-typed-value", 1000, input(GenericMessage.class,
+      "{\"msgID\":\"benchmark-message\",\"value\":{\"clazz\":\"missing.application.Value\",\"data\":1}}"));
     return cases;
   }
 
