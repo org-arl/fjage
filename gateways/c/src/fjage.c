@@ -134,6 +134,14 @@ static void generate_uuid7(char *uuid){
              uuid_bytes[12], uuid_bytes[13], uuid_bytes[14], uuid_bytes[15]);
   }
 
+static void close_fd(int fd) {
+#ifdef _WIN32
+  closesocket(fd);
+#else
+  close(fd);
+#endif
+}
+
 static int writes(int fd, const char* s) {
   int n = strlen(s);
 #ifdef _WIN32
@@ -535,6 +543,19 @@ bool fjage_is_subscribed(fjage_gw_t gw, const fjage_aid_t topic) {
   return false;
 }
 
+// Release a gateway that could not be opened.
+static fjage_gw_t tcp_open_failed(_fjage_gw_t* fgw) {
+  if (fgw != NULL) {
+    if (fgw->sockfd >= 0) close_fd(fgw->sockfd);
+    free(fgw->buf);
+    free(fgw);
+  }
+#ifdef _WIN32
+  WSACleanup();
+#endif
+  return NULL;
+}
+
 fjage_gw_t fjage_tcp_open(const char* hostname, int port) {
 #if defined(DEBUG) && ! defined(_WIN32)
   signal(SIGSEGV, sthandler);
@@ -544,37 +565,21 @@ fjage_gw_t fjage_tcp_open(const char* hostname, int port) {
   if (WSAStartup(MAKEWORD(2,2), &wsaData) != 0) return NULL;
 #endif
   _fjage_gw_t* fgw = calloc(1, sizeof(_fjage_gw_t));
-  if (fgw == NULL) return NULL;
+  if (fgw == NULL) return tcp_open_failed(NULL);
+  fgw->sockfd = -1;
   fgw->buf = malloc(BUFLEN);
-  if (fgw->buf == NULL) {
-    free(fgw);
-    return NULL;
-  }
+  if (fgw->buf == NULL) return tcp_open_failed(fgw);
   fgw->buflen = BUFLEN;
-  fgw->sockfd = socket(AF_INET, SOCK_STREAM, 0);
-  if (fgw->sockfd < 0) {
-    free(fgw->buf);
-    free(fgw);
-    return NULL;
-  }
   struct hostent* server = gethostbyname(hostname);
-  if (server == NULL) {
-    close(fgw->sockfd);
-    free(fgw->buf);
-    free(fgw);
-    return NULL;
-  }
+  if (server == NULL) return tcp_open_failed(fgw);
   struct sockaddr_in serv_addr;
   memset(&serv_addr, 0, sizeof(serv_addr));
   serv_addr.sin_family = AF_INET;
   memcpy(&serv_addr.sin_addr.s_addr, server->h_addr, server->h_length);
   serv_addr.sin_port = htons(port);
-  if (connect(fgw->sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr)) < 0) {
-    close(fgw->sockfd);
-    free(fgw->buf);
-    free(fgw);
-    return NULL;
-  }
+  fgw->sockfd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fgw->sockfd < 0) return tcp_open_failed(fgw);
+  if (connect(fgw->sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr)) < 0) return tcp_open_failed(fgw);
 #ifdef _WIN32
   u_long NONBLOCK_MODE = 1;
   ioctlsocket(fgw->sockfd, FIONBIO, &NONBLOCK_MODE);
@@ -584,12 +589,7 @@ fjage_gw_t fjage_tcp_open(const char* hostname, int port) {
 #endif
 
 #ifdef USE_POLL
-  if (pipe(fgw->intfd) < 0) {
-    close(fgw->sockfd);
-    free(fgw->buf);
-    free(fgw);
-    return NULL;
-  }
+  if (pipe(fgw->intfd) < 0) return tcp_open_failed(fgw);
   fcntl(fgw->intfd[0], F_SETFL, O_NONBLOCK);
 #else
   fgw->intr = 0;
@@ -686,11 +686,7 @@ int fjage_rs232_wakeup(const char* devname, int baud, const char* settings) {
 int fjage_close(fjage_gw_t gw) {
   if (gw != NULL) {
     _fjage_gw_t* fgw = gw;
-#ifdef _WIN32
-    closesocket(fgw->sockfd);
-#else
-    close(fgw->sockfd);
-#endif
+    close_fd(fgw->sockfd);
 #ifdef USE_POLL
     close(fgw->intfd[0]);
     close(fgw->intfd[1]);
@@ -700,10 +696,10 @@ int fjage_close(fjage_gw_t gw) {
     for (int i = fgw->mqueue_tail; i != fgw->mqueue_head; i = (i + 1) % QUEUE_LEN)
       fjage_msg_destroy(fgw->mqueue[i]);
     free(fgw);
-  }
 #ifdef _WIN32
-  WSACleanup();
+    WSACleanup();
 #endif
+  }
   return 0;
 }
 
