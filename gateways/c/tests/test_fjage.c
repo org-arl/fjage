@@ -55,6 +55,16 @@ static void test_assert(const char* name, int pass) {
   }
 }
 
+static double current_time(void) {
+#ifdef _WIN32
+  return GetTickCount()/1000.0;
+#else
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  return tv.tv_sec + tv.tv_usec/1e6;
+#endif
+}
+
 static bool valid_gateway_id(fjage_aid_t aid) {
   return aid != NULL && strlen(aid) == 16 && !strncmp(aid, "gateway-", 8) &&
     strspn(aid + 8, "0123456789abcdef") == 8;
@@ -71,6 +81,14 @@ static void test_rs232_agent_id(void) {
     test_assert("rs232_open", gw != NULL);
     if (gw != NULL) {
       test_assert("rs232 agent ID", valid_gateway_id(fjage_get_agent_id(gw)));
+      // a quiet serial port is not a lost connection, but one that is gone is
+      fjage_msg_t msg = fjage_receive(gw, NULL, NULL, 200);
+      test_assert("rs232 is_connected (quiet)", msg == NULL && fjage_is_connected(gw));
+      close(fd);
+      fd = -1;
+      double t0 = current_time();
+      msg = fjage_receive(gw, NULL, NULL, 2000);
+      test_assert("rs232 is_connected (hang-up)", msg == NULL && current_time()-t0 < 1 && !fjage_is_connected(gw));
       fjage_close(gw);
     }
   }
@@ -93,16 +111,6 @@ static void send_report(fjage_gw_t gw){
 static int error(const char* msg) {
   printf("\n*** ERROR: %s\n\n", msg);
   return -1;
-}
-
-static double current_time(void) {
-#ifdef _WIN32
-  return GetTickCount()/1000.0;
-#else
-  struct timeval tv;
-  gettimeofday(&tv, NULL);
-  return tv.tv_sec + tv.tv_usec/1e6;
-#endif
 }
 
 static void* intr_thread(void* p) {
