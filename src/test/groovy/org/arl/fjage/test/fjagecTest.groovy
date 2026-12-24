@@ -30,6 +30,7 @@ class fjagecTest {
       logProcessOutput('C stdout> ', sout)
       logProcessOutput('C stderr> ', serr)
       log.info("C exit code for \"make ${targets.join(' ')}\": $ret")
+      if (ret != 0) println "\"make ${targets.join(' ')}\" failed:\n$sout\n$serr"    // CI does not show the log
       return ret
     }
   }
