@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -21,7 +22,6 @@
 #else
 #include <unistd.h>
 #include <pthread.h>
-#include <time.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -314,8 +314,15 @@ static void test_calls_after_loss(master_t* m, const char* how) {
   fjage_aid_destroy(topic);
 }
 
-static void test_lost_connection(void) {
+// Connect a gateway that does not reconnect.
+static master_t connect_gateway_once(void) {
   master_t m = connect_gateway();
+  fjage_set_reconnect(m.gw, false);
+  return m;
+}
+
+static void test_lost_connection(void) {
+  master_t m = connect_gateway_once();
   test_assert("is_connected", fjage_is_connected(m.gw) && !fjage_is_connected(NULL));
   // messages that arrived before the connection was closed can still be received
   master_send_msg(&m, "A", fjage_get_agent_id(m.gw));
@@ -327,14 +334,14 @@ static void test_lost_connection(void) {
   test_calls_after_loss(&m, "closed");
   disconnect_gateway(&m);
   // the first call after the connection is closed notices it
-  m = connect_gateway();
+  m = connect_gateway_once();
   close_fd(m.fd);
   m.fd = -1;
   sleep_ms(100);
   test_assert("send (closed)", send_msg(m.gw) == -1);
   disconnect_gateway(&m);
   // reset instead of closed
-  m = connect_gateway();
+  m = connect_gateway_once();
   struct linger l = { 1, 0 };
   setsockopt(m.fd, SOL_SOCKET, SO_LINGER, (void*)&l, sizeof(l));
   close_fd(m.fd);
@@ -342,7 +349,7 @@ static void test_lost_connection(void) {
   test_calls_after_loss(&m, "reset");
   disconnect_gateway(&m);
   // closed while waiting
-  m = connect_gateway();
+  m = connect_gateway_once();
   my_thread_t t;
   start_thread(&t, close_later, &m);
   double t0 = current_time();
@@ -400,6 +407,130 @@ static void test_stalled_master(void) {
 #endif
 }
 
+static bool subscribed_ok;
+
+// Restart the master, and send a message to a topic once the gateway is back.
+static void restart_master(void* p) {
+  master_t* m = p;
+  sleep_ms(300);
+  close_fd(m->fd);
+  close_fd(m->listener);
+  sleep_ms(500);
+  m->listener = start_listening(&m->port);
+  if (!master_accept(m, 14000)) return;
+  const char* s = master_read(m, 1000);
+  subscribed_ok = strstr(s, "wantsMessagesFor") != NULL && strstr(s, fjage_get_agent_id(m->gw)) != NULL && strstr(s, "\"#topic\"") != NULL;
+  master_send_msg(m, "B", "#topic");
+}
+
+static void test_restart(void) {
+  master_t m = connect_gateway();
+  fjage_aid_t topic = fjage_aid_topic("topic");
+  test_assert("subscribe (twice)", fjage_subscribe(m.gw, topic) == 0 && fjage_subscribe(m.gw, topic) == 0);
+  master_read(&m, 1000);
+  master_send_msg(&m, "A", fjage_get_agent_id(m.gw));
+  my_thread_t t;
+  start_thread(&t, restart_master, &m);
+  clock_t c0 = clock();
+  fjage_msg_t msg = fjage_receive(m.gw, "B", NULL, 15000);
+  double cpu = (double)(clock()-c0)/CLOCKS_PER_SEC;
+  join_thread(&t);
+  test_assert("restart (receive keeps waiting)", received(msg, "B"));
+  test_assert("restart (subscriptions restored)", subscribed_ok);
+  test_assert("restart (unread message kept)", received(fjage_receive(m.gw, NULL, NULL, 0), "A"));
+  test_assert("restart (is_connected)", fjage_is_connected(m.gw));
+#ifdef _WIN32
+  (void)cpu;            // clock() is not CPU time on Windows
+#else
+  test_assert("restart (no busy loop)", cpu < 0.5);
+#endif
+  test_assert("unsubscribe (once)", fjage_unsubscribe(m.gw, topic) == 0 && !fjage_is_subscribed(m.gw, topic));
+  fjage_aid_destroy(topic);
+  disconnect_gateway(&m);
+}
+
+static void test_idle_drop(void) {
+  master_t m = connect_gateway();
+  close_fd(m.fd);
+  sleep_ms(100);
+  test_assert("send (after idle drop)", send_msg(m.gw) == 0);
+  bool ok = master_accept(&m, 1000) && strstr(master_read(&m, 1000), "wantsMessagesFor") != NULL;
+  test_assert("send (over new connection)", ok && strstr(master_read(&m, 1000), "\"clazz\": \"Test\"") != NULL);
+  disconnect_gateway(&m);
+}
+
+static void interrupt_later(void* p) {
+  master_t* m = p;
+  sleep_ms(300);
+  fjage_interrupt(m->gw);
+}
+
+static void test_reconnecting(void) {
+  master_t m = connect_gateway();
+  close_fd(m.fd);
+  close_fd(m.listener);
+  sleep_ms(100);
+  double t0 = current_time();
+  bool ok = !fjage_is_connected(m.gw);
+  ok = ok && send_msg(m.gw) == -1;
+  ok = ok && fjage_agent_for_service(m.gw, "svc") == NULL;
+  ok = ok && fjage_agents_for_service(m.gw, "svc", NULL, 0) == -1;
+  test_assert("reconnecting (calls fail)", ok && current_time()-t0 < 2);
+  fjage_aid_t topic = fjage_aid_topic("topic");
+  test_assert("reconnecting (subscribe)", fjage_subscribe(m.gw, topic) == 0);
+  fjage_aid_destroy(topic);
+  t0 = current_time();
+  test_assert("reconnecting (receive waits)", fjage_receive(m.gw, NULL, NULL, 300) == NULL && current_time()-t0 > 0.25);
+  my_thread_t t;
+  start_thread(&t, interrupt_later, &m);
+  t0 = current_time();
+  test_assert("reconnecting (interrupt)", fjage_receive(m.gw, NULL, NULL, 3000) == NULL && current_time()-t0 < 1);
+  join_thread(&t);
+  test_assert("set_reconnect (off)", fjage_set_reconnect(m.gw, false) == 0);
+  test_calls_after_loss(&m, "reconnect off");
+  m.listener = start_listening(&m.port);
+  test_assert("set_reconnect (on)", fjage_set_reconnect(m.gw, true) == 0);
+  t0 = current_time();
+  while (!fjage_is_connected(m.gw) && current_time()-t0 < 14) sleep_ms(50);
+  test_assert("reconnecting (is_connected)", fjage_is_connected(m.gw));
+  m.fd = -1;
+  disconnect_gateway(&m);
+}
+
+// Accept and close connections for 2 s, and return the number of connections in port.
+static void refuse_gateway(void* p) {
+  master_t* m = p;
+  int n = 0;
+  double t0 = current_time();
+  close_fd(m->fd);
+  while (current_time()-t0 < 2) {
+    if (!master_accept(m, 100)) continue;
+    close_fd(m->fd);
+    n++;
+  }
+  m->fd = -1;
+  m->port = n;
+}
+
+static void test_refused(void) {
+  master_t m = connect_gateway();
+  my_thread_t t;
+  start_thread(&t, refuse_gateway, &m);
+  fjage_receive(m.gw, NULL, NULL, 2500);
+  join_thread(&t);
+  test_assert("reconnect (not in a tight loop)", m.port == 1);
+  disconnect_gateway(&m);
+}
+
+static void test_close(void) {
+  master_t m = connect_gateway();
+  fjage_close(m.gw);
+  test_assert("close (signs off)", !strcmp(master_read(&m, 1000), SIGN_OFF));
+  test_assert("close (closes the connection)", readable(m.fd, 1000) && !strcmp(master_read(&m, 1000), ""));
+  close_fd(m.fd);
+  close_fd(m.listener);
+}
+
 static const struct {
   const char* name;
   void (*fn)(void);
@@ -411,6 +542,11 @@ static const struct {
   { "loss",       test_lost_connection },
   { "large",      test_large_message },
   { "stalled",    test_stalled_master },
+  { "restart",    test_restart },
+  { "idledrop",   test_idle_drop },
+  { "reconnect",  test_reconnecting },
+  { "refused",    test_refused },
+  { "close",      test_close },
 };
 
 int main(int argc, char* argv[]) {

@@ -75,6 +75,8 @@ int fjage_close(fjage_gw_t gw);
 
 bool fjage_is_connected(fjage_gw_t gw);
 
+int fjage_set_reconnect(fjage_gw_t gw, bool enable);
+
 /// Get the AgentID of the gateway. A gateway appears as a single agent in
 /// a fjåge slave container. The AgentID returned by this function should not be
 /// freed by the caller.
