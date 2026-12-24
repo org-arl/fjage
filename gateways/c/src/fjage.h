@@ -73,6 +73,8 @@ int fjage_rs232_wakeup(const char* devname, int baud, const char* settings);
 
 int fjage_close(fjage_gw_t gw);
 
+bool fjage_is_connected(fjage_gw_t gw);
+
 /// Get the AgentID of the gateway. A gateway appears as a single agent in
 /// a fjåge slave container. The AgentID returned by this function should not be
 /// freed by the caller.
