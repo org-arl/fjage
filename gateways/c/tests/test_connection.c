@@ -1,7 +1,8 @@
 ////////////////////////////////////////////////////////////////////
 //
 // Tests for opening, losing and restoring a connection. These need no
-// fjage container.
+// fjage container, except for the idle test, which takes 80 s and runs
+// only when named.
 //
 // $ cd gateways/c
 // $ make test
@@ -359,7 +360,17 @@ static void test_lost_connection(void) {
   disconnect_gateway(&m);
 }
 
-#define LARGE_LEN 12000000
+#define LARGE_LEN 16000000
+
+static fjage_msg_t large_message(void) {
+  char* s = malloc(LARGE_LEN+1);
+  memset(s, 'x', LARGE_LEN);
+  s[LARGE_LEN] = 0;
+  fjage_msg_t msg = fjage_msg_create("Test", FJAGE_INFORM);
+  fjage_msg_add_string(msg, "data", s);
+  free(s);
+  return msg;
+}
 
 // Read a large message slowly, so that the gateway has to wait to write all of it.
 static void read_large(void* p) {
@@ -373,17 +384,14 @@ static void read_large(void* p) {
     if (n >= 3) memcpy(last, buf+n-3, 3);
     if (buf[n-1] == '\n') break;
   }
-  test_assert("send (large message)", total > LARGE_LEN/3*4 && !strcmp(last, "}}\n"));
+  test_assert("send (large message)", total > LARGE_LEN && !strcmp(last, "}}\n"));
 }
 
 static void test_large_message(void) {
   master_t m = connect_gateway();
+  fjage_msg_t msg = large_message();
   my_thread_t t;
   start_thread(&t, read_large, &m);
-  uint8_t* data = calloc(1, LARGE_LEN);
-  fjage_msg_t msg = fjage_msg_create("Test", FJAGE_INFORM);
-  fjage_msg_add_byte_array(msg, "data", data, LARGE_LEN);
-  free(data);
   test_assert("send (waits for a slow master)", fjage_send(m.gw, msg) == 0);
   join_thread(&t);
   disconnect_gateway(&m);
@@ -395,10 +403,7 @@ static void test_stalled_master(void) {
   master_t m = connect_gateway();
   int len = 16384;
   setsockopt(m.fd, SOL_SOCKET, SO_RCVBUF, &len, sizeof(len));
-  uint8_t* data = calloc(1, LARGE_LEN);
-  fjage_msg_t msg = fjage_msg_create("Test", FJAGE_INFORM);
-  fjage_msg_add_byte_array(msg, "data", data, LARGE_LEN);
-  free(data);
+  fjage_msg_t msg = large_message();
   double t0 = current_time();
   int rv = fjage_send(m.gw, msg);
   double dt = current_time()-t0;
@@ -531,6 +536,20 @@ static void test_close(void) {
   close_fd(m.listener);
 }
 
+// Only listen for longer than the 60 to 75 s after which a master container drops a silent connection.
+static int test_idle(void) {
+  fjage_gw_t gw = fjage_tcp_open("localhost", 5081);
+  test_assert("idle (open)", gw != NULL);
+  if (gw != NULL) {
+    fjage_set_reconnect(gw, false);
+    double t0 = current_time();
+    while (current_time()-t0 < 80 && fjage_is_connected(gw)) fjage_msg_destroy(fjage_receive(gw, NULL, NULL, 5000));
+    test_assert("idle (still connected after 80 s)", fjage_is_connected(gw));
+    fjage_close(gw);
+  }
+  return failed;
+}
+
 static const struct {
   const char* name;
   void (*fn)(void);
@@ -555,6 +574,7 @@ int main(int argc, char* argv[]) {
   WSADATA wsaData;
   WSAStartup(MAKEWORD(2,2), &wsaData);
 #endif
+  if (argc > 1 && !strcmp(argv[1], "idle")) return test_idle();
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++)
     if (argc < 2 || !strcmp(argv[1], tests[i].name)) tests[i].fn();
   printf("\n*** %d test(s) PASSED, %d test(s) FAILED ***\n\n", passed, failed);

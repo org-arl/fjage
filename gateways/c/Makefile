@@ -15,6 +15,10 @@ runtest:
 	./test_connection
 	./test_fjage $(DEVICE)
 
+# needs a fjage master container on port 5081, and takes 80 s
+idletest:
+	./test_connection idle
+
 clean:
 	rm -fr libfjage.a libfjage.dylib libfjage.so test_fjage test_connection build
 

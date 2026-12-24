@@ -6,8 +6,27 @@ The C gateway has no version number of its own and is not published as a separat
 
 ## [Unreleased]
 
+### Added
+
+- TCP gateways reconnect after a lost connection, such as when the master container restarts. They do so during calls to the API, and keep their agent ID, subscriptions and unread messages. While disconnected, `fjage_receive()` and `fjage_receive_any()` keep waiting until their timeout, and `fjage_send()` returns -1.
+- `fjage_set_reconnect()` turns reconnecting off. Use it if your application already closes and reopens the gateway when the connection is lost. The receive functions then return NULL as soon as the connection is lost, so a receive loop must check `fjage_is_connected()`.
+- `fjage_is_connected()` tells a lost connection from a timeout.
+
+### Changed
+
+- `fjage_send()` returns -1 if the message could not be written. It gives up after 10 s if the master container stops reading.
+- `fjage_agents_for_service()` returns -1 if the gateway is not connected.
+- `fjage_receive()` and `fjage_receive_any()` with a timeout of 0 return messages that have arrived but were not read yet.
+- `fjage_close()` tells the master container that the gateway is closing.
+- Subscribing to a topic twice has no further effect, so unsubscribing once is enough.
+
 ### Fixed
 
+- The gateway replies to the master container's alive messages, so a gateway that only listens is no longer dropped after 60 to 75 s. The application must still call a function that uses the connection at least once every 60 s.
+- `fjage_receive()` no longer uses 100% of a CPU core when the connection is lost.
+- `fjage_tcp_open()` no longer calls the C runtime's `close()` on a socket on Windows when it fails.
+- A response from the master container is returned at once when another line follows it, instead of after the timeout.
+- Short writes no longer corrupt messages, and timeouts no longer follow changes to the system time.
 - Parsing an empty JSON line from the master container no longer reads out of bounds.
 
 ## 2026-07-24

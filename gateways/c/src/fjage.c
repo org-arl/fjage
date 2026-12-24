@@ -399,7 +399,9 @@ static int poll_data(_fjage_gw_t* fgw, int64_t timeout) {
   #ifdef USE_IOCTL
     int rv;
     ioctl(fgw->sockfd, FIONREAD, &rv);
-    if (rv < 0) rv = 0;
+    // no data looks the same as a closed connection, so let the caller read to find out
+    if (rv <= 0) usleep(POLL_DELAY);
+    rv = 1;
   #else
     fd_set fds;
     FD_ZERO(&fds);
@@ -410,9 +412,6 @@ static int poll_data(_fjage_gw_t* fgw, int64_t timeout) {
     int rv = select(fgw->sockfd+1, &fds, NULL, NULL, &tval);
   #endif
     if (rv) return DATA_AVAILABLE;
-  #ifdef USE_IOCTL
-    usleep(POLL_DELAY);
-  #endif
     t = get_mono_ms();
   }
   return TIMED_OUT;

@@ -67,6 +67,10 @@ A test suite is available in the `test` directory. To run the test suite, follow
     > test_fjage.exe
     ```
 
+`test_connection` tests how the gateway opens, loses and restores a connection. It needs no fjåge server, and `make runtest` runs it first. Use `./test_connection <name>` to run one group of tests.
+
+With the server running, `make idletest` checks that a gateway that only listens stays connected. It takes 80 seconds.
+
 ## Documentation
 
 The documentation is available at [fjåge C APIs](https://org-arl.github.io/fjage/cgw.html).

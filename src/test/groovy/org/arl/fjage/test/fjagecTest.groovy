@@ -19,6 +19,21 @@ class fjagecTest {
     }
   }
 
+  // Start make, and return a closure that waits for it and returns its exit code.
+  private static Closure<Integer> make(String... targets) {
+    def proc = (['make', '-C', 'gateways/c'] + targets.toList()).execute()
+    def sout = new StringBuilder(), serr = new StringBuilder()
+    def readers = [proc.consumeProcessOutputStream(sout), proc.consumeProcessErrorStream(serr)]
+    return {
+      def ret = proc.waitFor()
+      readers*.join()
+      logProcessOutput('C stdout> ', sout)
+      logProcessOutput('C stderr> ', serr)
+      log.info("C exit code for \"make ${targets.join(' ')}\": $ret")
+      return ret
+    }
+  }
+
   @Test
   void fjageCTest() {
     if (System.getProperty("os.name").startsWith("Windows")) return // skip on Windows
@@ -49,14 +64,13 @@ class fjagecTest {
     def ret = 0
     if (System.getProperty('manualCTest') == null){
       log.info('Running automated tests.')
-      def proc = "make -C gateways/c clean test runtest".execute()
-      def sout = new StringBuilder(), serr = new StringBuilder()
-      proc.consumeProcessOutput(sout, serr)
-      proc.waitFor()
-      ret = proc.exitValue()
-      logProcessOutput('C stdout> ', sout)
-      logProcessOutput('C stderr> ', serr)
-      log.info("C exit code: $ret")
+      ret = make('clean', 'test').call()
+      if (ret == 0) {
+        // the idle test takes 80 s, so run it only in CI and alongside the other tests
+        def tests = [make('runtest')]
+        if (System.getenv('CI') != null) tests << make('idletest')
+        ret = tests.collect { it.call() }.max()
+      }
     }else{
       println "waiting for user to run manual tests"
       while (testPending){

@@ -53,6 +53,27 @@ fjage_aid_destroy(aid);
 
 However, a successfully sent message should not be freed by the caller.
 
+## Stay connected
+
+The C gateway has no thread of its own, and only uses the connection while your program is in one of its functions. The master container drops a connection that is silent for over 60 seconds, so call a function that uses the connection, such as `fjage_receive()`, `fjage_send()` or `fjage_is_connected()`, more often than that. A program that is busy with other work can call `fjage_is_connected(gw)` every 15 to 30 seconds.
+
+If a TCP connection is lost, for example because the master container restarts, the gateway reconnects during these calls and restores its subscriptions. Until then, `fjage_receive()` keeps waiting for its timeout, `fjage_send()` returns an error, and `fjage_is_connected()` returns false. Messages sent to the gateway while it is disconnected are lost.
+
+If your program handles a lost connection itself, turn reconnecting off. `fjage_receive()` then returns NULL as soon as the connection is lost, so check the connection in the loop:
+
+``` c
+fjage_set_reconnect(gw, false);
+while (fjage_is_connected(gw)) {
+   fjage_msg_t msg = fjage_receive(gw, NULL, NULL, 1000);
+   if (msg == NULL) continue;
+   // handle the message
+   fjage_msg_destroy(msg);
+}
+fjage_close(gw);
+```
+
+Gateways over a serial port do not reconnect. They notice when the serial device is lost, but not when the master container restarts.
+
 ## Close a connection
 
 In order to close the connection to the fjåge server:
