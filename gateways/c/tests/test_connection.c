@@ -381,7 +381,10 @@ static void read_large(void* p) {
   sleep_ms(300);
   while (readable(m->fd, 2000) && (n = recv(m->fd, buf, sizeof(buf), 0)) > 0) {
     total += n;
-    if (n >= 3) memcpy(last, buf+n-3, 3);
+    // the end of the line may arrive in pieces
+    int k = n < 3 ? n : 3;
+    memmove(last, last+k, 3-k);
+    memcpy(last+3-k, buf+n-k, k);
     if (buf[n-1] == '\n') break;
   }
   test_assert("send (large message)", total > LARGE_LEN && !strcmp(last, "}}\n"));
