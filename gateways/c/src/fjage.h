@@ -41,18 +41,29 @@ typedef enum {
 
 /// Open a gateway to a fjåge master container via TCP/IP.
 ///
+/// The gateway has no thread of its own, and only uses the connection during calls to this API.
+/// The master container drops a connection that is silent for over 60 s, so call a function that
+/// uses the connection, such as fjage_receive(), fjage_send() or fjage_is_connected(), more often
+/// than that. An application that is busy for longer is disconnected, and reconnects on its next call.
+///
+/// If the connection is lost later, the gateway reconnects during calls to this API, making an attempt
+/// every 5 s. It keeps its AgentID, subscriptions and unread messages, but messages sent to it while it
+/// is disconnected are lost. The host name is looked up only once. Use fjage_set_reconnect() to turn
+/// this off.
+///
 /// @param hostname       Host name or IP address
 /// @param port           TCP port number
-/// @return               Gateway
+/// @return               Gateway, or NULL if the connection fails
 
 fjage_gw_t fjage_tcp_open(const char* hostname, int port);
 
-/// Open a gateway to a fjåge master container via RS232.
+/// Open a gateway to a fjåge master container via RS232. The gateway does not reconnect if the
+/// device is lost.
 ///
 /// @param devname        Device name
 /// @param baud           Baud rate
 /// @param settings       RS232 settings (NULL or "N81")
-/// @return               Gateway
+/// @return               Gateway, or NULL if the device can not be opened
 
 fjage_gw_t fjage_rs232_open(const char* devname, int baud, const char* settings);
 
@@ -73,7 +84,25 @@ int fjage_rs232_wakeup(const char* devname, int baud, const char* settings);
 
 int fjage_close(fjage_gw_t gw);
 
+/// Check if the gateway is connected to the fjåge master container. This also reads messages that have
+/// arrived into the gateway's queue, replies to the master container's alive messages, and starts or
+/// continues an attempt to reconnect. It does not wait.
+///
+/// Over RS232, only the loss of the device is noticed, and not that of the master container. Over TCP/IP,
+/// a master container that disappears without closing the connection is noticed only when sending to it
+/// fails.
+///
+/// @param gw             Gateway
+/// @return               true if connected, false otherwise
+
 bool fjage_is_connected(fjage_gw_t gw);
+
+/// Set whether a TCP/IP gateway reconnects after its connection is lost. This is on by default. If it is
+/// off, fjage_receive() and similar functions return as soon as the connection is lost.
+///
+/// @param gw             Gateway
+/// @param enable         true to reconnect, false otherwise
+/// @return               0 on success, error code otherwise (RS232 gateways can not reconnect)
 
 int fjage_set_reconnect(fjage_gw_t gw, bool enable);
 
@@ -86,7 +115,8 @@ int fjage_set_reconnect(fjage_gw_t gw, bool enable);
 
 fjage_aid_t fjage_get_agent_id(fjage_gw_t gw);
 
-/// Subscribe to a topic.
+/// Subscribe to a topic. If the gateway is reconnecting, the subscription takes effect once it is
+/// connected.
 ///
 /// @param gw             Gateway
 /// @param topic          Topic to subscribe to, usually generated using fjage_aid_topic()
@@ -123,7 +153,7 @@ bool fjage_is_subscribed(fjage_gw_t gw, const fjage_aid_t topic);
 ///
 /// @param gw             Gateway
 /// @param service        Fully qualified name of a service
-/// @return               AgentID of an agent providing the service, NULL if none found
+/// @return               AgentID of an agent providing the service, NULL if none found or not connected
 
 fjage_aid_t fjage_agent_for_service(fjage_gw_t gw, const char* service);
 
@@ -136,16 +166,20 @@ fjage_aid_t fjage_agent_for_service(fjage_gw_t gw, const char* service);
 /// @param service        Fully qualified name of a service
 /// @param agents         An array of AgentIDs for the function to fill, or NULL
 /// @param max            Size of the agents array, or 0 if agents is NULL
-/// @return               Number of agents providing the service
+/// @return               Number of agents providing the service, or -1 if not connected
 
 int fjage_agents_for_service(fjage_gw_t gw, const char* service, fjage_aid_t* agents, int max);
 
 /// Send a message. The message object passed in is considered consumed after this call,
 /// and should not be used or freed by the caller.
 ///
+/// If the connection was lost, this may wait for up to 1 s to reconnect. If the master container stops
+/// reading, it gives up after 10 s without progress and considers the connection lost. Success means that
+/// the message was written to the connection, and not that it was delivered.
+///
 /// @param gw             Gateway
 /// @param msg            Message to send
-/// @return               0 on success, error code otherwise
+/// @return               0 on success, error code otherwise (such as when not connected)
 
 int fjage_send(fjage_gw_t gw, const fjage_msg_t msg);
 
@@ -157,19 +191,22 @@ int fjage_send(fjage_gw_t gw, const fjage_msg_t msg);
 /// be called, but not the setters. Messages of class org.arl.fjage.GenericMessage are currently
 /// unsupported.
 ///
+/// If the connection is lost, this keeps waiting while the gateway reconnects. If the gateway does not
+/// reconnect, it returns NULL at once, so check fjage_is_connected() before calling it again in a loop.
+///
 /// @param gw             Gateway
 /// @param clazz          Fully qualified name of message class, or NULL
 /// @param id             MessageID of the message being responded to, or NULL
-/// @param timeout        Timeout in milliseconds
-/// @return               The received message in read-only mode, or NULL on timeout
+/// @param timeout        Timeout in milliseconds, or 0 to only check for messages that have arrived
+/// @return               The received message in read-only mode, or NULL on timeout, if interrupted,
+///                       or if the connection is lost and the gateway does not reconnect
 
 fjage_msg_t fjage_receive(fjage_gw_t gw, const char* clazz, const char* id, long timeout);
 
 /// Receive any message whose name is contained in the array 'clazzes'. The first message whose name
 /// matches any of the message names in the array will be returned. If the array is NULL or it's
 /// length is less than 1, no message will be returned. The received message should be freed by
-/// the caller using fjage_msg_destroy().
-///
+/// the caller using fjage_msg_destroy(). A lost connection is handled as in fjage_receive().
 ///
 /// Received message is open in read-only mode, where the getter fjage_msg_get_* functions may
 /// be called, but not the setters. Messages of class org.arl.fjage.GenericMessage are currently
@@ -178,8 +215,8 @@ fjage_msg_t fjage_receive(fjage_gw_t gw, const char* clazz, const char* id, long
 /// @param gw             Gateway
 /// @param clazzes        An array of fully qualified name of message class.
 /// @param clazzlen       Length of the array of fully qualified name of message class.
-/// @param timeout        Timeout in milliseconds
-/// @return               The received message in read-only mode, or NULL on timeout
+/// @param timeout        Timeout in milliseconds, or 0 to only check for messages that have arrived
+/// @return               The received message in read-only mode, or NULL as in fjage_receive()
 
 fjage_msg_t fjage_receive_any(fjage_gw_t gw, const char** clazzes, int clazzlen, long timeout);
 
@@ -194,7 +231,8 @@ fjage_msg_t fjage_receive_any(fjage_gw_t gw, const char** clazzes, int clazzlen,
 /// @param gw             Gateway
 /// @param request        Request message to send
 /// @param timeout        Timeout in milliseconds
-/// @return               Response message in read-only mode, or NULL on timeout
+/// @return               Response message in read-only mode, or NULL if the request could not be sent
+///                       or as in fjage_receive()
 
 fjage_msg_t fjage_request(fjage_gw_t gw, const fjage_msg_t request, long timeout);
 
