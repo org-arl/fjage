@@ -163,9 +163,9 @@ static void set_nonblocking(int fd) {
 #endif
 }
 
-/// Check on a non-blocking connect.
-/// @return 1 if connected, 0 if still connecting, -1 if failed
-static int connect_status(int fd) {
+/// Check if a socket is ready to write, which is also when a non-blocking connect is done.
+/// @return 1 if ready, 0 if not ready yet, -1 if failed or not a socket
+static int write_status(int fd) {
 #ifdef USE_POLL
   struct pollfd fds = { fd, POLLOUT, 0 };
   if (poll(&fds, 1, 0) <= 0) return 0;
@@ -266,6 +266,7 @@ static void sthandler(int sig) {
 #define PARAM_TIMEOUT     1000
 #define WRITE_TIMEOUT     10000  // ms without progress, before the connection is considered lost
 #define READ_INTERVAL     10000  // ms between reads, when there are many unread messages
+#define MAX_READS         16     // reads in a call that does not wait, in case data keeps coming
 #define RECONNECT_INTERVAL 5000  // ms between attempts to reconnect
 #define CONNECT_TIMEOUT   10000  // ms for an attempt to reconnect
 #define CONNECT_WAIT      1000   // ms into an attempt to reconnect, that calls which need the connection wait
@@ -366,6 +367,12 @@ static int writen(_fjage_gw_t* fgw, const char* p, int n) {
 
 static int writes(_fjage_gw_t* fgw, const char* s) {
   return writen(fgw, s, strlen(s));
+}
+
+/// Reply to the master container without waiting. If it has not read what we sent earlier, there is
+/// no room for the reply. It is then skipped, as reading the earlier data also shows that we are alive.
+static void reply(_fjage_gw_t* fgw, const char* s) {
+  if (write_status(fgw->sockfd) != 0) writes(fgw, s);
 }
 
 // Wait for data, or for progress on an attempt to reconnect.
@@ -524,7 +531,7 @@ static bool json_process(fjage_gw_t gw, char* json, const char* id) {
   if (gw == NULL) return false;
   _fjage_gw_t* fgw = gw;
   if (!strcmp(json, ALIVE)) {
-    writes(fgw, ALIVE "\n");
+    reply(fgw, ALIVE "\n");
     return false;
   }
   jsmntok_t* tokens = json_parse(json);
@@ -573,51 +580,50 @@ static bool json_process(fjage_gw_t gw, char* json, const char* id) {
     } else {
       char s[256];
       sprintf(s, "{\"id\": \"%s\", \"inResponseTo\": \"%s\", \"answer\": false}\n", json_gets(json, tokens, "id"), action);
-      writes(fgw, s);
+      reply(fgw, s);
     }
   }
   free(tokens);
   return rv;
 }
 
-/// Read and process data that has already arrived, without waiting.
-/// @return true if the response to request id was received, or any message if id is NULL
-static bool read_available(_fjage_gw_t* fgw, const char* id) {
-  bool done = false;
+/// Read and process some of the data that has already arrived, without waiting.
+/// @param done set to true if the response to request id was received, or any message if id is NULL
+/// @return true if there was data, and there may be more
+static bool read_some(_fjage_gw_t* fgw, const char* id, bool* done) {
   fgw->last_read = get_mono_ms();
-  while (!done && fgw->state == CONNECTED) {
+  if (fgw->state != CONNECTED) return false;
 #ifdef _WIN32
-    int n = recv(fgw->sockfd, fgw->buf + fgw->head, fgw->buflen - fgw->head, 0);
+  int n = recv(fgw->sockfd, fgw->buf + fgw->head, fgw->buflen - fgw->head, 0);
 #else
-    int n = read(fgw->sockfd, fgw->buf + fgw->head, fgw->buflen - fgw->head);
+  int n = read(fgw->sockfd, fgw->buf + fgw->head, fgw->buflen - fgw->head);
 #endif
-    if (n <= 0) {
-      if (n == 0 || !would_block()) connection_lost(fgw);
-      break;
-    }
-    int bol = 0;
-    for (int i = fgw->head; i < fgw->head + n; i++) {
-      if (fgw->buf[i] == '\n') {
-        fgw->buf[i] = 0;
-        if (json_process(fgw, fgw->buf + bol, id)) done = true;
-        bol = i+1;
-      }
-    }
-    fgw->head += n;
-    if (fgw->head >= fgw->buflen) {
-      char* p = realloc(fgw->buf, fgw->buflen+BUFLEN);
-      if (p == NULL) fgw->head = 0; // overwrite old data if no memory
-      else {
-        fgw->buf = p;
-        fgw->buflen += BUFLEN;
-      }
-    }
-    if (bol > 0 && fgw->head > 0) {
-      memmove(fgw->buf, fgw->buf + bol, fgw->head - bol);
-      fgw->head -= bol;
+  if (n <= 0) {
+    if (n == 0 || !would_block()) connection_lost(fgw);
+    return false;
+  }
+  int bol = 0;
+  for (int i = fgw->head; i < fgw->head + n; i++) {
+    if (fgw->buf[i] == '\n') {
+      fgw->buf[i] = 0;
+      if (json_process(fgw, fgw->buf + bol, id)) *done = true;
+      bol = i+1;
     }
   }
-  return done;
+  fgw->head += n;
+  if (bol > 0) {
+    memmove(fgw->buf, fgw->buf + bol, fgw->head - bol);
+    fgw->head -= bol;
+  }
+  if (fgw->head >= fgw->buflen) {
+    char* p = realloc(fgw->buf, fgw->buflen+BUFLEN);
+    if (p == NULL) fgw->head = 0; // overwrite old data if no memory
+    else {
+      fgw->buf = p;
+      fgw->buflen += BUFLEN;
+    }
+  }
+  return true;
 }
 
 static void update_watch(_fjage_gw_t* fgw);
@@ -634,7 +640,7 @@ static void reconnect(_fjage_gw_t* fgw) {
     if (connect(fgw->sockfd, (struct sockaddr*)&fgw->addr, sizeof(fgw->addr)) < 0 && !would_block()) connection_lost(fgw);
   }
   if (fgw->state == CONNECTING) {
-    int rv = connect_status(fgw->sockfd);
+    int rv = write_status(fgw->sockfd);
     if (rv > 0) {
       fgw->state = CONNECTED;
       fgw->head = 0;
@@ -652,8 +658,11 @@ static void reconnect(_fjage_gw_t* fgw) {
 static void service(_fjage_gw_t* fgw) {
   // If the application has many unread messages, leave new ones in the socket
   // for a while, so that a burst does not overflow the queue.
-  while (mqueue_len(fgw) < QUEUE_LEN/4 || get_mono_ms()-fgw->last_read >= READ_INTERVAL)
-    if (!read_available(fgw, NULL)) break;
+  bool done;
+  for (int i = 0; i < MAX_READS; i++) {
+    if (mqueue_len(fgw) >= QUEUE_LEN/4 && get_mono_ms()-fgw->last_read < READ_INTERVAL) break;
+    if (!read_some(fgw, NULL, &done)) break;
+  }
   reconnect(fgw);
 }
 
@@ -674,7 +683,11 @@ static bool ensure_connected(_fjage_gw_t* fgw) {
 /// @return -1 if interrupted, 0 otherwise
 static int json_reader(_fjage_gw_t* fgw, const char* id, int64_t timeout) {
   int64_t t1 = get_mono_ms() + timeout;
-  while (!read_available(fgw, id)) {
+  bool done = false;
+  while (true) {
+    if (flush_interrupts(fgw) > 0) return -1;
+    read_some(fgw, id, &done);
+    if (done) break;
     if (id != NULL && fgw->state != CONNECTED) break;
     reconnect(fgw);
     int64_t t = get_mono_ms();
@@ -1027,6 +1040,10 @@ fjage_msg_t fjage_receive(fjage_gw_t gw, const char* clazz, const char* id, long
   flush_interrupts(fgw);
   service(fgw);
   fjage_msg_t msg = mqueue_get(gw, clazz, id);
+  // look through all that has arrived, even if there is no time to wait
+  bool done;
+  for (int i = 0; i < MAX_READS && msg == NULL && read_some(fgw, NULL, &done); i++)
+    msg = mqueue_get(gw, clazz, id);
   while (msg == NULL) {
     if (json_reader(fgw, NULL, t1 - get_mono_ms()) < 0) break;
     msg = mqueue_get(gw, clazz, id);
@@ -1042,6 +1059,10 @@ fjage_msg_t fjage_receive_any(fjage_gw_t gw, const char** clazzes, int clazzlen,
   flush_interrupts(fgw);
   service(fgw);
   fjage_msg_t msg = mqueue_get_any(gw, clazzes, clazzlen);
+  // look through all that has arrived, even if there is no time to wait
+  bool done;
+  for (int i = 0; i < MAX_READS && msg == NULL && read_some(fgw, NULL, &done); i++)
+    msg = mqueue_get_any(gw, clazzes, clazzlen);
   while (msg == NULL) {
     if (json_reader(fgw, NULL, t1 - get_mono_ms()) < 0) break;
     msg = mqueue_get_any(gw, clazzes, clazzlen);

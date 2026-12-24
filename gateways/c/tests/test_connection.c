@@ -473,6 +473,112 @@ static void interrupt_later(void* p) {
   fjage_interrupt(m->gw);
 }
 
+// Messages that have arrived must be found at once, even if they are behind many others.
+static void test_backlog(void) {
+  master_t m = connect_gateway();
+  const char* aid = fjage_get_agent_id(m.gw);
+  for (int i = 0; i < 300; i++) master_send_msg(&m, "B", aid);
+  sleep_ms(200);
+  fjage_is_connected(m.gw);
+  // most of a long line, which leaves the gateway little room to read what follows in one go
+  static char s[60000];
+  memset(s, 'x', sizeof(s));
+  memcpy(s, "{\"x\": \"", 7);
+  send(m.fd, s, sizeof(s), 0);
+  sleep_ms(200);
+  test_assert("receive (part of a line)", fjage_receive(m.gw, "C", NULL, 0) == NULL);
+  master_send(&m, "\"}");
+  for (int i = 0; i < 150; i++) master_send_msg(&m, "B", aid);
+  master_send_msg(&m, "C", aid);
+  master_send_msg(&m, "D", aid);
+  sleep_ms(200);
+  const char* clazzes[] = { "C" };
+  test_assert("receive_any (timeout 0, behind others)", received(fjage_receive_any(m.gw, clazzes, 1, 0), "C"));
+  test_assert("receive (timeout 0, behind others)", received(fjage_receive(m.gw, "D", NULL, 0), "D"));
+  disconnect_gateway(&m);
+}
+
+static volatile bool flooding;
+
+// Send messages without a pause, and never answer a query.
+static void flood(void* p) {
+  master_t* m = p;
+  char s[LINE_LEN];
+  int n = snprintf(s, sizeof(s), "{\"action\": \"send\", \"message\": {\"clazz\": \"B\", \"data\": {\"msgID\": \"1\", \"recipient\": \"%s\"}}}\n", fjage_get_agent_id(m->gw));
+  char* buf = malloc(1000*n);
+  for (int i = 0; i < 1000; i++) memcpy(buf+i*n, s, n);
+  int len = 1000*n, k = 0;
+  while (flooding) {
+    int rv = send(m->fd, buf+k, len-k, 0);
+    if (rv <= 0) break;
+    k = (k+rv) % len;
+  }
+  free(buf);
+}
+
+// Messages that keep coming must not hold up timeouts and interrupts.
+static void test_flood(void) {
+  master_t m = connect_gateway();
+  my_thread_t t, t1;
+  flooding = true;
+  start_thread(&t, flood, &m);
+  sleep_ms(200);
+  double t0 = current_time();
+  test_assert("flood (is_connected)", fjage_is_connected(m.gw) && current_time()-t0 < 1);
+  t0 = current_time();
+  test_assert("flood (receive, timeout 0)", fjage_receive(m.gw, "C", NULL, 0) == NULL && current_time()-t0 < 1);
+  t0 = current_time();
+  test_assert("flood (receive)", fjage_receive(m.gw, "C", NULL, 500) == NULL && current_time()-t0 < 1.5);
+  start_thread(&t1, interrupt_later, &m);
+  t0 = current_time();
+  test_assert("flood (interrupt receive)", fjage_receive(m.gw, "C", NULL, 5000) == NULL && current_time()-t0 < 2);
+  join_thread(&t1);
+  start_thread(&t1, interrupt_later, &m);
+  t0 = current_time();
+  test_assert("flood (interrupt agent_for_service)", fjage_agent_for_service(m.gw, "svc") == NULL && current_time()-t0 < 2);
+  join_thread(&t1);
+  t0 = current_time();
+  test_assert("flood (agent_for_service)", fjage_agent_for_service(m.gw, "svc") == NULL && current_time()-t0 < 8);
+  flooding = false;
+  fjage_close(m.gw);
+  join_thread(&t);
+  close_fd(m.fd);
+  close_fd(m.listener);
+}
+
+// Alive messages to a master that does not read the replies. Calls must not wait for it to do so.
+static void test_unread_replies(void) {
+  master_t m = connect_gateway();
+  static char buf[65536];
+  int n = strlen(ALIVE)+1;
+  int len = sizeof(buf)/n*n;
+  for (int i = 0; i < len; i += n) memcpy(buf+i, ALIVE "\n", n);
+  double slowest = 0;
+  bool ok = true;
+  for (int i = 0; i < 150 && ok && slowest < 1; i++) {
+    for (int k = 0; k < len && ok; ) {
+      // leave nothing unread, so that this does not have to wait for the gateway
+      int rv = send(m.fd, buf+k, len-k < 8192 ? len-k : 8192, 0);
+      if (rv > 0) k += rv;
+      double t0 = current_time();
+      ok = rv > 0 && fjage_is_connected(m.gw);
+      if (current_time()-t0 > slowest) slowest = current_time()-t0;
+    }
+  }
+  test_assert("alive (replies not read)", ok && slowest < 1);
+  // the master reads again, and gets only whole replies
+  int total = 0, rv;
+  bool whole = true;
+  while (readable(m.fd, 500) && (rv = recv(m.fd, buf, sizeof(buf), 0)) > 0)
+    for (int i = 0; i < rv; i++, total++)
+      if (buf[i] != (ALIVE "\n")[total % n]) whole = false;
+  test_assert("alive (only whole replies)", whole && total > 0 && total % n == 0);
+  master_send(&m, ALIVE);
+  sleep_ms(100);
+  test_assert("alive (master reads again)", fjage_is_connected(m.gw) && !strcmp(master_read(&m, 1000), ALIVE));
+  disconnect_gateway(&m);
+}
+
 static void test_reconnecting(void) {
   master_t m = connect_gateway();
   close_fd(m.fd);
@@ -561,6 +667,9 @@ static const struct {
   { "keepalive",  test_keepalive },
   { "receive",    test_receive_now },
   { "directory",  test_directory },
+  { "backlog",    test_backlog },
+  { "flood",      test_flood },
+  { "unread",     test_unread_replies },
   { "loss",       test_lost_connection },
   { "large",      test_large_message },
   { "stalled",    test_stalled_master },
