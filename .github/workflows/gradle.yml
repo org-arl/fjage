@@ -47,3 +47,11 @@ jobs:
       uses: gradle/actions/setup-gradle@v6
     - name: Test with Gradle
       run: ./gradlew -i test encodingTest
+    # fjagecTest is skipped on Windows, so test the C gateway separately
+    - name: Test C gateway on Windows
+      if: runner.os == 'Windows' && !cancelled()
+      shell: bash
+      run: |
+        cmake -S gateways/c -B gateways/c/build -DBUILD_TESTING=ON
+        cmake --build gateways/c/build --config Release --target test_connection
+        ./gateways/c/test_connection.exe

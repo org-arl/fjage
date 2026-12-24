@@ -8,3 +8,5 @@ libfjage.so
 fjage.lib
 fjage.dll
 test_fjage
+test_connection
+*.exe
