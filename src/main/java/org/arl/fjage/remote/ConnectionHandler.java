@@ -297,7 +297,7 @@ public class ConnectionHandler extends Thread {
     out = null;
     aliveCheckExecutor.shutdownNow();
     sendExecutor.shutdownNow();
-    taskExecutor.shutdownNow();
+    taskExecutor.shutdown();      // let requests already read from the peer complete
     for (PendingRequest request: pending.values()) {
       synchronized(request) {
         request.closed = true;
