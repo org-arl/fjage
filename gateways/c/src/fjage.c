@@ -372,7 +372,7 @@ static int writes(_fjage_gw_t* fgw, const char* s) {
 /// Reply to the master container without waiting. If it has not read what we sent earlier, there is
 /// no room for the reply. It is then skipped, as reading the earlier data also shows that we are alive.
 static void reply(_fjage_gw_t* fgw, const char* s) {
-  if (write_status(fgw->sockfd) != 0) writes(fgw, s);
+  if (fgw->state == CONNECTED && write_status(fgw->sockfd) != 0) writes(fgw, s);
 }
 
 // Wait for data, or for progress on an attempt to reconnect.
@@ -937,7 +937,7 @@ int fjage_subscribe(fjage_gw_t gw, const fjage_aid_t topic) {
     int i = 0;
     while (fgw->sublist[i])
       i += strlen(fgw->sublist+i)+1;
-    if (i+strlen(topic)+1 > SUBLIST_LEN) return -1;
+    if (i+strlen(topic)+2 > SUBLIST_LEN) return -1;    // an empty string ends the list
     strcpy(fgw->sublist+i, topic);
     update_watch(fgw);    // also sent when we reconnect
   }
