@@ -267,6 +267,20 @@ static void test_receive_now(void) {
   disconnect_gateway(&m);
 }
 
+// The list of subscriptions has room for 1024 characters, including the end of each topic and of the list.
+static void test_subscriptions(void) {
+  master_t m = connect_gateway();
+  char topic[1024];
+  memset(topic, 't', sizeof(topic));
+  topic[1023] = 0;
+  test_assert("subscribe (topic too long)", fjage_subscribe(m.gw, topic) == -1 && !fjage_is_subscribed(m.gw, topic));
+  topic[1022] = 0;
+  test_assert("subscribe (longest topic)", fjage_subscribe(m.gw, topic) == 0 && fjage_is_subscribed(m.gw, topic));
+  test_assert("subscribe (list full)", fjage_subscribe(m.gw, "t") == -1 && !fjage_is_subscribed(m.gw, "t"));
+  test_assert("unsubscribe (longest topic)", fjage_unsubscribe(m.gw, topic) == 0 && fjage_subscribe(m.gw, "t") == 0);
+  disconnect_gateway(&m);
+}
+
 // Answer a directory query, with an alive message right behind the answer.
 static void answer_query(void* p) {
   master_t* m = p;
@@ -348,6 +362,14 @@ static void test_lost_connection(void) {
   close_fd(m.fd);
   m.fd = -1;
   test_calls_after_loss(&m, "reset");
+  disconnect_gateway(&m);
+  // closed with enough alive messages to reply to, that some are left when a reply fails
+  m = connect_gateway_once();
+  for (int i = 0; i < 2000; i++) master_send(&m, ALIVE);
+  close_fd(m.fd);
+  m.fd = -1;
+  sleep_ms(100);
+  test_assert("alive (closed before the replies)", !fjage_is_connected(m.gw));
   disconnect_gateway(&m);
   // closed while waiting
   m = connect_gateway_once();
@@ -666,6 +688,7 @@ static const struct {
   { "open",       test_failed_open },
   { "keepalive",  test_keepalive },
   { "receive",    test_receive_now },
+  { "subscribe",  test_subscriptions },
   { "directory",  test_directory },
   { "backlog",    test_backlog },
   { "flood",      test_flood },
