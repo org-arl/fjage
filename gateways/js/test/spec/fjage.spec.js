@@ -741,11 +741,12 @@ describe('A Gateway', function () {
 
   it('should cancel requests when disconnected', async function() {
     const gw = new Gateway(Object.assign({}, gwOpts, {cancelPendingOnDisconnect: true}));
-    const shell = gw.agent('shell');
-    expectAsync(shell.get('language')).toBeRejectedWithError();
+    if (!gw.connected) await new Promise(resolve => gw.addConnListener(state => { if (state) resolve(); }));
+    // Keep the request pending until disconnect, with no reply or timeout.
+    const pending = gw.agent('missing').get('language', -1, -1);
     if (isBrowser) gw.connector.sock.close();
     else gw.connector.sock.destroy();
-    await delay(100); // wait for disconnect
+    await expectAsync(pending).toBeRejectedWithError();
     gw.close();
   });
 
