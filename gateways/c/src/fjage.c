@@ -14,6 +14,8 @@ for full license details.
 #include <fcntl.h>
 #include <errno.h>
 #include <signal.h>
+#include <limits.h>
+#include <time.h>
 
 #ifdef _WIN32
 #pragma comment(lib, "ws2_32.lib")
@@ -75,6 +77,7 @@ static fjage_msg_t fjage_msg_from_json(const char* json);
 static void fjage_msg_write_json(fjage_gw_t gw, fjage_msg_t msg);
 static void fjage_msg_set_sender(fjage_msg_t msg, fjage_aid_t aid);
 static long get_time_ms(void);
+static int64_t get_mono_ms(void);
 #if defined(__GNUC__) && !defined(_WIN32)
 static void sthandler(int sig) __attribute__ ((unused));
 #endif
@@ -134,13 +137,53 @@ static void generate_uuid7(char *uuid){
              uuid_bytes[12], uuid_bytes[13], uuid_bytes[14], uuid_bytes[15]);
   }
 
-static int writes(int fd, const char* s) {
-  int n = strlen(s);
+static void close_fd(int fd) {
 #ifdef _WIN32
-  return send(fd, s, n, 0);
+  closesocket(fd);
 #else
-  return write(fd, s, n);
+  close(fd);
 #endif
+}
+
+// Check if the last socket call failed only because it would have to wait.
+static bool would_block(void) {
+#ifdef _WIN32
+  return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+  return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == EINPROGRESS;
+#endif
+}
+
+static void set_nonblocking(int fd) {
+#ifdef _WIN32
+  u_long NONBLOCK_MODE = 1;
+  ioctlsocket(fd, FIONBIO, &NONBLOCK_MODE);
+#else
+  fcntl(fd, F_SETFL, O_NONBLOCK);
+#endif
+}
+
+/// Check if a socket is ready to write, which is also when a non-blocking connect is done.
+/// @return 1 if ready, 0 if not ready yet, -1 if failed or not a socket
+static int write_status(int fd) {
+#ifdef USE_POLL
+  struct pollfd fds = { fd, POLLOUT, 0 };
+  if (poll(&fds, 1, 0) <= 0) return 0;
+#else
+  // Windows reports a failed connect as an exception, others as writable
+  fd_set wfds, efds;
+  FD_ZERO(&wfds);
+  FD_ZERO(&efds);
+  FD_SET(fd, &wfds);
+  FD_SET(fd, &efds);
+  struct timeval tval = { 0, 0 };
+  if (select(fd+1, NULL, &wfds, &efds, &tval) <= 0) return 0;
+  if (FD_ISSET(fd, &efds)) return -1;
+#endif
+  int err = 0;
+  socklen_t len = sizeof(err);
+  if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (void*)&err, &len) < 0) return -1;
+  return err == 0 ? 1 : -1;
 }
 
 #ifdef _WIN32
@@ -186,6 +229,17 @@ static long get_time_ms(void) {
   return (long)(tv.tv_sec-_t0)*1000 + (long)(tv.tv_usec)/1000;
 }
 
+// Time from a clock that is not affected by changes to the date and time.
+static int64_t get_mono_ms(void) {
+#ifdef _WIN32
+  return (int64_t)GetTickCount64();
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec*1000 + ts.tv_nsec/1000000;
+#endif
+}
+
 #ifndef _WIN32
 static void sthandler(int sig) {
   void *array[10];
@@ -210,6 +264,15 @@ static void sthandler(int sig) {
 #define PARAM_REQ         "org.arl.fjage.param.ParameterReq"
 #define DIRECTORY_QUERY_TIMEOUT 6000
 #define PARAM_TIMEOUT     1000
+#define WRITE_TIMEOUT     10000  // ms without progress, before the connection is considered lost
+#define READ_INTERVAL     10000  // ms between reads, when there are many unread messages
+#define MAX_READS         16     // reads in a call that does not wait, in case data keeps coming
+#define RECONNECT_INTERVAL 5000  // ms between attempts to reconnect
+#define CONNECT_TIMEOUT   10000  // ms for an attempt to reconnect
+#define CONNECT_WAIT      1000   // ms into an attempt to reconnect, that calls which need the connection wait
+
+#define ALIVE             "{\"alive\": true}"
+#define SIGN_OFF          "{\"alive\": false}"
 
 // poll_data() API return values
 #define DATA_AVAILABLE      0
@@ -218,8 +281,20 @@ static void sthandler(int sig) {
 
 #define POLL_DELAY         10000  // us
 
+typedef enum {
+  CONNECTED = 0,
+  CONNECTING,         // attempting to reconnect
+  WAITING,            // waiting for the next attempt to reconnect
+  LOST                // disconnected for good
+} conn_state_t;
+
 typedef struct {
-  int sockfd;
+  int sockfd;         // -1 if not connected
+  conn_state_t state;
+  bool reconnect;
+  struct sockaddr_in addr;  // address to reconnect to, TCP only
+  int64_t last_attempt;     // time of last attempt to reconnect
+  int64_t last_read;  // last time we checked for incoming data
 #ifdef USE_POLL
   int intfd[2];       // self-pipe used to break the poll on sockfd
 #else
@@ -259,27 +334,81 @@ static int interrupt(_fjage_gw_t* fgw) {
   return 0;
 }
 
-static int poll_data(_fjage_gw_t* fgw, long timeout) {
+static void connection_lost(_fjage_gw_t* fgw) {
+  close_fd(fgw->sockfd);
+  fgw->sockfd = -1;
+  fgw->state = fgw->reconnect ? WAITING : LOST;
+}
+
+/// Write n bytes, waiting for the peer to accept them if needed. A failed write
+/// may leave half a line at the peer, so the connection is then considered lost.
+/// @return 0 on success, -1 if the connection is lost
+static int writen(_fjage_gw_t* fgw, const char* p, int n) {
+  if (fgw->state != CONNECTED) return -1;
+  int64_t t0 = get_mono_ms();
+  while (n > 0) {
+#ifdef _WIN32
+    int rv = send(fgw->sockfd, p, n, 0);
+#else
+    int rv = write(fgw->sockfd, p, n);
+#endif
+    if (rv > 0) {
+      p += rv;
+      n -= rv;
+      t0 = get_mono_ms();
+    } else if (rv < 0 && would_block() && get_mono_ms()-t0 < WRITE_TIMEOUT) usleep(POLL_DELAY);
+    else {
+      connection_lost(fgw);
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static int writes(_fjage_gw_t* fgw, const char* s) {
+  return writen(fgw, s, strlen(s));
+}
+
+/// Reply to the master container without waiting. If it has not read what we sent earlier, there is
+/// no room for the reply. It is then skipped, as reading the earlier data also shows that we are alive.
+static void reply(_fjage_gw_t* fgw, const char* s) {
+  if (fgw->state == CONNECTED && write_status(fgw->sockfd) != 0) writes(fgw, s);
+}
+
+// Wait for data, or for progress on an attempt to reconnect.
+static int poll_data(_fjage_gw_t* fgw, int64_t timeout) {
 #ifdef USE_POLL
   struct pollfd fds[2];
   memset(fds, 0, sizeof(fds));
   fds[0].fd = fgw->sockfd;
-  fds[0].events = POLLIN;
+  fds[0].events = fgw->state == CONNECTING ? POLLOUT : POLLIN;
   fds[1].fd = fgw->intfd[0];
   fds[1].events = POLLIN;
-  int rv = poll(fds, 2, timeout);
+  int rv = poll(fds, 2, timeout > INT_MAX ? INT_MAX : (int)timeout);
   if (rv <= 0) return TIMED_OUT;
   if ((fds[1].revents & POLLIN) == 0) return DATA_AVAILABLE;
   flush_interrupts(fgw);
   return INTERRUPTED;
 #else
-  long t = get_time_ms();
-  long t1 = t + timeout;
+  int64_t t = get_mono_ms();
+  int64_t t1 = t + timeout;
   while (t <= t1) {
+    if (fgw->intr) {
+      fgw->intr = 0;
+      return INTERRUPTED;
+    }
+    if (fgw->state != CONNECTED) {
+      usleep(POLL_DELAY);
+      if (fgw->state == CONNECTING) return DATA_AVAILABLE;
+      t = get_mono_ms();
+      continue;
+    }
   #ifdef USE_IOCTL
     int rv;
     ioctl(fgw->sockfd, FIONREAD, &rv);
-    if (rv < 0) rv = 0;
+    // no data looks the same as a closed connection, so let the caller read to find out
+    if (rv <= 0) usleep(POLL_DELAY);
+    rv = 1;
   #else
     fd_set fds;
     FD_ZERO(&fds);
@@ -290,14 +419,7 @@ static int poll_data(_fjage_gw_t* fgw, long timeout) {
     int rv = select(fgw->sockfd+1, &fds, NULL, NULL, &tval);
   #endif
     if (rv) return DATA_AVAILABLE;
-    if (fgw->intr) {
-      fgw->intr = 0;
-      return INTERRUPTED;
-    }
-  #ifdef USE_IOCTL
-    usleep(POLL_DELAY);
-  #endif
-    t = get_time_ms();
+    t = get_mono_ms();
   }
   return TIMED_OUT;
 #endif
@@ -313,6 +435,13 @@ static void mqueue_put(fjage_gw_t gw, fjage_msg_t msg) {
     fjage_msg_destroy(fgw->mqueue[fgw->mqueue_head]);
     fgw->mqueue[fgw->mqueue_head] = NULL;
   }
+}
+
+static int mqueue_len(_fjage_gw_t* fgw) {
+  // skip messages that were taken out of order
+  while (fgw->mqueue_tail != fgw->mqueue_head && fgw->mqueue[fgw->mqueue_tail] == NULL)
+    fgw->mqueue_tail = (fgw->mqueue_tail+1) % QUEUE_LEN;
+  return (fgw->mqueue_head-fgw->mqueue_tail+QUEUE_LEN) % QUEUE_LEN;
 }
 
 static fjage_msg_t mqueue_get(fjage_gw_t gw, const char* clazz, const char* id) {
@@ -401,6 +530,10 @@ static const char* json_gets(char* json, const jsmntok_t* tokens, const char* ke
 static bool json_process(fjage_gw_t gw, char* json, const char* id) {
   if (gw == NULL) return false;
   _fjage_gw_t* fgw = gw;
+  if (!strcmp(json, ALIVE)) {
+    reply(fgw, ALIVE "\n");
+    return false;
+  }
   jsmntok_t* tokens = json_parse(json);
   if (tokens == NULL) return false;
   bool rv = false;
@@ -447,56 +580,127 @@ static bool json_process(fjage_gw_t gw, char* json, const char* id) {
     } else {
       char s[256];
       sprintf(s, "{\"id\": \"%s\", \"inResponseTo\": \"%s\", \"answer\": false}\n", json_gets(json, tokens, "id"), action);
-      writes(fgw->sockfd, s);
+      reply(fgw, s);
     }
   }
   free(tokens);
   return rv;
 }
 
-/// @return -1 if interrupted, 0 otherwise
-static int json_reader(fjage_gw_t gw, const char* id, long timeout) {
-  if (gw == NULL) return -1;
-  _fjage_gw_t* fgw = gw;
-  long t0 = get_time_ms();
-  int rv = poll_data(fgw, timeout);
-  if (rv == DATA_AVAILABLE) {
-    int n;
-    bool done = false;
+/// Read and process some of the data that has already arrived, without waiting.
+/// @param done set to true if the response to request id was received, or any message if id is NULL
+/// @return true if there was data, and there may be more
+static bool read_some(_fjage_gw_t* fgw, const char* id, bool* done) {
+  fgw->last_read = get_mono_ms();
+  if (fgw->state != CONNECTED) return false;
 #ifdef _WIN32
-    while ((n = recv(fgw->sockfd, fgw->buf + fgw->head, fgw->buflen - fgw->head, 0)) > 0) {
+  int n = recv(fgw->sockfd, fgw->buf + fgw->head, fgw->buflen - fgw->head, 0);
 #else
-    while ((n = read(fgw->sockfd, fgw->buf + fgw->head, fgw->buflen - fgw->head)) > 0) {
+  int n = read(fgw->sockfd, fgw->buf + fgw->head, fgw->buflen - fgw->head);
 #endif
-      int bol = 0;
-      for (int i = fgw->head; i < fgw->head + n; i++) {
-        if (fgw->buf[i] == '\n') {
-          fgw->buf[i] = 0;
-          done = json_process(gw, fgw->buf + bol, id);
-          bol = i+1;
-        }
-      }
-      fgw->head += n;
-      if (fgw->head >= fgw->buflen) {
-        char* p = realloc(fgw->buf, fgw->buflen+BUFLEN);
-        if (p == NULL) fgw->head = 0; // overwrite old data if no memory
-        else {
-          fgw->buf = p;
-          fgw->buflen += BUFLEN;
-        }
-      }
-      if (bol > 0) {
-        memmove(fgw->buf, fgw->buf + bol, fgw->head - bol);
-        fgw->head -= bol;
-      }
-      if (done) break;
-      long timeout1 = t0+timeout - get_time_ms();
-      if (timeout1 <= 0) break;
-      rv = poll_data(fgw, timeout1);
-      if (rv != DATA_AVAILABLE) break;
+  if (n <= 0) {
+    if (n == 0 || !would_block()) connection_lost(fgw);
+    return false;
+  }
+  int bol = 0;
+  for (int i = fgw->head; i < fgw->head + n; i++) {
+    if (fgw->buf[i] == '\n') {
+      fgw->buf[i] = 0;
+      if (json_process(fgw, fgw->buf + bol, id)) *done = true;
+      bol = i+1;
     }
   }
-  return (rv == INTERRUPTED) ? -1 : 0;
+  fgw->head += n;
+  if (bol > 0) {
+    memmove(fgw->buf, fgw->buf + bol, fgw->head - bol);
+    fgw->head -= bol;
+  }
+  if (fgw->head >= fgw->buflen) {
+    char* p = realloc(fgw->buf, fgw->buflen+BUFLEN);
+    if (p == NULL) fgw->head = 0; // overwrite old data if no memory
+    else {
+      fgw->buf = p;
+      fgw->buflen += BUFLEN;
+    }
+  }
+  return true;
+}
+
+static void update_watch(_fjage_gw_t* fgw);
+
+/// Start or continue an attempt to reconnect, without waiting.
+static void reconnect(_fjage_gw_t* fgw) {
+  int64_t t = get_mono_ms();
+  if (fgw->state == WAITING && t-fgw->last_attempt >= RECONNECT_INTERVAL) {
+    fgw->last_attempt = t;
+    fgw->sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fgw->sockfd < 0) return;
+    set_nonblocking(fgw->sockfd);
+    fgw->state = CONNECTING;
+    if (connect(fgw->sockfd, (struct sockaddr*)&fgw->addr, sizeof(fgw->addr)) < 0 && !would_block()) connection_lost(fgw);
+  }
+  if (fgw->state == CONNECTING) {
+    int rv = write_status(fgw->sockfd);
+    if (rv > 0) {
+      fgw->state = CONNECTED;
+      fgw->head = 0;
+      update_watch(fgw);
+    } else if (rv < 0 || t-fgw->last_attempt >= CONNECT_TIMEOUT) {
+      connection_lost(fgw);
+      fgw->last_attempt = t;
+    }
+  }
+}
+
+/// Keep the connection going without waiting: queue messages that have arrived,
+/// reply to the master container's alive messages, and notice and restore a lost
+/// connection.
+static void service(_fjage_gw_t* fgw) {
+  // If the application has many unread messages, leave new ones in the socket
+  // for a while, so that a burst does not overflow the queue.
+  bool done;
+  for (int i = 0; i < MAX_READS; i++) {
+    if (mqueue_len(fgw) >= QUEUE_LEN/4 && get_mono_ms()-fgw->last_read < READ_INTERVAL) break;
+    if (!read_some(fgw, NULL, &done)) break;
+  }
+  reconnect(fgw);
+}
+
+/// Service the connection, and give an attempt to reconnect a little time to finish.
+/// @return true if connected
+static bool ensure_connected(_fjage_gw_t* fgw) {
+  service(fgw);
+  while (fgw->state == CONNECTING) {
+    int64_t remaining = fgw->last_attempt + CONNECT_WAIT - get_mono_ms();
+    if (remaining <= 0 || poll_data(fgw, remaining) == INTERRUPTED) break;
+    reconnect(fgw);
+  }
+  return fgw->state == CONNECTED;
+}
+
+/// Wait for the response to request id, or for any message if id is NULL. A
+/// response can not arrive over a new connection, but messages can.
+/// @return -1 if interrupted, 0 otherwise
+static int json_reader(_fjage_gw_t* fgw, const char* id, int64_t timeout) {
+  int64_t t1 = get_mono_ms() + timeout;
+  bool done = false;
+  while (true) {
+    if (flush_interrupts(fgw) > 0) return -1;
+    read_some(fgw, id, &done);
+    if (done) break;
+    if (id != NULL && fgw->state != CONNECTED) break;
+    reconnect(fgw);
+    int64_t t = get_mono_ms();
+    int64_t remaining = t1 - t;
+    if (remaining <= 0 || fgw->state == LOST) break;
+    if (fgw->state != CONNECTED) {
+      int64_t next = fgw->last_attempt + (fgw->state == WAITING ? RECONNECT_INTERVAL : CONNECT_TIMEOUT) - t;
+      if (next < 1) next = 1;
+      if (next < remaining) remaining = next;
+    }
+    if (poll_data(fgw, remaining) == INTERRUPTED) return -1;
+  }
+  return 0;
 }
 
 static void update_watch(_fjage_gw_t* fgw) {
@@ -508,7 +712,7 @@ static void update_watch(_fjage_gw_t* fgw) {
   }
   char* s = (char*)malloc(i+1+2*n+strlen(fgw->aid)+3+47);
   if (s == NULL) {
-    writes(fgw->sockfd, "{\"action\": \"wantsMessagesFor\", \"agentIDs\": []}\n");
+    writes(fgw, "{\"action\": \"wantsMessagesFor\", \"agentIDs\": []}\n");
     return;
   }
   sprintf(s, "{\"action\": \"wantsMessagesFor\", \"agentIDs\": [\"%s\"", fgw->aid);
@@ -520,8 +724,26 @@ static void update_watch(_fjage_gw_t* fgw) {
     i += strlen(fgw->sublist+i)+1;
   }
   strcat(s, "]}\n");
-  writes(fgw->sockfd, s);
+  writes(fgw, s);
   free(s);
+}
+
+bool fjage_is_connected(fjage_gw_t gw) {
+  if (gw == NULL) return false;
+  _fjage_gw_t* fgw = gw;
+  service(fgw);
+  return fgw->state == CONNECTED;
+}
+
+int fjage_set_reconnect(fjage_gw_t gw, bool enable) {
+  if (gw == NULL) return -1;
+  _fjage_gw_t* fgw = gw;
+  if (fgw->addr.sin_family != AF_INET) return enable ? -1 : 0;    // serial port
+  fgw->reconnect = enable;
+  if (enable && fgw->state == LOST) fgw->state = WAITING;
+  if (!enable && fgw->state == CONNECTING) connection_lost(fgw);
+  if (!enable && fgw->state == WAITING) fgw->state = LOST;
+  return 0;
 }
 
 bool fjage_is_subscribed(fjage_gw_t gw, const fjage_aid_t topic) {
@@ -535,6 +757,19 @@ bool fjage_is_subscribed(fjage_gw_t gw, const fjage_aid_t topic) {
   return false;
 }
 
+// Release a gateway that could not be opened.
+static fjage_gw_t tcp_open_failed(_fjage_gw_t* fgw) {
+  if (fgw != NULL) {
+    if (fgw->sockfd >= 0) close_fd(fgw->sockfd);
+    free(fgw->buf);
+    free(fgw);
+  }
+#ifdef _WIN32
+  WSACleanup();
+#endif
+  return NULL;
+}
+
 fjage_gw_t fjage_tcp_open(const char* hostname, int port) {
 #if defined(DEBUG) && ! defined(_WIN32)
   signal(SIGSEGV, sthandler);
@@ -544,52 +779,28 @@ fjage_gw_t fjage_tcp_open(const char* hostname, int port) {
   if (WSAStartup(MAKEWORD(2,2), &wsaData) != 0) return NULL;
 #endif
   _fjage_gw_t* fgw = calloc(1, sizeof(_fjage_gw_t));
-  if (fgw == NULL) return NULL;
+  if (fgw == NULL) return tcp_open_failed(NULL);
+  fgw->sockfd = -1;
   fgw->buf = malloc(BUFLEN);
-  if (fgw->buf == NULL) {
-    free(fgw);
-    return NULL;
-  }
+  if (fgw->buf == NULL) return tcp_open_failed(fgw);
   fgw->buflen = BUFLEN;
-  fgw->sockfd = socket(AF_INET, SOCK_STREAM, 0);
-  if (fgw->sockfd < 0) {
-    free(fgw->buf);
-    free(fgw);
-    return NULL;
-  }
   struct hostent* server = gethostbyname(hostname);
-  if (server == NULL) {
-    close(fgw->sockfd);
-    free(fgw->buf);
-    free(fgw);
-    return NULL;
-  }
-  struct sockaddr_in serv_addr;
-  memset(&serv_addr, 0, sizeof(serv_addr));
-  serv_addr.sin_family = AF_INET;
-  memcpy(&serv_addr.sin_addr.s_addr, server->h_addr, server->h_length);
-  serv_addr.sin_port = htons(port);
-  if (connect(fgw->sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr)) < 0) {
-    close(fgw->sockfd);
-    free(fgw->buf);
-    free(fgw);
-    return NULL;
-  }
-#ifdef _WIN32
-  u_long NONBLOCK_MODE = 1;
-  ioctlsocket(fgw->sockfd, FIONBIO, &NONBLOCK_MODE);
-#else
+  if (server == NULL) return tcp_open_failed(fgw);
+  fgw->addr.sin_family = AF_INET;
+  memcpy(&fgw->addr.sin_addr.s_addr, server->h_addr, server->h_length);
+  fgw->addr.sin_port = htons(port);
+  fgw->sockfd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fgw->sockfd < 0) return tcp_open_failed(fgw);
+  if (connect(fgw->sockfd, (struct sockaddr*)&fgw->addr, sizeof(fgw->addr)) < 0) return tcp_open_failed(fgw);
+  set_nonblocking(fgw->sockfd);
+  fgw->reconnect = true;
+  fgw->last_attempt = get_mono_ms() - RECONNECT_INTERVAL;   // reconnect at once when first lost
+#ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
-  fcntl(fgw->sockfd, F_SETFL, O_NONBLOCK);
 #endif
 
 #ifdef USE_POLL
-  if (pipe(fgw->intfd) < 0) {
-    close(fgw->sockfd);
-    free(fgw->buf);
-    free(fgw);
-    return NULL;
-  }
+  if (pipe(fgw->intfd) < 0) return tcp_open_failed(fgw);
   fcntl(fgw->intfd[0], F_SETFL, O_NONBLOCK);
 #else
   fgw->intr = 0;
@@ -686,11 +897,16 @@ int fjage_rs232_wakeup(const char* devname, int baud, const char* settings) {
 int fjage_close(fjage_gw_t gw) {
   if (gw != NULL) {
     _fjage_gw_t* fgw = gw;
+    if (fgw->state == CONNECTED) {
+      // try only once, so that a stalled connection does not delay closing
 #ifdef _WIN32
-    closesocket(fgw->sockfd);
+      int rv = send(fgw->sockfd, SIGN_OFF "\n", strlen(SIGN_OFF "\n"), 0);
 #else
-    close(fgw->sockfd);
+      int rv = write(fgw->sockfd, SIGN_OFF "\n", strlen(SIGN_OFF "\n"));
 #endif
+      (void)rv;
+    }
+    if (fgw->sockfd >= 0) close_fd(fgw->sockfd);
 #ifdef USE_POLL
     close(fgw->intfd[0]);
     close(fgw->intfd[1]);
@@ -700,10 +916,10 @@ int fjage_close(fjage_gw_t gw) {
     for (int i = fgw->mqueue_tail; i != fgw->mqueue_head; i = (i + 1) % QUEUE_LEN)
       fjage_msg_destroy(fgw->mqueue[i]);
     free(fgw);
-  }
 #ifdef _WIN32
-  WSACleanup();
+    WSACleanup();
 #endif
+  }
   return 0;
 }
 
@@ -716,13 +932,16 @@ fjage_aid_t fjage_get_agent_id(fjage_gw_t gw) {
 int fjage_subscribe(fjage_gw_t gw, const fjage_aid_t topic) {
   if (gw == NULL) return -1;
   _fjage_gw_t* fgw = gw;
-  int i = 0;
-  while (fgw->sublist[i])
-    i += strlen(fgw->sublist+i)+1;
-  if (i+strlen(topic)+1 > SUBLIST_LEN) return -1;
-  strcpy(fgw->sublist+i, topic);
-  update_watch(fgw);
-  return 0;
+  service(fgw);
+  if (!fjage_is_subscribed(gw, topic)) {
+    int i = 0;
+    while (fgw->sublist[i])
+      i += strlen(fgw->sublist+i)+1;
+    if (i+strlen(topic)+2 > SUBLIST_LEN) return -1;    // an empty string ends the list
+    strcpy(fgw->sublist+i, topic);
+    update_watch(fgw);    // also sent when we reconnect
+  }
+  return fgw->state == LOST ? -1 : 0;
 }
 
 int fjage_subscribe_agent(fjage_gw_t gw, const fjage_aid_t aid) {
@@ -733,21 +952,21 @@ int fjage_subscribe_agent(fjage_gw_t gw, const fjage_aid_t aid) {
   sprintf(topic, "#%s__ntf", aid);
   int rv = fjage_subscribe(gw, topic);
   free(topic);
-  update_watch((_fjage_gw_t*)gw);
   return rv;
 }
 
 int fjage_unsubscribe(fjage_gw_t gw, const fjage_aid_t topic) {
   if (gw == NULL) return -1;
   _fjage_gw_t* fgw = gw;
+  service(fgw);
   int i = 0;
   while (fgw->sublist[i]) {
     if (!strcmp(fgw->sublist+i, topic)) {
       int n = strlen(fgw->sublist+i);
       memmove(fgw->sublist+i, fgw->sublist+i+n+1, SUBLIST_LEN-(i+n+1));
       memset(fgw->sublist+SUBLIST_LEN-(n+1), 0, n+1);
-      update_watch(gw);
-      return 0;
+      update_watch(fgw);
+      return fgw->state == LOST ? -1 : 0;
     }
     i += strlen(fgw->sublist+i)+1;
   }
@@ -757,13 +976,14 @@ int fjage_unsubscribe(fjage_gw_t gw, const fjage_aid_t topic) {
 fjage_aid_t fjage_agent_for_service(fjage_gw_t gw, const char* service)  {
   if (gw == NULL) return NULL;
   _fjage_gw_t* fgw = gw;
+  if (!ensure_connected(fgw)) return NULL;
   char uuid[UUID_LEN+1];
   generate_uuid7(uuid);
-  writes(fgw->sockfd, "{\"action\": \"agentForService\", \"id\": \"");
-  writes(fgw->sockfd, uuid);
-  writes(fgw->sockfd, "\", \"service\": \"");
-  writes(fgw->sockfd, service);
-  writes(fgw->sockfd, "\"}\n");
+  writes(fgw, "{\"action\": \"agentForService\", \"id\": \"");
+  writes(fgw, uuid);
+  writes(fgw, "\", \"service\": \"");
+  writes(fgw, service);
+  writes(fgw, "\"}\n");
   fgw->aid_count = 0;
   fgw->aids = NULL;
   flush_interrupts(fgw);
@@ -775,18 +995,19 @@ fjage_aid_t fjage_agent_for_service(fjage_gw_t gw, const char* service)  {
 int fjage_agents_for_service(fjage_gw_t gw, const char* service, fjage_aid_t* agents, int max) {
   if (gw == NULL) return -1;
   _fjage_gw_t* fgw = gw;
+  if (!ensure_connected(fgw)) return -1;
   char uuid[UUID_LEN+1];
   generate_uuid7(uuid);
-  writes(fgw->sockfd, "{\"action\": \"agentsForService\", \"id\": \"");
-  writes(fgw->sockfd, uuid);
-  writes(fgw->sockfd, "\", \"service\": \"");
-  writes(fgw->sockfd, service);
-  writes(fgw->sockfd, "\"}\n");
+  writes(fgw, "{\"action\": \"agentsForService\", \"id\": \"");
+  writes(fgw, uuid);
+  writes(fgw, "\", \"service\": \"");
+  writes(fgw, service);
+  writes(fgw, "\"}\n");
   fgw->aid_count = 0;
   fgw->aids = NULL;
   flush_interrupts(fgw);
   if (json_reader(gw, uuid, DIRECTORY_QUERY_TIMEOUT) < 0) return 0;
-  if (fgw->aid_count == 0) return 0;
+  if (fgw->aid_count == 0) return fgw->state == CONNECTED ? 0 : -1;
   for (int i = 0; i < fgw->aid_count; i++) {
     if (i < max) agents[i] = fgw->aids[i];
     else fjage_aid_destroy(fgw->aids[i]);
@@ -801,37 +1022,51 @@ int fjage_send(fjage_gw_t gw, const fjage_msg_t msg) {
     return -1;
   }
   _fjage_gw_t* fgw = gw;
-  writes(fgw->sockfd, "{\"action\": \"send\", \"relay\": true, \"message\": ");
+  if (!ensure_connected(fgw)) {
+    fjage_msg_destroy(msg);
+    return -1;
+  }
+  writes(fgw, "{\"action\": \"send\", \"relay\": true, \"message\": ");
   fjage_msg_write_json(gw, msg);
-  writes(fgw->sockfd, "}\n");
+  int rv = writes(fgw, "}\n");
   fjage_msg_destroy(msg);
-  return 0;
+  return rv;
 }
 
 fjage_msg_t fjage_receive(fjage_gw_t gw, const char* clazz, const char* id, long timeout) {
+  if (gw == NULL) return NULL;
   _fjage_gw_t* fgw = gw;
-  long t0 = get_time_ms();
-  long timeout1 = timeout;
-  fjage_msg_t msg = mqueue_get(gw, clazz, id);
+  int64_t t1 = get_mono_ms() + timeout;
   flush_interrupts(fgw);
-  while (msg == NULL && timeout1 > 0) {
-    if (json_reader(gw, NULL, timeout1) < 0) break;
+  service(fgw);
+  fjage_msg_t msg = mqueue_get(gw, clazz, id);
+  // look through all that has arrived, even if there is no time to wait
+  bool done;
+  for (int i = 0; i < MAX_READS && msg == NULL && read_some(fgw, NULL, &done); i++)
     msg = mqueue_get(gw, clazz, id);
-    if (msg == NULL) timeout1 = t0+timeout - get_time_ms();
+  while (msg == NULL) {
+    if (json_reader(fgw, NULL, t1 - get_mono_ms()) < 0) break;
+    msg = mqueue_get(gw, clazz, id);
+    if (fgw->state == LOST || get_mono_ms() >= t1) break;
   }
   return msg;
 }
 
 fjage_msg_t fjage_receive_any(fjage_gw_t gw, const char** clazzes, int clazzlen, long timeout) {
-    _fjage_gw_t* fgw = gw;
-  long t0 = get_time_ms();
-  long timeout1 = timeout;
-  fjage_msg_t msg = mqueue_get_any(gw, clazzes, clazzlen);
+  if (gw == NULL) return NULL;
+  _fjage_gw_t* fgw = gw;
+  int64_t t1 = get_mono_ms() + timeout;
   flush_interrupts(fgw);
-  while (msg == NULL && timeout1 > 0) {
-    if (json_reader(gw, NULL, timeout1) < 0) break;
+  service(fgw);
+  fjage_msg_t msg = mqueue_get_any(gw, clazzes, clazzlen);
+  // look through all that has arrived, even if there is no time to wait
+  bool done;
+  for (int i = 0; i < MAX_READS && msg == NULL && read_some(fgw, NULL, &done); i++)
     msg = mqueue_get_any(gw, clazzes, clazzlen);
-    if (msg == NULL) timeout1 = t0+timeout - get_time_ms();
+  while (msg == NULL) {
+    if (json_reader(fgw, NULL, t1 - get_mono_ms()) < 0) break;
+    msg = mqueue_get_any(gw, clazzes, clazzlen);
+    if (fgw->state == LOST || get_mono_ms() >= t1) break;
   }
   return msg;
 }
@@ -990,60 +1225,44 @@ static void fjage_msg_write_json(fjage_gw_t gw, fjage_msg_t msg) {
   if (msg == NULL || gw == NULL) return;
   _fjage_gw_t* fgw = gw;
   _fjage_msg_t* m = msg;
-  int fd = fgw->sockfd;
-  writes(fd, "{\"clazz\": \"");
-  writes(fd, m->clazz);
-  writes(fd, "\", \"data\": { \"msgID\": \"");
-  writes(fd, m->id);
-  writes(fd, "\", ");
+  writes(fgw, "{\"clazz\": \"");
+  writes(fgw, m->clazz);
+  writes(fgw, "\", \"data\": { \"msgID\": \"");
+  writes(fgw, m->id);
+  writes(fgw, "\", ");
   switch (m->perf) {
-    case FJAGE_REQUEST:         writes(fd, "\"perf\": \"REQUEST\", ");         break;
-    case FJAGE_AGREE:           writes(fd, "\"perf\": \"AGREE\", ");           break;
-    case FJAGE_REFUSE:          writes(fd, "\"perf\": \"REFUSE\", ");          break;
-    case FJAGE_FAILURE:         writes(fd, "\"perf\": \"FAILURE\", ");         break;
-    case FJAGE_INFORM:          writes(fd, "\"perf\": \"INFORM\", ");          break;
-    case FJAGE_CONFIRM:         writes(fd, "\"perf\": \"CONFIRM\", ");         break;
-    case FJAGE_DISCONFIRM:      writes(fd, "\"perf\": \"DISCONFIRM\", ");      break;
-    case FJAGE_QUERY_IF:        writes(fd, "\"perf\": \"QUERY_IF\", ");        break;
-    case FJAGE_NOT_UNDERSTOOD:  writes(fd, "\"perf\": \"NOT_UNDERSTOOD\", ");  break;
-    case FJAGE_CFP:             writes(fd, "\"perf\": \"CFP\", ");             break;
-    case FJAGE_PROPOSE:         writes(fd, "\"perf\": \"PROPOSE\", ");         break;
-    case FJAGE_CANCEL:          writes(fd, "\"perf\": \"CANCEL\", ");          break;
+    case FJAGE_REQUEST:         writes(fgw, "\"perf\": \"REQUEST\", ");         break;
+    case FJAGE_AGREE:           writes(fgw, "\"perf\": \"AGREE\", ");           break;
+    case FJAGE_REFUSE:          writes(fgw, "\"perf\": \"REFUSE\", ");          break;
+    case FJAGE_FAILURE:         writes(fgw, "\"perf\": \"FAILURE\", ");         break;
+    case FJAGE_INFORM:          writes(fgw, "\"perf\": \"INFORM\", ");          break;
+    case FJAGE_CONFIRM:         writes(fgw, "\"perf\": \"CONFIRM\", ");         break;
+    case FJAGE_DISCONFIRM:      writes(fgw, "\"perf\": \"DISCONFIRM\", ");      break;
+    case FJAGE_QUERY_IF:        writes(fgw, "\"perf\": \"QUERY_IF\", ");        break;
+    case FJAGE_NOT_UNDERSTOOD:  writes(fgw, "\"perf\": \"NOT_UNDERSTOOD\", ");  break;
+    case FJAGE_CFP:             writes(fgw, "\"perf\": \"CFP\", ");             break;
+    case FJAGE_PROPOSE:         writes(fgw, "\"perf\": \"PROPOSE\", ");         break;
+    case FJAGE_CANCEL:          writes(fgw, "\"perf\": \"CANCEL\", ");          break;
     case FJAGE_NONE:                                                           break;
   }
   if (m->recipient != NULL) {
-    writes(fd, "\"recipient\": \"");
-    writes(fd, m->recipient);
-    writes(fd, "\", ");
+    writes(fgw, "\"recipient\": \"");
+    writes(fgw, m->recipient);
+    writes(fgw, "\", ");
   }
   if (m->in_reply_to[0]) {
-    writes(fd, "\"inReplyTo\": \"");
-    writes(fd, m->in_reply_to);
-    writes(fd, "\", ");
+    writes(fgw, "\"inReplyTo\": \"");
+    writes(fgw, m->in_reply_to);
+    writes(fgw, "\", ");
   }
-  writes(fd, "\"sender\": \"");
-  writes(fd, fgw->aid);
-  writes(fd, "\"");
+  writes(fgw, "\"sender\": \"");
+  writes(fgw, fgw->aid);
+  writes(fgw, "\"");
   if (m->data != NULL) {
-    writes(fd, ", ");
-    char* p = m->data;
-    int n = strlen(m->data)-2;
-    while (n > 0) {
-#ifdef _WIN32
-      int rv = send(fd, p, n, 0);
-#else
-      int rv = write(fd, p, n);
-#endif
-      if (rv < 0) {
-        if (errno == EAGAIN) usleep(10000);
-        else break;
-      } else {
-        p += rv;
-        n -= rv;
-      }
-    }
+    writes(fgw, ", ");
+    writen(fgw, m->data, strlen(m->data)-2);
   }
-  writes(fd, "}}");
+  writes(fgw, "}}");
 }
 
 fjage_msg_t fjage_msg_create(const char* clazz, fjage_perf_t perf) {
