@@ -113,12 +113,14 @@ static int error(const char* msg) {
   return -1;
 }
 
+#ifndef _WIN32
 static void* intr_thread(void* p) {
   fjage_gw_t gw = (fjage_gw_t)p;
   usleep(500000);
   fjage_interrupt(gw);
   return NULL;
 }
+#endif
 
 int main(int argc, char* argv[]) {
   printf("\n");

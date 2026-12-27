@@ -45,7 +45,7 @@ jobs:
         cache-dependency-path: gateways/js/package-lock.json
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v6
-    # fjagecTest is skipped on Windows, so test the C gateway separately
+    # Runs before Gradle, so that a problem in another test does not hide the result. fjagecTest runs the other C tests.
     - name: Test C gateway on Windows
       if: runner.os == 'Windows'
       shell: bash

@@ -61,15 +61,18 @@ A test suite is available in the `test` directory. To run the test suite, follow
     > make test runtest
     ```
 
-    or on Windows:
+    or on Windows, from this directory:
 
     ```bash
+    > cmake -S . -B build -DBUILD_TESTING=ON
+    > cmake --build build --config Release --target test_connection test_fjage
+    > test_connection.exe
     > test_fjage.exe
     ```
 
 `test_connection` tests how the gateway opens, loses and restores a connection. It needs no fjåge server, and `make runtest` runs it first. Use `./test_connection <name>` to run one group of tests.
 
-With the server running, `make idletest` checks that a gateway that only listens stays connected. It takes 80 seconds.
+With the server running, `make idletest` (or `test_connection.exe idle` on Windows) checks that a gateway that only listens stays connected. It takes 80 seconds.
 
 ## Documentation
 
