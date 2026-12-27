@@ -17,7 +17,7 @@ make
 For building on Windows:
 
 - Ensure [Visual Studio Code](https://code.visualstudio.com/) or a similar IDE is installed and the CMake toolchain is set up.
-- open this directory in the IDE. It should automatically identify the CMake target and provide a option to build it, generating the static (`fjage.lib`) and dynamic (`fjage.dll`) libaries.
+- open this directory in the IDE. It should automatically identify the CMake target and provide a option to build it, generating the static (`fjage.lib`) and dynamic (`fjage.dll`) libraries. To use the dynamic library, link your program to its import library, `fjage_dll.lib`.
 
 ### Cleaning
 

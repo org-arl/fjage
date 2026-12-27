@@ -14,7 +14,7 @@ cd fjage/gateways/c
 make
 ```
 
-if all goes well, you should have a static library `libfjage.a` and a dynamic library (`libfjage.so` on Linux, `libfjage.dylib` on macOS) in the folder after compilation. You'll need one of these and the `src/fjage.h` header file to build your C program against. On Windows, open the `gateways/c` folder in an IDE with a CMake toolchain set up, and build to generate `fjage.lib` and `fjage.dll` instead.
+if all goes well, you should have a static library `libfjage.a` and a dynamic library (`libfjage.so` on Linux, `libfjage.dylib` on macOS) in the folder after compilation. You'll need one of these and the `src/fjage.h` header file to build your C program against. On Windows, open the `gateways/c` folder in an IDE with a CMake toolchain set up, and build to generate the static library `fjage.lib` and the dynamic library `fjage.dll` instead. To use `fjage.dll`, link your program to its import library, `fjage_dll.lib`.
 
 In your C program:
 
