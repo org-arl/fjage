@@ -379,7 +379,8 @@ static void test_between_gateways(Gateway *gw) {
   REQUIRE(other != NULL);
   /* the master answers a connection in order, so this answer means it knows the other gateway */
   size_t known = 0;
-  fjage_freeStrings(Gateway_services(other, &known, NULL), known);
+  char **services = Gateway_services(other, &known, NULL);
+  fjage_freeStrings(services, known);
   AgentID *to_other = Gateway_agent(gw, AgentID_getName(Gateway_getAgentID(other)));
 
   /* a struct with every field type, sent with most fields set */
