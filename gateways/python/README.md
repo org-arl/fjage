@@ -233,9 +233,7 @@ class MyCustomConnector(Connector):
 gw = Gateway(connector=MyCustomConnector('ws://localhost:8080/ws'))
 ```
 
-A connector defines its own constructor arguments; the Gateway simply uses the
-instance it is given. `TCPConnector(hostname, port, reconnect_delay)` may also be
-constructed explicitly, which is the only way to set a custom `reconnect_delay`.
+A connector defines its own constructor arguments; the Gateway simply uses the instance it is given. A connector that does not re-establish a lost connection by itself should override `reconnects()` to return `False`, so that the Gateway closes and wakes pending calls when the connection is lost. `TCPConnector(hostname, port, reconnect_delay)` may also be constructed explicitly, which is the only way to set a custom `reconnect_delay`.
 
 > **Note:** up to fjagepy 2.2.0, `connector` took a Connector *class*
 > (`Gateway(connector=TCPConnector)`). It now takes an instance.

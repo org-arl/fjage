@@ -138,7 +138,7 @@ class Gateway:
         if self._closed.is_set():
             return None
         msg = self._retrieve_from_queue(msg_filter)
-        if msg is not None or timeout == self.NON_BLOCKING or self._is_closed():
+        if msg is not None or timeout == self.NON_BLOCKING:
             return msg
 
         lid = str(UUID7.generate())
@@ -146,10 +146,10 @@ class Gateway:
         self._pending_requests[lid] = receiver
         try:
             # recheck after registering, since _cancel_pending() may have run in between
-            if self._is_closed():
+            if self._closed.is_set():
                 return None
             msg = receiver.get(None if timeout == self.BLOCKING else timeout / 1000)
-            if msg is None and not self._is_closed():
+            if msg is None and not self._closed.is_set():
                 logger.warning(f"Receive timeout after {timeout} ms for filter {msg_filter}")
             return msg
         finally:
@@ -343,16 +343,6 @@ class Gateway:
         else:
             return self._queue.pop_first_matching(lambda m: Gateway.match_filter(filter, m))
 
-    def _is_closed(self) -> bool:
-        """True if the gateway is closed, or has lost its connection with no reconnection to come."""
-        if self._closed.is_set():
-            return True
-        return not self.connector.is_connected() and not self._reconnects()
-
-    def _reconnects(self) -> bool:
-        # connectors without a reconnect_delay are assumed to manage reconnection themselves
-        return getattr(self.connector, 'reconnect_delay', 0) >= 0
-
     def _cancel_pending(self) -> None:
         """Wakes every pending receive and directory call, which then return None."""
         for receiver in self._pending_requests.pop_all():
@@ -441,10 +431,10 @@ class Gateway:
         try:
             self._msg_tx(json_msg)
             # check after registering, since _cancel_pending() may have run in between
-            if self._is_closed():
+            if self._closed.is_set():
                 return None
             msg = chan.get(None if timeout == self.BLOCKING else timeout / 1000)
-            if msg is None and not self._is_closed():
+            if msg is None and not self._closed.is_set():
                 logger.warning(f"Request timeout after {timeout} ms for action {json_msg.action}")
             return msg
         finally:
@@ -461,8 +451,9 @@ class Gateway:
     def _on_connection(self, connected: bool) -> None:
         if connected:
             self._update_watch()
-        elif not self._reconnects():
-            # the connection is gone for good, so nothing pending can be answered
+        elif not self._closed.is_set() and not self.connector.reconnects():
+            # the connection is gone for good, so the gateway closes, as close() does
+            self._closed.set()
             self._cancel_pending()
 
     def isConnected(self) -> bool:

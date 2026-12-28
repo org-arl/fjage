@@ -59,6 +59,15 @@ class Connector(ABC):
         """Return a string with details about the connector (e.g., host and port)."""
         pass
 
+    def reconnects(self) -> bool:
+        """
+        Whether the connector re-establishes a lost connection by itself.
+
+        The gateway closes when it loses a connection that will not be re-established.
+        Defaults to True, so pending calls keep waiting across a lost connection.
+        """
+        return True
+
     def add_connection_listener(self, listener: Callable[[bool], None]) -> None:
         """
         Add a listener to be notified when the connection is established or lost.

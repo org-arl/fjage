@@ -215,8 +215,10 @@ def test_drop_without_reconnect_wakes_receive(server):
     try:
         server.accept()
         call = Call(gw, lambda: gw.receive(timeout=Gateway.BLOCKING))
+        gw._queue.append(Message(perf=Performative.INFORM))
         server.drop()
         assert call.join() is None
+        # the gateway is closed, so queued messages are no longer returned
         t0 = time.monotonic()
         assert gw.receive(timeout=Gateway.BLOCKING) is None
         assert time.monotonic() - t0 < 1.0

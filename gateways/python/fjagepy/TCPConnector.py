@@ -79,6 +79,10 @@ class TCPConnector(Connector):
         """Check if connected."""
         return self._connected
 
+    def reconnects(self) -> bool:
+        """Whether a lost connection is re-established, i.e. reconnect_delay is not -1."""
+        return self.reconnect_delay >= 0
+
     def send(self, msg: str) -> None:
         """Send a message."""
         with self._lock:
