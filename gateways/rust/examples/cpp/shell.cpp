@@ -15,6 +15,7 @@ int main(int argc, char **argv) {
   int port = argc > 1 ? std::atoi(argv[1]) : 5081;
 
   try {
+
     Gateway gw("localhost", port);
 
     auto shell = gw.agentForService(Services::SHELL);
@@ -28,10 +29,8 @@ int main(int argc, char **argv) {
     exec.command = "ps";
 
     auto done = *shell << exec;
-    if (done)
-      std::cout << "command: " << toString(done->perf) << "\n";
-    else
-      std::cout << "command: no reply in time\n";
+    if (done) std::cout << "command: " << toString(done->perf) << "\n";
+    else std::cout << "command: no reply in time\n";
 
     std::string filename = "/tmp/fjage-example.txt";
     std::string text = "hello from C++\n";
@@ -41,8 +40,7 @@ int main(int argc, char **argv) {
     put.contents = std::vector<uint8_t>(text.begin(), text.end());
 
     auto written = shell->request(put);
-    if (written)
-      std::cout << "write " << filename << ": " << toString(written->perf) << "\n";
+    if (written) std::cout << "write " << filename << ": " << toString(written->perf) << "\n";
 
     /* Here the reply wanted is a GetFileRsp, so its fields are members. */
     GetFileReq get;
@@ -58,8 +56,8 @@ int main(int argc, char **argv) {
     del.filename = filename;
 
     auto deleted = shell->request(del, 1000);
-    if (deleted)
-      std::cout << "delete: " << toString(deleted->perf) << "\n";
+    if (deleted) std::cout << "delete: " << toString(deleted->perf) << "\n";
+
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;

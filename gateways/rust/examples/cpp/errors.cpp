@@ -25,6 +25,7 @@ int main(int argc, char **argv) {
   }
 
   try {
+
     Options options;
     options.timeout = 500;
 
@@ -67,6 +68,7 @@ int main(int argc, char **argv) {
 
     accepted = nobody.send(Message());
     std::cout << "send after close: " << accepted << "\n";
+
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;

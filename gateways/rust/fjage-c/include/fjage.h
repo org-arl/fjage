@@ -7,9 +7,9 @@
  * prefix, unless FJAGE_NO_SHORT_NAMES is defined before including this header.
  *
  * Ownership: whatever the library returns as a pointer is released by the
- * caller with the matching free function, unless the function says the
- * result is borrowed. A message built with fjage_new() lives in the caller's
- * block and is not released.
+ * caller with fjage_free(), unless the function says the result is borrowed.
+ * A message built with fjage_new() lives in the caller's block and is not
+ * released.
  *
  * Threads: a gateway may be shared between threads. A message or agent ID
  * may be handed to another thread but not used from two at once.
@@ -97,8 +97,16 @@ typedef struct fjage_AgentID fjage_AgentID;
 /* Text in UTF-8, or NULL for none. */
 typedef const char *fjage_String;
 
+/*
+ * Releases anything that the library returned: a gateway, an agent ID, a
+ * message, text, an array, or a list of strings or of agent IDs together
+ * with its items. NULL is accepted. A pointer that the library did not
+ * return, or that has already been released, is left alone and logged.
+ *
+ * Releasing a gateway closes it. No thread may be using the gateway, or use
+ * it afterwards.
+ */
 void fjage_free(void *ptr);
-void fjage_freeStrings(char **strings, size_t count);
 
 /* ---- Gateway ----------------------------------------------------------- */
 
@@ -130,9 +138,6 @@ fjage_Gateway *fjage_new_Gateway(const char *hostname, int32_t port, const fjage
  */
 void fjage_Gateway_close(fjage_Gateway *gw);
 
-/* Closes and releases the gateway. No thread may be using it, or use it afterwards. */
-void fjage_Gateway_free(fjage_Gateway *gw);
-
 void fjage_Gateway_setTimeout(fjage_Gateway *gw, int32_t millis);
 void fjage_Gateway_setDirectoryTimeout(fjage_Gateway *gw, int32_t millis);
 
@@ -154,12 +159,12 @@ bool fjage_Gateway_unsubscribe(fjage_Gateway *gw, const fjage_AgentID *topic);
 fjage_AgentID *fjage_Gateway_agentForService(fjage_Gateway *gw, const char *service, int *err);
 
 /* Each returns an array of `*count` items, or NULL on failure. Released with
- * fjage_AgentID_freeAll(). */
+ * fjage_free(). */
 fjage_AgentID **fjage_Gateway_agentsForService(fjage_Gateway *gw, const char *service,
                                                size_t *count, int *err);
 fjage_AgentID **fjage_Gateway_agents(fjage_Gateway *gw, size_t *count, int *err);
 
-/* Returns an array of `*count` items, or NULL on failure. Released with fjage_freeStrings(). */
+/* Returns an array of `*count` items, or NULL on failure. Released with fjage_free(). */
 char **fjage_Gateway_services(fjage_Gateway *gw, size_t *count, int *err);
 
 /* Whether the agent is in the master container, or in any container or gateway connected to it. */
@@ -171,9 +176,6 @@ void fjage_Gateway_flush(fjage_Gateway *gw);
 
 /* A copy that outlives the message or gateway call the agent ID came from. */
 fjage_AgentID *fjage_AgentID_copy(const fjage_AgentID *aid);
-
-void fjage_AgentID_free(fjage_AgentID *aid);
-void fjage_AgentID_freeAll(fjage_AgentID **aids, size_t count);
 
 /* Borrowed; valid while the agent ID is. */
 const char *fjage_AgentID_getName(const fjage_AgentID *aid);
@@ -217,7 +219,7 @@ float *fjage_AgentID_getFloats(const fjage_AgentID *aid, const char *param, int3
 double *fjage_AgentID_getDoubles(const fjage_AgentID *aid, const char *param, int32_t index,
                                  size_t *count, int *err);
 
-/* Released with fjage_freeStrings(). */
+/* Released with fjage_free(). */
 char **fjage_AgentID_getStrings(const fjage_AgentID *aid, const char *param, int32_t index,
                                 size_t *count, int *err);
 
@@ -307,7 +309,6 @@ typedef struct {
 void fjage_registerMessage(const fjage_MessageType *type);
 
 void *fjage_new_Message_(const char *clazz, fjage_Performative perf);
-void fjage_Message_free(void *msg);
 
 typedef bool (*fjage_MessageFilter)(const fjage_MessageHeader *msg, void *context);
 
@@ -499,7 +500,7 @@ FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE,
               fjage_Message_FIELDS);
 
 /* A message of a class with no struct, such as org.arl.fjage.GenericMessage. Released with
- * fjage_Message_free(). */
+ * fjage_free(). */
 #define fjage_new_Message(clazz, perf) ((fjage_Message *)fjage_new_Message_((clazz), (perf)))
 
 /* Borrowed; the fully qualified class name of any message. */
@@ -573,7 +574,7 @@ FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE,
   (FJAGE_QUIET_BEGIN_ fjage_AgentID_send_((aid), &(msg)->_hdr) FJAGE_QUIET_END_)
 
 /*
- * Each returns a T * to release with fjage_Message_free(). T is the message
+ * Each returns a T * to release with fjage_free(). T is the message
  * type wanted; fjage_Message accepts any class. Each returns NULL with
  * FJAGE_OK if no message arrives in time. A reply to request() that is not
  * a T gives NULL with FJAGE_ERR_PROTOCOL.
@@ -635,7 +636,6 @@ typedef fjage_Message Message;
 #define Options_init fjage_Options_init
 #define new_Gateway fjage_new_Gateway
 #define Gateway_close fjage_Gateway_close
-#define Gateway_free fjage_Gateway_free
 #define Gateway_setTimeout fjage_Gateway_setTimeout
 #define Gateway_setDirectoryTimeout fjage_Gateway_setDirectoryTimeout
 #define Gateway_getAgentID fjage_Gateway_getAgentID
@@ -659,8 +659,6 @@ typedef fjage_Message Message;
 #define Gateway_registerMessage fjage_registerMessage
 
 #define AgentID_copy fjage_AgentID_copy
-#define AgentID_free fjage_AgentID_free
-#define AgentID_freeAll fjage_AgentID_freeAll
 #define AgentID_getName fjage_AgentID_getName
 #define AgentID_isTopic fjage_AgentID_isTopic
 #define AgentID_send fjage_AgentID_send
@@ -689,7 +687,6 @@ typedef fjage_Message Message;
 #define AgentID_setStrings fjage_AgentID_setStrings
 
 #define new_Message fjage_new_Message
-#define Message_free fjage_Message_free
 #define Message_getClassName fjage_Message_getClassName
 #define Message_as fjage_Message_as
 #define Message_getBool fjage_Message_getBool

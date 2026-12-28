@@ -463,9 +463,10 @@ Reading all parameters of an agent in one call is not offered in C, since the re
 
 ### Memory
 
-- Whatever the library returns as a pointer, the caller releases with the matching function for a message, an agent ID or a gateway.
+- Whatever the library returns as a pointer, the caller releases with `fjage_free()`. The one function serves a gateway, an agent ID, a message, text, an array, and a list of strings or agent IDs with its items.
+- The library records each pointer it returns and what it is. `fjage_free()` looks the pointer up, so it needs no count for a list, and it leaves alone and logs a pointer that the library did not return or has already released. A function for each type would let the compiler check the type, but could not catch a second release or the release of a borrowed pointer, which are the costlier mistakes.
 - A message built with `new_X()` lives in the caller's block and is not released. The library copies what it needs when the message is sent.
-- `Gateway_close` closes the gateway and wakes blocked calls, but does not release it, so other threads can still call it safely and get `FJAGE_ERR_CLOSED`. `Gateway_free` releases it, and must be called only when no other thread is using it.
+- `Gateway_close` closes the gateway and wakes blocked calls, but does not release it, so other threads can still call it safely and get `FJAGE_ERR_CLOSED`. `fjage_free` on the gateway releases it, and must be called only when no other thread is using it.
 - An agent ID may outlive its gateway. Calls on it then fail with `FJAGE_ERR_CLOSED`.
 - A handle must not be used after it is released. This cannot be enforced in C and remains the caller's obligation.
 
@@ -535,10 +536,9 @@ GetFileRsp *rsp = AgentID_request(shell, GetFileRsp,
     new_GetFileReq(.filename = "log.txt"), DEFAULT_TIMEOUT, NULL);
 if (rsp != NULL) printf("%zu\n", rsp->contents_length);
 
-Message_free(rsp);
-AgentID_free(shell);
-Gateway_close(gw);
-Gateway_free(gw);
+fjage_free(rsp);
+fjage_free(shell);
+fjage_free(gw);
 ```
 
 C++:

@@ -142,11 +142,11 @@ inline void check(int err, const std::string &what) {
 }
 
 struct FreeAgent {
-  void operator()(fjage_AgentID *aid) const { fjage_AgentID_free(aid); }
+  void operator()(fjage_AgentID *aid) const { fjage_free(aid); }
 };
 
 struct FreeMessage {
-  void operator()(fjage_MessageHeader *msg) const { fjage_Message_free(msg); }
+  void operator()(fjage_MessageHeader *msg) const { fjage_free(msg); }
 };
 
 using MessageHandle = std::unique_ptr<fjage_MessageHeader, FreeMessage>;
@@ -750,7 +750,7 @@ public:
   Gateway(Gateway &&other) noexcept : gw_(std::exchange(other.gw_, nullptr)) {}
   Gateway &operator=(Gateway &&other) noexcept {
     if (this != &other) {
-      fjage_Gateway_free(gw_);
+      fjage_free(gw_);
       gw_ = std::exchange(other.gw_, nullptr);
     }
     return *this;
@@ -759,7 +759,7 @@ public:
   Gateway &operator=(const Gateway &) = delete;
 
   /* No other thread may be using the gateway. */
-  ~Gateway() { fjage_Gateway_free(gw_); }
+  ~Gateway() { fjage_free(gw_); }
 
   /* Wakes every blocked call on the gateway. Those calls, and later ones, throw GatewayClosedError.
    */
@@ -825,7 +825,7 @@ public:
     if (found == nullptr)
       return {};
     std::vector<std::string> result(found, found + count);
-    fjage_freeStrings(found, count);
+    fjage_free(found);
     return result;
   }
 
@@ -945,7 +945,7 @@ private:
     if (found == nullptr)
       return result;
     for (size_t i = 0; i < count; i++)
-      result.push_back(detail::Access::adopt(found[i]));
+      result.push_back(detail::Access::adopt(fjage_AgentID_copy(found[i])));
     fjage_free(found);
     return result;
   }

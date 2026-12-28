@@ -113,7 +113,7 @@ static void test_options(void) {
   REQUIRE(gw != NULL && err == FJAGE_OK);
   err = -99;
   CHECK(Gateway_receive(gw, DEFAULT_TIMEOUT, &err) == NULL && err == FJAGE_OK);
-  Gateway_free(gw);
+  fjage_free(gw);
 }
 
 static void test_directory(Gateway *gw) {
@@ -135,19 +135,19 @@ static void test_directory(Gateway *gw) {
   }
   CHECK(found_shell);
   CHECK(found_me);
-  AgentID_freeAll(agents, count);
+  fjage_free(agents);
 
   char **services = Gateway_services(gw, &count, NULL);
   REQUIRE(services != NULL);
   CHECK(contains(services, count, TEST_SERVICE));
   CHECK(contains(services, count, Services_SHELL));
-  fjage_freeStrings(services, count);
+  fjage_free(services);
 
   AgentID *shell = Gateway_agentForService(gw, Services_SHELL, NULL);
   REQUIRE(shell != NULL);
   CHECK(strcmp(AgentID_getName(shell), "shell") == 0);
   CHECK(Gateway_canLocateAgent(gw, shell, NULL));
-  AgentID_free(shell);
+  fjage_free(shell);
 
   int err = -99;
   CHECK(Gateway_agentForService(gw, "no.such.Service", &err) == NULL && err == FJAGE_OK);
@@ -159,14 +159,14 @@ static void test_directory(Gateway *gw) {
   AgentID *nobody = Gateway_agent(gw, "nobody");
   CHECK(!Gateway_canLocateAgent(gw, nobody, &err) && err == FJAGE_OK);
   CHECK(Gateway_canLocateAgent(gw, me, &err) && err == FJAGE_OK);
-  AgentID_free(nobody);
+  fjage_free(nobody);
 
   agents = Gateway_agentsForService(gw, TEST_SERVICE, &count, NULL);
   CHECK(count == 2);
-  AgentID_freeAll(agents, count);
+  fjage_free(agents);
   agents = Gateway_agentsForService(gw, "no.such.Service", &count, &err);
   CHECK(agents != NULL && count == 0 && err == FJAGE_OK);
-  AgentID_freeAll(agents, count);
+  fjage_free(agents);
 
   AgentID *topic = Gateway_topic(gw, "news");
   CHECK(AgentID_isTopic(topic));
@@ -176,10 +176,10 @@ static void test_directory(Gateway *gw) {
   CHECK(strcmp(AgentID_getName(ntf), "weather__ntf") == 0);
   CHECK(strcmp(AgentID_getName(named), "weather__data__ntf") == 0);
   CHECK(AgentID_isTopic(named));
-  AgentID_free(named);
-  AgentID_free(ntf);
-  AgentID_free(agent);
-  AgentID_free(topic);
+  fjage_free(named);
+  fjage_free(ntf);
+  fjage_free(agent);
+  fjage_free(topic);
 }
 
 static void test_shell(Gateway *gw) {
@@ -194,7 +194,7 @@ static void test_shell(Gateway *gw) {
   CHECK(strcmp(Performative_name(rsp->perf), "AGREE") == 0);
   CHECK(strcmp(AgentID_getName(rsp->sender), "shell") == 0);
   CHECK(Message_as(GetFileRsp, rsp) == NULL);
-  Message_free(rsp);
+  fjage_free(rsp);
 
   char filename[256];
   snprintf(filename, sizeof(filename), "/tmp/fjage-c-test-%d.bin", (int)getpid());
@@ -210,7 +210,7 @@ static void test_shell(Gateway *gw) {
   REQUIRE(rsp != NULL);
   CHECK(rsp->perf == Performative_AGREE);
   CHECK(strcmp(rsp->inReplyTo, put->messageID) == 0);
-  Message_free(rsp);
+  fjage_free(rsp);
 
   GetFileRsp *file = AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename),
                                      DEFAULT_TIMEOUT, NULL);
@@ -224,14 +224,14 @@ static void test_shell(Gateway *gw) {
   size_t n = 0;
   CHECK(Message_getBytes(file, "contents", &n) == file->contents && n == sizeof(contents));
   CHECK(Message_getString(file, "filename") == file->filename);
-  Message_free(file);
+  fjage_free(file);
 
   file =
       AgentID_request(shell, GetFileRsp,
                       new_GetFileReq(.filename = filename, .offset = 5, .length = 4), 5000, NULL);
   REQUIRE(file != NULL);
   CHECK(file->offset == 5 && file->contents_length == 4 && file->contents[0] == 5);
-  Message_free(file);
+  fjage_free(file);
 
   /* a typed reply can also be taken as any message and turned into its struct */
   rsp = AgentID_request(shell, Message, new_GetFileReq(.filename = "/tmp"), 5000, NULL);
@@ -242,12 +242,12 @@ static void test_shell(Gateway *gw) {
   CHECK(listing->contents_length > 0);
   bool directory = false;
   CHECK(Message_getBool(rsp, "directory", &directory) && directory);
-  Message_free(rsp);
+  fjage_free(rsp);
 
   rsp = AgentID_request(shell, Message, new_DeleteFileReq(.filename = filename), 5000, NULL);
   REQUIRE(rsp != NULL);
   CHECK(rsp->perf == Performative_AGREE);
-  Message_free(rsp);
+  fjage_free(rsp);
 
   /* the file is gone, so the reply is not a GetFileRsp */
   setLogLevel(FJAGE_LOG_ERROR);
@@ -259,7 +259,7 @@ static void test_shell(Gateway *gw) {
   CHECK(err == FJAGE_ERR_INVALID_ARGUMENT);
   setLogLevel(FJAGE_LOG_WARN);
 
-  AgentID_free(shell);
+  fjage_free(shell);
 }
 
 static void test_parameters(Gateway *gw) {
@@ -295,7 +295,7 @@ static void test_parameters(Gateway *gw) {
   bool tick = true;
   CHECK(AgentID_setBool(publisher, "tick", FJAGE_NO_INDEX, false, NULL, NULL));
   CHECK(AgentID_getBool(publisher, "tick", FJAGE_NO_INDEX, &tick, NULL) && !tick);
-  AgentID_free(publisher);
+  fjage_free(publisher);
 
   setLogLevel(FJAGE_LOG_ERROR);
   int err = 0;
@@ -316,12 +316,12 @@ static void test_parameters(Gateway *gw) {
   Gateway_setTimeout(gw, 200);
   CHECK(!AgentID_getInt(nobody, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_TIMEOUT);
   Gateway_setTimeout(gw, 1000);
-  AgentID_free(nobody);
+  fjage_free(nobody);
   err = -99;
   CHECK(AgentID_getInt(server, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_OK);
   setLogLevel(FJAGE_LOG_WARN);
 
-  AgentID_free(server);
+  fjage_free(server);
 }
 
 static bool second_reply(const fjage_MessageHeader *msg, void *context) {
@@ -336,7 +336,7 @@ static void test_custom_messages(Gateway *gw) {
   Message *agree = AgentID_request(echo, Message, req, 5000, NULL);
   REQUIRE(agree != NULL);
   CHECK(agree->perf == Performative_AGREE);
-  Message_free(agree);
+  fjage_free(agree);
   for (int i = 1; i <= 3; i++) {
     SendMsgRsp *rsp = Gateway_receiveByType(gw, SendMsgRsp, 5000, NULL);
     REQUIRE(rsp != NULL);
@@ -344,7 +344,7 @@ static void test_custom_messages(Gateway *gw) {
     CHECK(strcmp(rsp->inReplyTo, req->messageID) == 0);
     CHECK(strcmp(AgentID_getName(rsp->sender), "echo") == 0);
     CHECK(rsp->sentAt > 0);
-    Message_free(rsp);
+    fjage_free(rsp);
   }
   CHECK(Gateway_receive(gw, 200, NULL) == NULL);
   CHECK(Gateway_receive(gw, Gateway_NON_BLOCKING, NULL) == NULL);
@@ -355,15 +355,15 @@ static void test_custom_messages(Gateway *gw) {
   SendMsgRsp *second = Gateway_receiveIf(gw, SendMsgRsp, second_reply, &wanted, 5000, NULL);
   REQUIRE(second != NULL);
   CHECK(second->id == 2);
-  Message_free(second);
+  fjage_free(second);
   SendMsgRsp *first = Gateway_receiveReply(gw, SendMsgRsp, req->messageID, 5000, NULL);
   REQUIRE(first != NULL);
   CHECK(first->id == 1);
-  Message_free(first);
+  fjage_free(first);
   Message *left = Gateway_receiveReply(gw, Message, req->messageID, 5000, NULL);
   REQUIRE(left != NULL);
   CHECK(left->perf == Performative_AGREE);
-  Message_free(left);
+  fjage_free(left);
 
   setLogLevel(FJAGE_LOG_OFF);
   CHECK(!Gateway_send(gw, new_SendMsgReq(.num = 1)));
@@ -371,7 +371,7 @@ static void test_custom_messages(Gateway *gw) {
   CHECK(Gateway_receive(gw, -5, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
   CHECK(Gateway_receive(gw, Gateway_NON_BLOCKING, &err) == NULL && err == FJAGE_OK);
   setLogLevel(FJAGE_LOG_WARN);
-  AgentID_free(echo);
+  fjage_free(echo);
 }
 
 static void test_between_gateways(Gateway *gw) {
@@ -380,7 +380,7 @@ static void test_between_gateways(Gateway *gw) {
   /* the master answers a connection in order, so this answer means it knows the other gateway */
   size_t known = 0;
   char **services = Gateway_services(other, &known, NULL);
-  fjage_freeStrings(services, known);
+  fjage_free(services);
   AgentID *to_other = Gateway_agent(gw, AgentID_getName(Gateway_getAgentID(other)));
 
   /* a struct with every field type, sent with most fields set */
@@ -409,7 +409,7 @@ static void test_between_gateways(Gateway *gw) {
   const double *as_doubles = Message_getDoubles(ntf, "samples", &n);
   CHECK(as_doubles != NULL && n == 2 && as_doubles[0] == 1.5);
   CHECK(Message_getDoubles(ntf, "samples", &n) == as_doubles);
-  Message_free(ntf);
+  fjage_free(ntf);
 
   /* a field that is not sent arrives with its default */
   CHECK(AgentID_send(to_other, new_StatusNtf(.count = 9)));
@@ -419,14 +419,14 @@ static void test_between_gateways(Gateway *gw) {
   CHECK(ntf->label == NULL && ntf->data == NULL && ntf->data_length == 0 && ntf->names == NULL);
   double level = 0;
   CHECK(!Message_getDouble(ntf, "rssi", &level) || isnan(level));
-  Message_free(ntf);
+  fjage_free(ntf);
 
   /* a child class is taken by a caller asking for its parent only once it is registered */
   CHECK(AgentID_send(to_other, new_DetailedStatusNtf(.count = 5, .detail = 8)));
   DetailedStatusNtf *child = Gateway_receiveByType(other, DetailedStatusNtf, 5000, NULL);
   REQUIRE(child != NULL);
   CHECK(child->count == 5 && child->detail == 8);
-  Message_free(child);
+  fjage_free(child);
   CHECK(AgentID_send(to_other, new_DetailedStatusNtf(.count = 6, .detail = 9)));
   CHECK(Gateway_receiveByType(other, StatusNtf, 500, NULL) == NULL);
   Gateway_registerMessage(DetailedStatusNtf_type());
@@ -439,7 +439,7 @@ static void test_between_gateways(Gateway *gw) {
   CHECK(child->detail == 9 && child->count == 6);
   int32_t detail = 0;
   CHECK(Message_getInt(ntf, "detail", &detail) && detail == 9);
-  Message_free(ntf);
+  fjage_free(ntf);
 
   /* a message of a class with no struct */
   Message *msg = new_Message("org.arl.fjage.GenericMessage", Performative_INFORM);
@@ -459,7 +459,7 @@ static void test_between_gateways(Gateway *gw) {
   int32_t count = 0;
   CHECK(Message_getInt(msg, "count", &count) && count == 7);
   CHECK(Gateway_send(gw, msg));
-  Message_free(msg);
+  fjage_free(msg);
 
   msg = Gateway_receive(other, 5000, NULL);
   REQUIRE(msg != NULL);
@@ -496,16 +496,16 @@ static void test_between_gateways(Gateway *gw) {
   msg->recipient = Gateway_getAgentID(gw);
   msg->messageID = NULL;
   CHECK(Gateway_send(other, msg));
-  Message_free(msg);
+  fjage_free(msg);
   msg = Gateway_receive(gw, 5000, NULL);
   REQUIRE(msg != NULL);
   CHECK(strcmp(Message_getString(msg, "text"), "changed") == 0);
   CHECK(Message_getInts(msg, "ints", &n) != NULL && n == 3);
-  Message_free(msg);
+  fjage_free(msg);
 
   CHECK(Gateway_receive(other, Gateway_NON_BLOCKING, NULL) == NULL);
-  AgentID_free(to_other);
-  Gateway_free(other);
+  fjage_free(to_other);
+  fjage_free(other);
 }
 
 static void test_topics(Gateway *gw) {
@@ -522,15 +522,15 @@ static void test_topics(Gateway *gw) {
   double temperature = -1;
   CHECK(Message_getDouble(ntf, "temperature", &temperature) && temperature >= 0 &&
         temperature <= 100);
-  Message_free(ntf);
+  fjage_free(ntf);
 
   CHECK(Gateway_unsubscribe(gw, topic));
   sleep_ms(700);
   Gateway_flush(gw);
   CHECK(Gateway_receive(gw, 1200, NULL) == NULL);
   CHECK(AgentID_setBool(publisher, "tick", FJAGE_NO_INDEX, false, NULL, NULL));
-  AgentID_free(topic);
-  AgentID_free(publisher);
+  fjage_free(topic);
+  fjage_free(publisher);
 }
 
 static int blocked_err = 0;
@@ -568,16 +568,25 @@ static void test_close(void) {
   CHECK(!Gateway_unsubscribe(gw, topic));
   Gateway_flush(gw);
   Gateway_close(gw);
-  Gateway_free(gw);
+  fjage_free(gw);
 
   /* an agent ID outlives its gateway */
   CHECK(strcmp(AgentID_getName(shell), "shell") == 0);
   CHECK(!AgentID_send(shell, fjage_new(Message)));
   CHECK(!AgentID_getInt(shell, "x", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_CLOSED);
+  fjage_free(topic);
+  fjage_free(shell);
+  fjage_free(NULL);
+
+  /* what the library did not hand out, or has released already, is left alone */
+  Message *local = fjage_new(Message);
+  fjage_free(local);
+  CHECK(local->perf == Performative_NONE);
+  int mine = 7;
+  fjage_free(&mine);
+  CHECK(mine == 7);
+  fjage_free(shell);
   setLogLevel(FJAGE_LOG_WARN);
-  AgentID_free(topic);
-  AgentID_free(shell);
-  Gateway_free(NULL);
   Gateway_close(NULL);
 }
 
@@ -591,10 +600,10 @@ int main(void) {
   test_custom_messages(gw);
   test_between_gateways(gw);
   test_topics(gw);
-  Gateway_free(gw);
+  fjage_free(gw);
   test_close();
-  Message_free(NULL);
-  AgentID_free(NULL);
+  fjage_free(NULL);
+  fjage_free(NULL);
   fjage_free(NULL);
   printf("C tests: %d checks, %d failed\n", checks, failures);
   return failures == 0 ? 0 : 1;

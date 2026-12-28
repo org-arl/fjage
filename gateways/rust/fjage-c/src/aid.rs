@@ -1,8 +1,8 @@
 use crate::gateway::{agent, argument, finish, invalid};
 use crate::guarded;
-use crate::memory::{c_array, c_string, c_strings};
+use crate::memory::{Handed, hand_out, handed_array, handed_string, handed_strings};
 use fjage::{AgentID, FromValue, Value};
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CString, c_char, c_int};
 
 pub struct CAgentID {
     pub(crate) aid: AgentID,
@@ -18,40 +18,19 @@ impl CAgentID {
     pub(crate) fn boxed(aid: AgentID) -> *mut CAgentID {
         Box::into_raw(Box::new(CAgentID::new(aid)))
     }
+
+    pub(crate) fn handed(aid: AgentID) -> *mut CAgentID {
+        hand_out(CAgentID::boxed(aid), Handed::AgentID)
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_AgentID_copy(aid: *const CAgentID) -> *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
         match unsafe { aid.as_ref() } {
-            Some(aid) => CAgentID::boxed(aid.aid.clone()),
+            Some(aid) => CAgentID::handed(aid.aid.clone()),
             None => std::ptr::null_mut(),
         }
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_free(aid: *mut CAgentID) {
-    guarded!((), {
-        if !aid.is_null() {
-            drop(unsafe { Box::from_raw(aid) });
-        }
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_freeAll(aids: *mut *mut CAgentID, count: usize) {
-    guarded!((), {
-        if aids.is_null() {
-            return;
-        }
-        for i in 0..count {
-            let aid = unsafe { *aids.add(i) };
-            if !aid.is_null() {
-                drop(unsafe { Box::from_raw(aid) });
-            }
-        }
-        unsafe { crate::memory::fjage_free(aids as *mut c_void) };
     })
 }
 
@@ -176,7 +155,7 @@ macro_rules! array_parameter {
                 if !count.is_null() {
                     unsafe { *count = values.len() };
                 }
-                c_array(&values)
+                handed_array(&values)
             })
         }
 
@@ -218,7 +197,7 @@ pub unsafe extern "C" fn fjage_AgentID_getString(
 ) -> *mut c_char {
     guarded!(std::ptr::null_mut(), {
         match unsafe { get::<String>(aid, param, index, err) } {
-            Some(value) => c_string(&value),
+            Some(value) => handed_string(&value),
             None => std::ptr::null_mut(),
         }
     })
@@ -256,7 +235,7 @@ pub unsafe extern "C" fn fjage_AgentID_getStrings(
         if !count.is_null() {
             unsafe { *count = values.len() };
         }
-        c_strings(&values)
+        handed_strings(&values)
     })
 }
 

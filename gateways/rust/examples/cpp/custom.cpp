@@ -51,6 +51,7 @@ int main(int argc, char **argv) {
   int port = argc > 1 ? std::atoi(argv[1]) : 5081;
 
   try {
+
     Gateway gw("localhost", port);
     AgentID weather = gw.agent("weather");
 
@@ -66,6 +67,7 @@ int main(int argc, char **argv) {
     } else {
       std::cout << "no reply: is there a weather agent in the container?\n";
     }
+
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;

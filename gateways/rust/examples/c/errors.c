@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
   /* The first connection is tried once. */
   Gateway *nowhere = new_Gateway("localhost", 1, NULL, &err);
   printf("port 1: %s\n", nowhere == NULL ? name(err) : "connected");
-  Gateway_free(nowhere);
+  fjage_free(nowhere);
 
   Options options;
   Options_init(&options);
@@ -63,20 +63,18 @@ int main(int argc, char **argv) {
   printf("request to an agent that does not exist: %s, %s\n",
          rsp == NULL ? "no reply" : "reply",
          name(err));
-  Message_free(rsp);
+  fjage_free(rsp);
 
   Message *msg = Gateway_receive(gw, Gateway_NON_BLOCKING, &err);
   printf("receive with nothing waiting: %s, %s\n",
          msg == NULL ? "no message" : "message",
          name(err));
-  Message_free(msg);
+  fjage_free(msg);
 
   /* A lookup that finds nothing is not an error either. */
   AgentID *found = Gateway_agentForService(gw, "no.such.Service", &err);
-  printf("agent for an unknown service: %s, %s\n",
-         found == NULL ? "none" : "found",
-         name(err));
-  AgentID_free(found);
+  printf("agent for an unknown service: %s, %s\n", found == NULL ? "none" : "found", name(err));
+  fjage_free(found);
 
   /* Parameter access needs an answer, so there a missing answer is an error. */
   int32_t x = 0;
@@ -96,7 +94,7 @@ int main(int argc, char **argv) {
   accepted = AgentID_send(nobody, fjage_new(Message));
   printf("send after close: %s\n", accepted ? "true" : "false");
 
-  AgentID_free(nobody);
-  Gateway_free(gw);
+  fjage_free(nobody);
+  fjage_free(gw);
   return 0;
 }

@@ -1,5 +1,5 @@
 use crate::aid::CAgentID;
-use crate::memory::{c_array, c_strings};
+use crate::memory::{Handed, hand_out, handed_agents, handed_strings};
 use crate::{guarded, text};
 use fjage::{AgentID, FjageError, Gateway, Options, Timeout};
 use std::ffi::{c_char, c_int};
@@ -163,7 +163,10 @@ pub unsafe extern "C" fn fjage_new_Gateway(
                 u16::try_from(port).map_err(|_| invalid(&format!("{port} is not a port")))?;
             let gw = Gateway::with_options(hostname, port, read_options(options))?;
             let agent_id = CAgentID::new(gw.agent_id().clone());
-            Ok(Box::into_raw(Box::new(CGateway { gw, agent_id })))
+            Ok(hand_out(
+                Box::into_raw(Box::new(CGateway { gw, agent_id })),
+                Handed::Gateway,
+            ))
         })();
         unsafe { finish(err, "opening a gateway", std::ptr::null_mut(), opened) }
     })
@@ -174,15 +177,6 @@ pub unsafe extern "C" fn fjage_Gateway_close(gw: *mut CGateway) {
     guarded!((), {
         if let Some(gateway) = unsafe { gw.as_ref() } {
             gateway.gw.close();
-        }
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_free(gw: *mut CGateway) {
-    guarded!((), {
-        if !gw.is_null() {
-            drop(unsafe { Box::from_raw(gw) });
         }
     })
 }
@@ -219,7 +213,7 @@ pub unsafe extern "C" fn fjage_Gateway_agent(
 ) -> *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
         match (unsafe { gw.as_ref() }, unsafe { text(name) }) {
-            (Some(g), Some(name)) => CAgentID::boxed(g.gw.agent(name)),
+            (Some(g), Some(name)) => CAgentID::handed(g.gw.agent(name)),
             _ => std::ptr::null_mut(),
         }
     })
@@ -232,7 +226,7 @@ pub unsafe extern "C" fn fjage_Gateway_topic(
 ) -> *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
         match (unsafe { gw.as_ref() }, unsafe { text(name) }) {
-            (Some(g), Some(name)) => CAgentID::boxed(g.gw.topic(name)),
+            (Some(g), Some(name)) => CAgentID::handed(g.gw.topic(name)),
             _ => std::ptr::null_mut(),
         }
     })
@@ -247,7 +241,7 @@ pub unsafe extern "C" fn fjage_Gateway_topicForAgent(
     guarded!(std::ptr::null_mut(), {
         match (unsafe { gw.as_ref() }, unsafe { agent.as_ref() }) {
             (Some(g), Some(agent)) => {
-                CAgentID::boxed(g.gw.topic_for_agent(&agent.aid, unsafe { text(name) }))
+                CAgentID::handed(g.gw.topic_for_agent(&agent.aid, unsafe { text(name) }))
             }
             _ => std::ptr::null_mut(),
         }
@@ -291,7 +285,7 @@ pub unsafe extern "C" fn fjage_Gateway_agentForService(
             let agent = gateway(gw)?
                 .gw
                 .agent_for_service(argument(service, "service")?)?;
-            Ok(agent.map_or(std::ptr::null_mut(), CAgentID::boxed))
+            Ok(agent.map_or(std::ptr::null_mut(), CAgentID::handed))
         })();
         unsafe { finish(err, "agentForService", std::ptr::null_mut(), found) }
     })
@@ -312,8 +306,7 @@ unsafe fn agent_list(
     if !count.is_null() {
         unsafe { *count = agents.len() };
     }
-    let pointers: Vec<*mut CAgentID> = agents.into_iter().map(CAgentID::boxed).collect();
-    c_array(&pointers)
+    handed_agents(agents)
 }
 
 #[unsafe(no_mangle)]
@@ -362,7 +355,7 @@ pub unsafe extern "C" fn fjage_Gateway_services(
         if !count.is_null() {
             unsafe { *count = services.len() };
         }
-        c_strings(&services)
+        handed_strings(&services)
     })
 }
 

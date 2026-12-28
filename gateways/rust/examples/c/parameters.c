@@ -11,17 +11,15 @@ int main(int argc, char **argv) {
   int port = argc > 1 ? atoi(argv[1]) : 5081;
 
   Gateway *gw = new_Gateway("localhost", port, NULL, NULL);
-  if (gw == NULL)
-    return 1;
+  if (gw == NULL) return 1;
   AgentID *shell = Gateway_agent(gw, "shell");
 
   /* Some calls below fail on purpose, and the library would log a warning for each. */
   setLogLevel(FJAGE_LOG_ERROR);
 
-  /* There is one getter for each type. Text and arrays are released with fjage_free(). */
+  /* There is one getter for each type. */
   char *language = AgentID_getString(shell, "language", FJAGE_NO_INDEX, NULL);
-  if (language != NULL)
-    printf("language: %s\n", language);
+  if (language != NULL) printf("language: %s\n", language);
   fjage_free(language);
 
   /* A setter returns true if the agent's answer contains the parameter. */
@@ -37,22 +35,18 @@ int main(int argc, char **argv) {
     printf("volume: %d\n", volume);
   else if (err == FJAGE_ERR_PARAM_UNAVAILABLE)
     printf("the shell agent has no parameter named volume\n");
-  else if (err == FJAGE_OK)
-    printf("volume has no value\n");
+  else if (err == FJAGE_OK) printf("volume has no value\n");
 
   /* An indexed parameter, such as agent[1].gain, uses the same calls with the index given. */
   double gain = 0;
-  if (AgentID_getDouble(shell, "gain", 1, &gain, &err))
-    printf("gain 1: %g\n", gain);
-  else
-    printf("gain 1: error %d\n", err);
+  if (AgentID_getDouble(shell, "gain", 1, &gain, &err)) printf("gain 1: %g\n", gain);
+  else printf("gain 1: error %d\n", err);
 
   /* A scalar setter can also give the value the agent reports after the change. */
   double actual = 0;
-  if (AgentID_setDouble(shell, "gain", 1, 2.5, &actual, &err))
-    printf("gain 1 is now %g\n", actual);
+  if (AgentID_setDouble(shell, "gain", 1, 2.5, &actual, &err)) printf("gain 1 is now %g\n", actual);
 
-  AgentID_free(shell);
-  Gateway_free(gw);
+  fjage_free(shell);
+  fjage_free(gw);
   return 0;
 }

@@ -14,28 +14,20 @@ int main(int argc, char **argv) {
   int port = argc > 1 ? atoi(argv[1]) : 5081;
 
   Gateway *gw = new_Gateway("localhost", port, NULL, NULL);
-  if (gw == NULL)
-    return 1;
+  if (gw == NULL) return 1;
 
   AgentID *shell = Gateway_agentForService(gw, Services_SHELL, NULL);
   if (shell == NULL) {
     printf("no agent provides the shell service\n");
-    Gateway_free(gw);
+    fjage_free(gw);
     return 1;
   }
 
   /* A request names the type of reply it wants. Message accepts any class. */
-  Message *rsp = AgentID_request(
-      shell,
-      Message,
-      new_ShellExecReq(.command = "ps"),
-      1000,
-      NULL);
-  if (rsp != NULL)
-    printf("command: %s\n", Performative_name(rsp->perf));
-  else
-    printf("command: no reply in time\n");
-  Message_free(rsp);
+  Message *rsp = AgentID_request(shell, Message, new_ShellExecReq(.command = "ps"), 1000, NULL);
+  if (rsp != NULL) printf("command: %s\n", Performative_name(rsp->perf));
+  else printf("command: no reply in time\n");
+  fjage_free(rsp);
 
   const char *filename = "/tmp/fjage-example.txt";
   const char *text = "hello from C\n";
@@ -49,9 +41,8 @@ int main(int argc, char **argv) {
           .contents_length = strlen(text)),
       DEFAULT_TIMEOUT,
       NULL);
-  if (rsp != NULL)
-    printf("write %s: %s\n", filename, Performative_name(rsp->perf));
-  Message_free(rsp);
+  if (rsp != NULL) printf("write %s: %s\n", filename, Performative_name(rsp->perf));
+  fjage_free(rsp);
 
   /* Here the reply wanted is a GetFileRsp, so its fields are struct members. */
   GetFileRsp *file = AgentID_request(
@@ -60,9 +51,13 @@ int main(int argc, char **argv) {
       new_GetFileReq(.filename = filename),
       DEFAULT_TIMEOUT,
       NULL);
-  if (file != NULL)
-    printf("read %zu bytes: %.*s", file->contents_length, (int)file->contents_length, file->contents);
-  Message_free(file);
+  if (file != NULL) {
+    printf("read %zu bytes: %.*s",
+           file->contents_length,
+           (int)file->contents_length,
+           file->contents);
+  }
+  fjage_free(file);
 
   rsp = AgentID_request(
       shell,
@@ -70,11 +65,10 @@ int main(int argc, char **argv) {
       new_DeleteFileReq(.filename = filename),
       DEFAULT_TIMEOUT,
       NULL);
-  if (rsp != NULL)
-    printf("delete: %s\n", Performative_name(rsp->perf));
-  Message_free(rsp);
+  if (rsp != NULL) printf("delete: %s\n", Performative_name(rsp->perf));
+  fjage_free(rsp);
 
-  AgentID_free(shell);
-  Gateway_free(gw);
+  fjage_free(shell);
+  fjage_free(gw);
   return 0;
 }

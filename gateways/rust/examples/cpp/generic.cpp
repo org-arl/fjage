@@ -13,6 +13,7 @@ int main(int argc, char **argv) {
   int port = argc > 1 ? std::atoi(argv[1]) : 5081;
 
   try {
+
     Gateway station("localhost", port);
     Gateway user("localhost", port);
 
@@ -47,6 +48,7 @@ int main(int argc, char **argv) {
       double high = answer->get<double>("maxTemp").value_or(0);
       std::cout << "user: between " << low << " and " << high << " degrees\n";
     }
+
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;

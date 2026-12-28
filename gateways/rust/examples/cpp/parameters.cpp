@@ -13,6 +13,7 @@ int main(int argc, char **argv) {
   int port = argc > 1 ? std::atoi(argv[1]) : 5081;
 
   try {
+
     Gateway gw("localhost", port);
     AgentID shell = gw.agent("shell");
 
@@ -21,8 +22,7 @@ int main(int argc, char **argv) {
 
     /* get() names the type wanted. The result is empty only if the parameter has no value. */
     auto language = shell.get<std::string>("language");
-    if (language)
-      std::cout << "language: " << *language << "\n";
+    if (language) std::cout << "language: " << *language << "\n";
 
     /* set() returns the value the agent reports afterwards. */
     try {
@@ -45,6 +45,7 @@ int main(int argc, char **argv) {
     } catch (const FjageError &ex) {
       std::cout << ex.what() << "\n";
     }
+
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;

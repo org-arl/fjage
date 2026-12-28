@@ -105,24 +105,17 @@ Linux needs `-lpthread -ldl` as well. With GCC, a program built with `-Wextra` a
 
 int main(void) {
   Gateway *gw = new_Gateway("localhost", 5081, NULL, NULL);
-  if (gw == NULL)
-    return 1;
+  if (gw == NULL) return 1;
 
   AgentID *shell = Gateway_agentForService(gw, Services_SHELL, NULL);
   if (shell != NULL) {
-    Message *rsp = AgentID_request(
-        shell,
-        Message,
-        new_ShellExecReq(.command = "ps"),
-        1000,
-        NULL);
-    if (rsp != NULL)
-      printf("%s\n", Performative_name(rsp->perf));
-    Message_free(rsp);
+    Message *rsp = AgentID_request(shell, Message, new_ShellExecReq(.command = "ps"), 1000, NULL);
+    if (rsp != NULL) printf("%s\n", Performative_name(rsp->perf));
+    fjage_free(rsp);
   }
 
-  AgentID_free(shell);
-  Gateway_free(gw);
+  fjage_free(shell);
+  fjage_free(gw);
   return 0;
 }
 ```
@@ -155,6 +148,7 @@ c++ -std=c++17 -Ipath/to/fjage-c/include myprog.cpp path/to/fjage-c/build/libfja
 
 int main() {
   try {
+
     fjage::Gateway gw("localhost", 5081);
 
     auto shell = gw.agentForService(fjage::Services::SHELL);
@@ -163,9 +157,9 @@ int main() {
       req.command = "ps";
 
       auto rsp = shell->request(req, 1000);
-      if (rsp)
-        std::cout << fjage::toString(rsp->perf) << "\n";
+      if (rsp) std::cout << fjage::toString(rsp->perf) << "\n";
     }
+
   } catch (const fjage::FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;
@@ -316,28 +310,31 @@ The Rust crate logs through the standard `log` crate, so its messages go to what
 
 ### C names
 
-The C names are short by default: `Gateway`, `AgentID_send`, `Message_free`. Each is also available with the prefix `fjage_`, as in `fjage_Gateway`. A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header and uses the prefixed names.
+The C names are short by default: `Gateway`, `AgentID_send`, `Message_getString`. Each is also available with the prefix `fjage_`, as in `fjage_Gateway`. A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header and uses the prefixed names. A few names have no short form because the short form would clash with C itself: `fjage_new` and `fjage_free`.
 
 ### C memory
 
-C++ and Rust release everything by themselves. In C, the rule is that whatever the library hands over is released by the caller, with the function that matches its type.
+C++ and Rust release everything by themselves. In C, the rule is that whatever the library returns is released by the caller with `fjage_free()`. That one function releases a gateway, an agent ID, a message, text, an array, and a list of strings or agent IDs together with its items.
 
-| Received | Released with |
-|---|---|
-| A gateway | `Gateway_free()` |
-| An agent ID | `AgentID_free()` |
-| A list of agent IDs | `AgentID_freeAll()` |
-| A message from a receive or request call, or from `new_Message()` | `Message_free()` |
-| Text or an array from a parameter getter | `fjage_free()` |
-| A list of strings | `fjage_freeStrings()` |
+```c
+size_t count = 0;
+AgentID **agents = Gateway_agents(gw, &count, NULL);
+char *language = AgentID_getString(shell, "language", FJAGE_NO_INDEX, NULL);
 
-All of these accept `NULL`. Three things are not released by the caller:
+fjage_free(agents);
+fjage_free(language);
+fjage_free(gw);
+```
+
+Three things are not released by the caller:
 
 - A message written in place, such as `new_ShellExecReq(.command = "ps")`, is an ordinary local value.
 - Fields inside a message, such as `rsp->contents`, belong to the message and go with it.
 - The gateway's own agent ID from `Gateway_getAgentID()` belongs to the gateway.
 
-`Gateway_close()` closes the gateway but does not release it, so that other threads still using it get an error and not a crash. `Gateway_free()` closes and releases it, and must be called only when no thread is using the gateway.
+The library keeps track of what it has returned. If `fjage_free()` is given `NULL` it does nothing. If it is given anything else that the library did not return, or that was released already, it logs a warning and leaves it alone.
+
+`Gateway_close()` closes the gateway but does not release it, so that other threads still using it get an error and not a crash. `fjage_free()` on a gateway closes and releases it, and must be called only when no thread is using the gateway.
 
 ## Tests
 

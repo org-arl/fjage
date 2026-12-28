@@ -8,6 +8,7 @@
 
 use crate::aid::CAgentID;
 use crate::gateway::{CGateway, agent, argument, finish, gateway, invalid, timeout};
+use crate::memory::{Handed, hand_out};
 use crate::{guarded, text};
 use fjage::{AgentID, FjageError, FromValue, GenericMessage, Message, Performative, Value};
 use std::alloc::Layout;
@@ -104,7 +105,6 @@ struct Owned {
     // results of getters by name, so that a pointer stays valid across calls
     cache: HashMap<(String, u32), Cached>,
     views: Vec<*mut Owned>,
-    is_view: bool,
 }
 
 impl Drop for Owned {
@@ -374,8 +374,8 @@ fn keep_agent(keep: &mut Vec<Box<dyn Any>>, agent: &Option<AgentID>) -> *const C
     ptr
 }
 
-/// Builds a struct of the given type from a message. The struct is released with `fjage_Message_free()`.
-unsafe fn to_struct(generic: GenericMessage, ty: &CType, is_view: bool) -> *mut CCommon {
+/// Builds a struct of the given type from a message. The struct is released with `release()`.
+unsafe fn to_struct(generic: GenericMessage, ty: &CType) -> *mut CCommon {
     let layout = Layout::from_size_align(ty.size, BLOCK_ALIGN).unwrap();
     let block = unsafe { std::alloc::alloc_zeroed(layout) };
     if block.is_null() {
@@ -422,7 +422,6 @@ unsafe fn to_struct(generic: GenericMessage, ty: &CType, is_view: bool) -> *mut 
         keep,
         cache: HashMap::new(),
         views: Vec::new(),
-        is_view,
     });
     unsafe { (*common).hdr.owner = Box::into_raw(owned) as *mut c_void };
     common
@@ -481,7 +480,7 @@ unsafe fn from_struct(hdr: *mut CHeader) -> Option<GenericMessage> {
 
 unsafe fn deliver(generic: Option<GenericMessage>, ty: &CType) -> *mut c_void {
     match generic {
-        Some(generic) => unsafe { to_struct(generic, ty, false) as *mut c_void },
+        Some(generic) => unsafe { handed_struct(generic, ty) },
         None => std::ptr::null_mut(),
     }
 }
@@ -529,7 +528,7 @@ unsafe fn reply(reply: Option<GenericMessage>, ty: &CType) -> fjage::Result<*mut
             unsafe { class_of(ty) }
         )));
     }
-    Ok(unsafe { to_struct(reply, ty, false) as *mut c_void })
+    Ok(unsafe { handed_struct(reply, ty) })
 }
 
 #[unsafe(no_mangle)]
@@ -625,9 +624,9 @@ pub unsafe extern "C" fn fjage_Gateway_receiveIf_(
         // the filter sees each candidate as a struct of the type asked for
         let matches = match (filter, unsafe { checked_type(ty) }) {
             (Some(filter), Some(checked)) => Ok(move |m: &GenericMessage| {
-                let candidate = unsafe { to_struct(m.clone(), checked, false) };
+                let candidate = unsafe { to_struct(m.clone(), checked) };
                 let wanted = filter(candidate as *const CHeader, context);
-                unsafe { fjage_Message_free(candidate as *mut c_void) };
+                unsafe { release(candidate as *mut c_void) };
                 wanted
             }),
             _ => Err(invalid("filter or message type is NULL")),
@@ -644,7 +643,7 @@ pub unsafe extern "C" fn fjage_new_Message_(class_name: *const c_char, perf: u32
         let class_name = unsafe { text(class_name) }.unwrap_or(ANY_CLASS.to_str().unwrap());
         let mut generic = GenericMessage::new(class_name, Performative::Inform);
         generic.perf = perf_from_c(perf);
-        unsafe { to_struct(generic, &MESSAGE_TYPE.0, false) as *mut c_void }
+        unsafe { handed_struct(generic, &MESSAGE_TYPE.0) }
     })
 }
 
@@ -675,30 +674,24 @@ pub unsafe extern "C" fn fjage_AgentID_parameter_(
                 Value::Null => generic.set("null", true),
                 value => generic.set("value", value),
             }
-            Ok(to_struct(generic, &MESSAGE_TYPE.0, false) as *mut c_void)
+            Ok(handed_struct(generic, &MESSAGE_TYPE.0))
         })();
         unsafe { finish(err, "parameter access", std::ptr::null_mut(), reported) }
     })
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Message_free(msg: *mut c_void) {
-    guarded!((), {
-        let hdr = msg as *mut CHeader;
-        if hdr.is_null() {
-            return;
-        }
-        let Some(owned) = (unsafe { owner(hdr) }) else {
-            return;
-        };
-        if owned.is_view {
-            log::warn!(
-                "a message from fjage_Message_as() is released with the message it came from"
-            );
-            return;
-        }
+/// Releases a message struct made by `to_struct()`.
+pub(crate) unsafe fn release(msg: *mut c_void) {
+    if let Some(owned) = unsafe { owner(msg as *mut CHeader) } {
         drop(unsafe { Box::from_raw(owned as *mut Owned) });
-    })
+    }
+}
+
+unsafe fn handed_struct(generic: GenericMessage, ty: &CType) -> *mut c_void {
+    hand_out(
+        unsafe { to_struct(generic, ty) } as *mut c_void,
+        Handed::Message,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -713,7 +706,7 @@ pub unsafe extern "C" fn fjage_Message_as_(msg: *const CHeader, ty: *const CType
         if !unsafe { accepts(owned.generic.class_name(), ty) } {
             return std::ptr::null_mut();
         }
-        let view = unsafe { to_struct(owned.generic.clone(), ty, true) };
+        let view = unsafe { to_struct(owned.generic.clone(), ty) };
         owned.views.push(unsafe { (*view).hdr.owner } as *mut Owned);
         view as *mut c_void
     })

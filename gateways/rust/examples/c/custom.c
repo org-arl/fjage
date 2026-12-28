@@ -27,7 +27,10 @@ FJAGE_MESSAGE(
     Performative_REQUEST,
     WeatherForecastReq_FIELDS);
 
-/* This line gives the Groovy-like new_WeatherForecastReq(...). Without it, use fjage_new(WeatherForecastReq, ...). */
+/*
+ * This line gives the Groovy-like new_WeatherForecastReq(...). Without it,
+ * use fjage_new(WeatherForecastReq, ...).
+ */
 #define new_WeatherForecastReq(...) FJAGE_NEW_(WeatherForecastReq, __VA_ARGS__)
 
 /* An array field `outlook` comes with its length in `outlook_length`. */
@@ -46,17 +49,14 @@ int main(int argc, char **argv) {
   int port = argc > 1 ? atoi(argv[1]) : 5081;
 
   Gateway *gw = new_Gateway("localhost", port, NULL, NULL);
-  if (gw == NULL)
-    return 1;
+  if (gw == NULL) return 1;
   AgentID *weather = Gateway_agent(gw, "weather");
 
   /* Fields that are not named keep their defaults. */
   WeatherForecastRsp *rsp = AgentID_request(
       weather,
       WeatherForecastRsp,
-      new_WeatherForecastReq(
-          .city = "London",
-          .days = 3),
+      new_WeatherForecastReq(.city = "London", .days = 3),
       DEFAULT_TIMEOUT,
       NULL);
 
@@ -68,8 +68,8 @@ int main(int argc, char **argv) {
     printf("no reply: is there a weather agent in the container?\n");
   }
 
-  Message_free(rsp);
-  AgentID_free(weather);
-  Gateway_free(gw);
+  fjage_free(rsp);
+  fjage_free(weather);
+  fjage_free(gw);
   return 0;
 }

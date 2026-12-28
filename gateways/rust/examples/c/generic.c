@@ -14,8 +14,7 @@ int main(int argc, char **argv) {
 
   Gateway *station = new_Gateway("localhost", port, NULL, NULL);
   Gateway *user = new_Gateway("localhost", port, NULL, NULL);
-  if (station == NULL || user == NULL)
-    return 1;
+  if (station == NULL || user == NULL) return 1;
 
   const char *station_name = AgentID_getName(Gateway_getAgentID(station));
   AgentID *to_station = Gateway_agent(user, station_name);
@@ -57,12 +56,12 @@ int main(int argc, char **argv) {
     printf("user: between %d and %g degrees\n", low, high);
   }
 
-  Message_free(answer);
-  Message_free(rsp);
-  Message_free(msg);
-  Message_free(req);
-  AgentID_free(to_station);
-  Gateway_free(user);
-  Gateway_free(station);
+  fjage_free(answer);
+  fjage_free(rsp);
+  fjage_free(msg);
+  fjage_free(req);
+  fjage_free(to_station);
+  fjage_free(user);
+  fjage_free(station);
   return 0;
 }

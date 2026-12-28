@@ -13,6 +13,7 @@ int main(int argc, char **argv) {
   int port = argc > 1 ? std::atoi(argv[1]) : 5081;
 
   try {
+
     Gateway listener("localhost", port);
     AgentID news = listener.topic("news");
     listener.subscribe(news);
@@ -35,6 +36,7 @@ int main(int argc, char **argv) {
     AgentID shell = listener.agent("shell");
     AgentID shellTopic = listener.topicForAgent(shell);
     std::cout << "the shell agent publishes on " << shellTopic.toString() << "\n";
+
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;
