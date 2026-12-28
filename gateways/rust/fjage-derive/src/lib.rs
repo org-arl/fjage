@@ -1,0 +1,205 @@
+//! The `#[fjage::message]` attribute. Use it through the `fjage` crate.
+
+use proc_macro::TokenStream;
+use quote::{format_ident, quote};
+use syn::parse::{Parse, ParseStream};
+use syn::spanned::Spanned;
+use syn::{Data, DeriveInput, Expr, Fields, Ident, LitStr, Path, Token, parse_macro_input};
+
+struct Args {
+    class_name: LitStr,
+    perf: Ident,
+    parent: Option<Path>,
+}
+
+impl Parse for Args {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let class_name: LitStr = input.parse()?;
+        let mut perf = None;
+        let mut parent = None;
+        while !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let key: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            match key.to_string().as_str() {
+                "perf" => perf = Some(input.parse()?),
+                "parent" => parent = Some(input.parse()?),
+                _ => return Err(syn::Error::new(key.span(), "expected `perf` or `parent`")),
+            }
+        }
+        let perf = perf.ok_or_else(|| syn::Error::new(class_name.span(), "missing `perf = ...`, for example `perf = Request`"))?;
+        Ok(Args { class_name, perf, parent })
+    }
+}
+
+fn camel_case(name: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for c in name.chars() {
+        if c == '_' {
+            upper = !out.is_empty();
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+const COMMON: [&str; 6] = ["message_id", "perf", "recipient", "sender", "in_reply_to", "sent_at"];
+
+/// Turns a struct into a fjåge message.
+///
+/// ```ignore
+/// #[fjage::message("com.example.WeatherForecastReq", perf = Request)]
+/// pub struct WeatherForecastReq {
+///     pub city: Option<String>,
+///     #[default(1)]
+///     pub days: i32,
+/// }
+/// ```
+///
+/// The attribute takes the fully qualified class name, the default
+/// performative, and optionally `parent = ParentMessage` for a child class.
+///
+/// It adds the fields every message has (`message_id`, `perf`, `recipient`,
+/// `sender`, `in_reply_to` and `sent_at`), and implements `Message`, `Default`,
+/// `Clone` and `Debug`.
+///
+/// A field `script_args` is sent as `scriptArgs`. A field can give another
+/// JSON name with `#[name("...")]`, and a starting value with `#[default(...)]`.
+#[proc_macro_attribute]
+pub fn message(args: TokenStream, input: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(args as Args);
+    let input = parse_macro_input!(input as DeriveInput);
+    expand(args, input).unwrap_or_else(|e| e.to_compile_error()).into()
+}
+
+fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new(input.span(), "a message must be a struct"));
+    };
+    let Fields::Named(named) = &data.fields else {
+        return Err(syn::Error::new(input.span(), "a message must have named fields"));
+    };
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new(input.generics.span(), "a message cannot have type parameters"));
+    }
+
+    let mut declarations = Vec::new();
+    let mut defaults = Vec::new();
+    let mut encoders = Vec::new();
+    let mut decoders = Vec::new();
+    for field in &named.named {
+        let ident = field.ident.as_ref().unwrap();
+        let rust_name = ident.to_string();
+        let rust_name = rust_name.trim_start_matches("r#");
+        if COMMON.contains(&rust_name) {
+            return Err(syn::Error::new(ident.span(), "every message already has this field"));
+        }
+        let mut json_name = camel_case(rust_name);
+        let mut default: Option<Expr> = None;
+        let mut kept = Vec::new();
+        for attr in &field.attrs {
+            if attr.path().is_ident("name") {
+                json_name = attr.parse_args::<LitStr>()?.value();
+            } else if attr.path().is_ident("default") {
+                default = Some(attr.parse_args()?);
+            } else {
+                kept.push(attr);
+            }
+        }
+        let (vis, ty) = (&field.vis, &field.ty);
+        declarations.push(quote! { #(#kept)* #vis #ident: #ty });
+        defaults.push(match default {
+            Some(expr) => quote! { #ident: ::core::convert::Into::into(#expr) },
+            None => quote! { #ident: ::core::default::Default::default() },
+        });
+        encoders.push(quote! { msg.set(#json_name, ::core::clone::Clone::clone(&self.#ident)); });
+        decoders.push(quote! {
+            if let ::core::option::Option::Some(value) = msg.get(#json_name) {
+                match ::fjage::FromValue::from_value(value) {
+                    ::core::option::Option::Some(v) => out.#ident = v,
+                    ::core::option::Option::None => ::fjage::__private::field_mismatch(Self::CLASS, #json_name),
+                }
+            }
+        });
+    }
+
+    let (attrs, vis, name) = (&input.attrs, &input.vis, &input.ident);
+    let (class_name, perf) = (&args.class_name, &args.perf);
+    let parent = match &args.parent {
+        Some(path) => quote! { ::core::option::Option::Some(<#path>::CLASS) },
+        None => quote! { ::core::option::Option::None },
+    };
+    let common = COMMON.map(|f| format_ident!("{f}"));
+
+    Ok(quote! {
+        #(#attrs)*
+        #[derive(::core::clone::Clone, ::core::fmt::Debug)]
+        #vis struct #name {
+            pub message_id: ::std::string::String,
+            pub perf: ::core::option::Option<::fjage::Performative>,
+            pub recipient: ::core::option::Option<::fjage::AgentID>,
+            pub sender: ::core::option::Option<::fjage::AgentID>,
+            pub in_reply_to: ::core::option::Option<::std::string::String>,
+            pub sent_at: ::core::option::Option<i64>,
+            #(#declarations,)*
+        }
+
+        impl #name {
+            /// The fully qualified class name of this message.
+            pub const CLASS: &'static str = #class_name;
+        }
+
+        impl ::core::default::Default for #name {
+            fn default() -> Self {
+                Self {
+                    message_id: ::fjage::new_message_id(),
+                    perf: ::core::option::Option::Some(::fjage::Performative::#perf),
+                    recipient: ::core::option::Option::None,
+                    sender: ::core::option::Option::None,
+                    in_reply_to: ::core::option::Option::None,
+                    sent_at: ::core::option::Option::None,
+                    #(#defaults,)*
+                }
+            }
+        }
+
+        impl ::fjage::Message for #name {
+            fn class_name(&self) -> &str {
+                Self::CLASS
+            }
+
+            fn encode(&self) -> ::fjage::GenericMessage {
+                let mut msg = ::fjage::GenericMessage::new(Self::CLASS, ::fjage::Performative::#perf);
+                #(msg.#common = ::core::clone::Clone::clone(&self.#common);)*
+                #(#encoders)*
+                msg
+            }
+
+            fn decode(msg: &::fjage::GenericMessage) -> ::core::option::Option<Self> {
+                if !<Self as ::fjage::Message>::accepts(::fjage::Message::class_name(msg)) {
+                    return ::core::option::Option::None;
+                }
+                let mut out = <Self as ::core::default::Default>::default();
+                #(out.#common = ::core::clone::Clone::clone(&msg.#common);)*
+                #(#decoders)*
+                ::core::option::Option::Some(out)
+            }
+
+            fn accepts(class_name: &str) -> bool {
+                ::fjage::__private::is_class_or_child(class_name, Self::CLASS)
+            }
+
+            fn register() {
+                ::fjage::__private::register_class(Self::CLASS, #parent);
+            }
+        }
+    })
+}

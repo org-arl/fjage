@@ -1,0 +1,14 @@
+# A program that uses the fjåge gateway needs only this one dependency.
+# Outside this repository, replace the path with the location of the
+# `fjage` folder, or with a version number once the crate is published.
+
+[package]
+name = "fjage-examples"
+description = "Example programs for the fjage gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fjage = { path = "../../fjage" }

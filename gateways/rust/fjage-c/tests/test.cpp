@@ -1,0 +1,533 @@
+/*
+ * Tests of the C++ interface against a real fjåge master container, started
+ * by the Gradle test `fjagersTest`. The port comes from FJAGE_TEST_PORT.
+ */
+
+#include <fjage.hpp>
+#include <fjage/messages.hpp>
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+
+using namespace fjage;
+
+static const char *TEST_SERVICE = "org.arl.fjage.test.Services.TEST";
+
+static int checks = 0;
+static int failures = 0;
+
+static bool check(bool passed, const char *what, const char *file, int line) {
+  checks++;
+  if (!passed) {
+    failures++;
+    std::cerr << file << ":" << line << ": failed: " << what << "\n";
+  }
+  return passed;
+}
+
+#define CHECK(cond) check(static_cast<bool>(cond), #cond, __FILE__, __LINE__)
+#define REQUIRE(cond)                                                \
+  do {                                                               \
+    if (!check(static_cast<bool>(cond), #cond, __FILE__, __LINE__)) { \
+      std::cerr << "cannot continue\n";                              \
+      std::exit(1);                                                  \
+    }                                                                \
+  } while (0)
+
+template <class E, class F> static bool throws(F call) {
+  try {
+    call();
+  } catch (const E &) {
+    return true;
+  } catch (...) {
+  }
+  return false;
+}
+
+#define THROWS(E, expr) CHECK(throws<E>([&] { (void)(expr); }))
+
+struct SendMsgReq : Message {
+  int32_t num = 0;
+  int32_t type = 0;
+  FJAGE_MESSAGE(SendMsgReq, "org.arl.fjage.test.SendMsgReq", Performative::REQUEST, num, type)
+};
+
+struct SendMsgRsp : Message {
+  int32_t id = 0;
+  int32_t type = 0;
+  FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative::INFORM, id, type)
+};
+
+struct StatusNtf : Message {
+  int32_t count = -1;
+  int64_t when = 0;
+  float rssi = NAN;
+  double level = 1.5;
+  bool ok = true;
+  std::optional<std::string> label;
+  std::optional<std::vector<uint8_t>> data;
+  std::vector<int32_t> counts;
+  std::vector<int64_t> times;
+  std::vector<float> samples;
+  std::vector<double> levels;
+  std::optional<std::vector<std::string>> names;
+  FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative::INFORM, count, when, rssi, level, ok, label,
+                data, counts, times, samples, levels, names)
+};
+
+struct DetailedStatusNtf : StatusNtf {
+  int32_t detail = 0;
+  FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedStatusNtf", Performative::INFORM,
+                      detail)
+};
+
+struct EmptyNtf : Message {
+  FJAGE_MESSAGE(EmptyNtf, "org.arl.fjage.test.TestCompleteNtf", Performative::INFORM)
+};
+
+static int port() {
+  const char *text = std::getenv("FJAGE_TEST_PORT");
+  return text == nullptr ? 5082 : std::atoi(text);
+}
+
+template <class C, class V> static bool contains(const C &items, const V &wanted) {
+  return std::find(items.begin(), items.end(), wanted) != items.end();
+}
+
+static void testOptions() {
+  Options options;
+  CHECK(options.queueSize == 256);
+  CHECK(options.sendQueueSize == 256);
+  CHECK(options.reconnect);
+  CHECK(options.reconnectDelay == 1000);
+  CHECK(options.connectTimeout == 10000);
+  CHECK(options.timeout == 1000);
+  CHECK(options.directoryTimeout == 6000);
+  CHECK(!options.credentials);
+  CHECK(!options.failFast);
+
+  setLogLevel(FJAGE_LOG_OFF);
+  THROWS(ConnectionFailedError, Gateway("localhost", 1));
+  THROWS(FjageError, Gateway("localhost", 1));
+  THROWS(std::runtime_error, Gateway("localhost", 1));
+  THROWS(std::invalid_argument, Gateway("localhost", -1));
+  setLogLevel(FJAGE_LOG_WARN);
+
+  options.timeout = 100;
+  Gateway gw("localhost", port(), options);
+  auto start = std::chrono::steady_clock::now();
+  CHECK(!gw.receive(DEFAULT_TIMEOUT));
+  auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+  CHECK(waited.count() >= 90 && waited.count() < 900);
+
+  Gateway moved(std::move(gw));
+  CHECK(moved.getAgentID().getName().size() == 40);
+  setLogLevel(FJAGE_LOG_OFF);
+  THROWS(GatewayClosedError, gw.getAgentID());
+  CHECK(!gw.send(Message(AgentID("echo"), Performative::REQUEST)));
+  THROWS(GatewayClosedError, gw.receive());
+  THROWS(GatewayClosedError, gw.agents());
+  gw.close();
+  gw.flush();
+
+  AgentID shell = moved.agent("shell");
+  moved.close();
+  moved.close();
+  CHECK(moved.getAgentID().getName().size() == 40);
+  THROWS(GatewayClosedError, moved.receive(100));
+  THROWS(GatewayClosedError, moved.agents());
+  THROWS(GatewayClosedError, moved.agentForService(Services::SHELL));
+  THROWS(GatewayClosedError, moved.canLocateAgent(shell));
+  THROWS(GatewayClosedError, moved.request(Message(shell, Performative::REQUEST), 100));
+  THROWS(GatewayClosedError, shell.request(Message(Performative::REQUEST), 100));
+  THROWS(GatewayClosedError, shell.get<int32_t>("x"));
+  THROWS(FjageError, shell.set("x", 1));
+  CHECK(!moved.send(Message(shell, Performative::REQUEST)));
+  CHECK(!shell.send(Message(Performative::REQUEST)));
+  CHECK(!moved.subscribe(moved.topic("t")));
+  CHECK(!moved.unsubscribe(moved.topic("t")));
+  moved.flush();
+  setLogLevel(FJAGE_LOG_WARN);
+}
+
+static void testDirectory(Gateway &gw) {
+  AgentID me = gw.getAgentID();
+  CHECK(me.getName().rfind("gateway-", 0) == 0);
+  CHECK(me.getName().size() == 40);
+  CHECK(!me.isTopic());
+
+  auto agents = gw.agents();
+  CHECK(contains(agents, AgentID("shell")));
+  CHECK(contains(agents, me));
+
+  auto services = gw.services();
+  CHECK(contains(services, std::string(TEST_SERVICE)));
+  CHECK(contains(services, std::string(Services::SHELL)));
+
+  auto shell = gw.agentForService(Services::SHELL);
+  REQUIRE(shell);
+  CHECK(shell->getName() == "shell");
+  CHECK(gw.canLocateAgent(*shell));
+  CHECK(gw.canLocateAgent(AgentID("shell")));
+  CHECK(gw.canLocateAgent(me));
+
+  CHECK(!gw.agentForService("no.such.Service"));
+  CHECK(!gw.canLocateAgent(gw.agent("nobody")));
+  CHECK(gw.agentsForService(TEST_SERVICE).size() == 2);
+  CHECK(gw.agentsForService("no.such.Service").empty());
+
+  CHECK(gw.topic("news").isTopic());
+  CHECK(gw.topic("news").toString() == "#news");
+  CHECK(gw.topic("news") != gw.agent("news"));
+  AgentID weather = gw.agent("weather");
+  CHECK(gw.topicForAgent(weather).getName() == "weather__ntf");
+  CHECK(gw.topicForAgent(AgentID("weather"), "data").getName() == "weather__data__ntf");
+  CHECK(gw.topicForAgent(weather, "data").isTopic());
+}
+
+static void testShell(Gateway &gw) {
+  auto shell = gw.agentForService(Services::SHELL);
+  REQUIRE(shell);
+
+  ShellExecReq exec;
+  CHECK(exec.perf == Performative::REQUEST);
+  CHECK(exec.messageID.size() == 36);
+  CHECK(exec.messageID != ShellExecReq().messageID);
+  exec.recipient = shell;
+  exec.command = "ps";
+  auto rsp = gw.request<Message>(exec, 5000);
+  REQUIRE(rsp);
+  CHECK(rsp->perf == Performative::AGREE);
+  CHECK(std::string(toString(rsp->perf)) == "AGREE");
+  CHECK(rsp->inReplyTo == exec.messageID);
+  REQUIRE(rsp->sender);
+  CHECK(rsp->sender->getName() == "shell");
+  CHECK(rsp->recipient == gw.getAgentID());
+
+  std::string filename = "/tmp/fjage-cpp-test-" + std::to_string(getpid()) + ".bin";
+  std::vector<uint8_t> contents(256);
+  for (size_t i = 0; i < contents.size(); i++) contents[i] = static_cast<uint8_t>(i);
+
+  PutFileReq put;
+  put.filename = filename;
+  put.contents = contents;
+  auto any = *shell << put;
+  REQUIRE(any);
+  CHECK(any->perf == Performative::AGREE);
+  CHECK(std::string(any->getClassName()) == "org.arl.fjage.Message");
+  CHECK(!any->as<GetFileRsp>());
+
+  GetFileReq get;
+  get.filename = filename;
+  auto file = shell->request<GetFileRsp>(get);
+  REQUIRE(file);
+  CHECK(file->contents == contents);
+  CHECK(file->filename == filename);
+  CHECK(!file->directory);
+  CHECK(file->perf == Performative::INFORM);
+  CHECK(std::string(file->getClassName()) == "org.arl.fjage.shell.GetFileRsp");
+
+  get.offset = 10;
+  get.length = 4;
+  any = shell->request(get);
+  REQUIRE(any);
+  CHECK(std::string(any->getClassName()) == "org.arl.fjage.shell.GetFileRsp");
+  CHECK(any->get<int64_t>("offset") == 10);
+  CHECK(any->get<std::vector<uint8_t>>("contents") == std::vector<uint8_t>({10, 11, 12, 13}));
+  file = any->as<GetFileRsp>();
+  REQUIRE(file);
+  CHECK(file->offset == 10 && file->contents && file->contents->size() == 4);
+  CHECK(file->sender && file->sender->getName() == "shell");
+
+  setLogLevel(FJAGE_LOG_ERROR);
+  THROWS(ProtocolError, shell->request<GetFileRsp>(exec, 2000));
+  THROWS(std::invalid_argument, shell->request(exec, -5));
+  THROWS(std::invalid_argument, gw.receive(-5));
+  setLogLevel(FJAGE_LOG_WARN);
+
+  DeleteFileReq del;
+  del.filename = filename;
+  rsp = shell->request<Message>(del, 5000);
+  CHECK(rsp && rsp->perf == Performative::AGREE);
+  setLogLevel(FJAGE_LOG_ERROR);
+  rsp = shell->request<Message>(get, 5000);
+  setLogLevel(FJAGE_LOG_WARN);
+  CHECK(rsp && rsp->perf != Performative::INFORM);
+}
+
+static void testParameters(Gateway &gw) {
+  AgentID server = gw.agent("S");
+  CHECK(server.get<int32_t>("x") == 1);
+  CHECK(server.get<int64_t>("x") == 1);
+  CHECK(server.get<double>("x") == 1.0);
+  CHECK(server.get<std::string>("s") == std::string("xxx"));
+  CHECK(server.get<int32_t>("y", 1) == 3);
+
+  CHECK(server.set("a", 42) == 42);
+  CHECK(server.get<int32_t>("a") == 42);
+  CHECK(server.set("a", 0) == 0);
+  CHECK(server.set("s", "yyy", 1) == std::string("yyy"));
+  CHECK(server.get<std::string>("s", 1) == std::string("yyy"));
+  CHECK(server.set("s", std::string("yyy"), 1) == std::string("yyy"));
+  CHECK(server.set("b", -32.876) == -32.876);
+  CHECK(server.get<double>("b") == -32.876);
+  CHECK(server.set("b", 42.0f) == 42.0f);
+
+  setLogLevel(FJAGE_LOG_ERROR);
+  THROWS(ParameterUnavailableError, server.get<int32_t>("k"));
+  THROWS(ParameterUnavailableError, server.set("k", 1));
+  THROWS(ProtocolError, server.get<int32_t>("s"));
+  THROWS(ProtocolError, server.get<std::vector<int32_t>>("s"));
+  THROWS(std::invalid_argument, AgentID("S").get<int32_t>("x"));
+  THROWS(std::invalid_argument, AgentID("S").set("a", 1));
+  THROWS(std::invalid_argument, AgentID("S").request(Message(Performative::REQUEST)));
+  gw.setTimeout(200);
+  THROWS(FjageTimeoutError, gw.agent("nobody").get<int32_t>("x"));
+  gw.setTimeout(1000);
+  setLogLevel(FJAGE_LOG_WARN);
+}
+
+static void testCustomMessages(Gateway &gw) {
+  AgentID echo = gw.agent("echo");
+  gw.flush();
+
+  SendMsgReq req;
+  req.num = 3;
+  req.type = 1;
+  CHECK(echo.send(req));
+  for (int i = 1; i <= 3; i++) {
+    auto rsp = gw.receive<SendMsgRsp>(5000);
+    REQUIRE(rsp);
+    CHECK(rsp->id == i && rsp->type == 1);
+    CHECK(rsp->inReplyTo == req.messageID);
+    CHECK(rsp->sender && rsp->sender->getName() == "echo");
+  }
+  gw.flush();
+
+  SendMsgReq second;
+  second.num = 2;
+  second.recipient = AgentID("echo");
+  CHECK(gw.send(second));
+  auto wanted = gw.receiveIf<SendMsgRsp>([](const SendMsgRsp &rsp) { return rsp.id == 2; }, 5000);
+  REQUIRE(wanted);
+  CHECK(wanted->id == 2);
+  auto first = gw.receiveReply<SendMsgRsp>(second, 5000);
+  REQUIRE(first);
+  CHECK(first->id == 1);
+  auto left = gw.receiveReply<Message>(second.messageID, 5000);
+  REQUIRE(left);
+  CHECK(left->perf == Performative::AGREE);
+  CHECK(!gw.receiveReply(second));
+
+  CHECK(echo.send(second));
+  auto generic = gw.receiveIf([](const GenericMessage &msg) { return msg.get<int32_t>("id") == 2; }, 5000);
+  REQUIRE(generic);
+  CHECK(std::string(generic->getClassName()) == "org.arl.fjage.test.SendMsgRsp");
+  CHECK(generic->sender && generic->sender->getName() == "echo");
+  CHECK(!gw.receiveIf<SendMsgRsp>([](const SendMsgRsp &) -> bool { throw std::runtime_error("filter"); }, 300));
+  gw.flush();
+
+  /* the sender of a received message can be asked directly */
+  req.num = 1;
+  REQUIRE(echo.send(req));
+  auto rsp = gw.receive<SendMsgRsp>(5000);
+  REQUIRE(rsp && rsp->sender);
+  CHECK(rsp->sender->send(req));
+  CHECK(gw.receive<SendMsgRsp>(5000));
+  gw.flush();
+
+  setLogLevel(FJAGE_LOG_OFF);
+  CHECK(!gw.send(SendMsgReq()));
+  CHECK(!AgentID("echo").send(req));
+  setLogLevel(FJAGE_LOG_WARN);
+}
+
+static void testBetweenGateways(Gateway &gw) {
+  Gateway other("localhost", port());
+  /* the master answers a connection in order, so this answer means it knows the other gateway */
+  other.services();
+  AgentID toOther = gw.agent(other.getAgentID().getName());
+
+  StatusNtf sent;
+  sent.count = 3;
+  sent.when = 1234567890123;
+  sent.rssi = -4.5f;
+  sent.level = 2.5;
+  sent.ok = false;
+  sent.label = "hello";
+  sent.data = std::vector<uint8_t>{1, 2, 255};
+  sent.counts = {-1, 2};
+  sent.times = {1234567890123};
+  sent.samples = {1.5f, -2.5f};
+  sent.levels = {0.1};
+  sent.names = std::vector<std::string>{"a", "bc"};
+  CHECK(toOther.send(sent));
+  auto ntf = other.receive<StatusNtf>(5000);
+  REQUIRE(ntf);
+  CHECK(ntf->count == 3 && ntf->when == 1234567890123 && ntf->rssi == -4.5f && ntf->level == 2.5 && !ntf->ok);
+  CHECK(ntf->label == std::string("hello"));
+  CHECK(ntf->data == sent.data);
+  CHECK(ntf->counts == sent.counts);
+  CHECK(ntf->times == sent.times);
+  CHECK(ntf->samples == sent.samples);
+  CHECK(ntf->levels == sent.levels);
+  CHECK(ntf->names == sent.names);
+  CHECK(ntf->sender == gw.getAgentID());
+  CHECK(ntf->messageID == sent.messageID);
+  CHECK(std::string(ntf->getClassName()) == "org.arl.fjage.test.StatusNtf");
+
+  /* a field that is not sent keeps its initial value */
+  StatusNtf bare;
+  bare.count = 9;
+  CHECK(toOther.send(bare));
+  ntf = other.receive<StatusNtf>(5000);
+  REQUIRE(ntf);
+  CHECK(ntf->count == 9 && std::isnan(ntf->rssi) && ntf->level == 1.5 && ntf->ok);
+  CHECK(!ntf->label && !ntf->data && !ntf->names);
+
+  /* a child class is also given to a caller who asks for its parent */
+  DetailedStatusNtf detailed;
+  detailed.count = 5;
+  detailed.detail = 8;
+  CHECK(toOther.send(detailed));
+  auto child = other.receive<DetailedStatusNtf>(5000);
+  REQUIRE(child);
+  CHECK(child->count == 5 && child->detail == 8);
+  CHECK(toOther.send(detailed));
+  ntf = other.receive<StatusNtf>(5000);
+  REQUIRE(ntf);
+  CHECK(ntf->count == 5);
+  CHECK(toOther.send(bare));
+  CHECK(!other.receive<DetailedStatusNtf>(500));
+  CHECK(toOther.send(detailed));
+  auto any = other.receive<DetailedStatusNtf>(5000);
+  CHECK(any && any->detail == 8);
+  auto parent = other.receive(5000);
+  REQUIRE(parent);
+  CHECK(!parent->as<DetailedStatusNtf>());
+  CHECK(parent->as<StatusNtf>() && parent->as<StatusNtf>()->count == 9);
+  CHECK(parent->as<Message>());
+
+  /* a message of a class with no C++ class */
+  GenericMessage msg(toOther, Performative::INFORM);
+  msg.set("flag", true).set("count", 7).set("when", int64_t(1234567890123)).set("ratio", 0.25).set("text", "hello");
+  msg.set("bytes", std::vector<uint8_t>{9, 8});
+  msg.set("ints", std::vector<int32_t>{1, 2, 3});
+  msg.set("longs", std::vector<int64_t>{5});
+  msg.set("floats", std::vector<float>{0.5f});
+  msg.set("doubles", std::vector<double>{0.25, 0.5});
+  msg.set("strings", std::vector<std::string>{"a", "bc"});
+  msg.set("none", std::vector<int32_t>{});
+  CHECK(msg.get<int32_t>("count") == 7);
+  CHECK(gw.send(msg));
+  CHECK(msg.get<int32_t>("count") == 7);
+
+  auto got = other.receive(5000);
+  REQUIRE(got);
+  CHECK(std::string(got->getClassName()) == "org.arl.fjage.GenericMessage");
+  CHECK(got->perf == Performative::INFORM);
+  CHECK(got->messageID == msg.messageID);
+  CHECK(got->get<bool>("flag") == true);
+  CHECK(got->get<int32_t>("count") == 7);
+  CHECK(got->get<int64_t>("when") == 1234567890123);
+  CHECK(got->get<double>("ratio") == 0.25);
+  CHECK(got->get<float>("ratio") == 0.25f);
+  CHECK(got->get<std::string>("text") == std::string("hello"));
+  CHECK(got->get<std::vector<uint8_t>>("bytes") == std::vector<uint8_t>({9, 8}));
+  CHECK(got->get<std::vector<int32_t>>("ints") == std::vector<int32_t>({1, 2, 3}));
+  CHECK(got->get<std::vector<int64_t>>("longs") == std::vector<int64_t>({5}));
+  CHECK(got->get<std::vector<float>>("floats") == std::vector<float>({0.5f}));
+  CHECK(got->get<std::vector<double>>("doubles") == std::vector<double>({0.25, 0.5}));
+  CHECK(got->get<std::vector<std::string>>("strings") == std::vector<std::string>({"a", "bc"}));
+  auto none = got->get<std::vector<int32_t>>("none");
+  CHECK(none && none->empty());
+  CHECK(!got->get<int32_t>("text"));
+  CHECK(!got->get<int32_t>("missing"));
+  CHECK(!got->get<std::string>("count"));
+  CHECK(!got->get<std::vector<int32_t>>("text"));
+
+  /* a received message can be changed and sent back to its sender */
+  got->set("text", "changed");
+  got->recipient = got->sender;
+  got->messageID = "";
+  CHECK(other.send(*got));
+  GenericMessage kept = std::move(*got);
+  CHECK(kept.get<std::string>("text") == std::string("changed"));
+  auto back = gw.receive(5000);
+  REQUIRE(back);
+  CHECK(back->get<std::string>("text") == std::string("changed"));
+  CHECK(back->get<std::vector<int32_t>>("ints") == std::vector<int32_t>({1, 2, 3}));
+  CHECK(back->messageID.size() == 36);
+  CHECK(back->sender == other.getAgentID());
+
+  /* a reply */
+  Message reply(*back, Performative::AGREE);
+  CHECK(reply.recipient == other.getAgentID() && reply.inReplyTo == back->messageID);
+  CHECK(gw.send(reply));
+  auto agreed = other.receiveReply<Message>(*back, 5000);
+  CHECK(agreed && agreed->perf == Performative::AGREE);
+
+  CHECK(toOther.send(EmptyNtf()));
+  CHECK(other.receive<EmptyNtf>(5000));
+  CHECK(!other.receive());
+}
+
+static void testTopics(Gateway &gw) {
+  AgentID publisher = gw.agent("pub");
+  AgentID topic = gw.topic("test-topic");
+  CHECK(publisher.set("tick", true) == true);
+  CHECK(publisher.get<bool>("tick") == true);
+  CHECK(!gw.receive(1200));
+
+  CHECK(gw.subscribe(topic));
+  auto ntf = gw.receive(3000);
+  REQUIRE(ntf);
+  CHECK(ntf->recipient == topic);
+  CHECK(ntf->recipient->isTopic());
+  auto temperature = ntf->get<double>("temperature");
+  CHECK(temperature && *temperature >= 0 && *temperature <= 100);
+
+  CHECK(gw.unsubscribe(AgentID("test-topic", true)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  gw.flush();
+  CHECK(!gw.receive(1200));
+  CHECK(publisher.set("tick", false) == false);
+}
+
+static void testCloseWakesBlockedCalls() {
+  Gateway gw("localhost", port());
+  bool closed = false;
+  std::thread waiter([&] { closed = throws<GatewayClosedError>([&] { gw.receive(Gateway::BLOCKING); }); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  setLogLevel(FJAGE_LOG_ERROR);
+  gw.close();
+  waiter.join();
+  setLogLevel(FJAGE_LOG_WARN);
+  CHECK(closed);
+}
+
+int main() {
+  try {
+    testOptions();
+    Gateway gw("localhost", port());
+    testDirectory(gw);
+    testShell(gw);
+    testParameters(gw);
+    testCustomMessages(gw);
+    testBetweenGateways(gw);
+    testTopics(gw);
+    gw.close();
+    testCloseWakesBlockedCalls();
+  } catch (const std::exception &ex) {
+    std::cerr << "stopped by: " << ex.what() << "\n";
+    return 1;
+  }
+  std::cout << "C++ tests: " << checks << " checks, " << failures << " failed\n";
+  return failures == 0 ? 0 : 1;
+}

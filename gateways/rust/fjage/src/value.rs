@@ -1,0 +1,420 @@
+use crate::base64;
+use crate::AgentID;
+use serde_json::Value as Json;
+use std::collections::BTreeMap;
+
+/// A value of any type that a message field or an agent parameter can hold.
+///
+/// Numeric arrays have their own cases, so that large arrays stay compact and
+/// keep their element type when a message is sent on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Value {
+    #[default]
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Bytes(Vec<u8>),
+    Shorts(Vec<i16>),
+    Ints(Vec<i32>),
+    Longs(Vec<i64>),
+    Floats(Vec<f32>),
+    Doubles(Vec<f64>),
+    List(Vec<Value>),
+    Map(BTreeMap<String, Value>),
+}
+
+/// Conversion from a [`Value`] to a Rust type, used for message fields and
+/// agent parameters. Returns `None` if the value is of another type.
+pub trait FromValue: Sized {
+    fn from_value(value: &Value) -> Option<Self>;
+}
+
+macro_rules! array_codec {
+    ($pack:ident, $unpack:ident, $t:ty) => {
+        fn $pack(values: &[$t]) -> String {
+            let mut bytes = Vec::with_capacity(std::mem::size_of_val(values));
+            for v in values {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            base64::encode(&bytes)
+        }
+
+        fn $unpack(text: &str) -> Option<Vec<$t>> {
+            const SIZE: usize = std::mem::size_of::<$t>();
+            let bytes = base64::decode(text)?;
+            if bytes.len() % SIZE != 0 {
+                return None;
+            }
+            Some(bytes.chunks_exact(SIZE).map(|c| <$t>::from_le_bytes(c.try_into().unwrap())).collect())
+        }
+    };
+}
+
+array_codec!(pack_shorts, unpack_shorts, i16);
+array_codec!(pack_ints, unpack_ints, i32);
+array_codec!(pack_longs, unpack_longs, i64);
+array_codec!(pack_floats, unpack_floats, f32);
+array_codec!(pack_doubles, unpack_doubles, f64);
+
+fn packed(clazz: &str, data: String) -> Json {
+    let mut object = serde_json::Map::new();
+    object.insert("clazz".into(), Json::String(clazz.into()));
+    object.insert("data".into(), Json::String(data));
+    Json::Object(object)
+}
+
+fn unpack(clazz: &str, data: &str) -> Option<Value> {
+    Some(match clazz {
+        "[B" => Value::Bytes(base64::decode(data)?),
+        "[S" => Value::Shorts(unpack_shorts(data)?),
+        "[I" => Value::Ints(unpack_ints(data)?),
+        "[J" => Value::Longs(unpack_longs(data)?),
+        "[F" => Value::Floats(unpack_floats(data)?),
+        "[D" => Value::Doubles(unpack_doubles(data)?),
+        _ => return None,
+    })
+}
+
+fn float_json(v: f64) -> Json {
+    serde_json::Number::from_f64(v).map_or(Json::Null, Json::Number)
+}
+
+impl Value {
+    pub(crate) fn from_json(json: Json) -> Value {
+        match json {
+            Json::Null => Value::Null,
+            Json::Bool(b) => Value::Bool(b),
+            Json::Number(n) => match n.as_i64() {
+                Some(i) => Value::Int(i),
+                None => Value::Float(n.as_f64().unwrap_or(f64::NAN)),
+            },
+            Json::String(s) => Value::String(s),
+            Json::Array(items) => Value::List(items.into_iter().map(Value::from_json).collect()),
+            Json::Object(object) => {
+                if object.len() == 2
+                    && let (Some(Json::String(clazz)), Some(Json::String(data))) = (object.get("clazz"), object.get("data"))
+                    && let Some(array) = unpack(clazz, data)
+                {
+                    return array;
+                }
+                Value::Map(object.into_iter().map(|(k, v)| (k, Value::from_json(v))).collect())
+            }
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> Json {
+        match self {
+            Value::Null => Json::Null,
+            Value::Bool(b) => Json::Bool(*b),
+            Value::Int(i) => Json::Number((*i).into()),
+            Value::Float(f) => float_json(*f),
+            Value::String(s) => Json::String(s.clone()),
+            Value::Bytes(v) => packed("[B", base64::encode(v)),
+            Value::Shorts(v) => packed("[S", pack_shorts(v)),
+            Value::Ints(v) => packed("[I", pack_ints(v)),
+            Value::Longs(v) => packed("[J", pack_longs(v)),
+            Value::Floats(v) => packed("[F", pack_floats(v)),
+            Value::Doubles(v) => packed("[D", pack_doubles(v)),
+            Value::List(items) => Json::Array(items.iter().map(Value::to_json).collect()),
+            Value::Map(map) => Json::Object(map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
+        }
+    }
+
+    /// True for a value that is left out of a message when sending.
+    pub(crate) fn is_absent(&self) -> bool {
+        match self {
+            Value::Null => true,
+            Value::Float(f) => f.is_nan(),
+            _ => false,
+        }
+    }
+
+    fn numbers(&self) -> Option<Vec<f64>> {
+        Some(match self {
+            Value::Bytes(v) => v.iter().map(|&x| f64::from(x as i8)).collect(),
+            Value::Shorts(v) => v.iter().map(|&x| f64::from(x)).collect(),
+            Value::Ints(v) => v.iter().map(|&x| f64::from(x)).collect(),
+            Value::Longs(v) => v.iter().map(|&x| x as f64).collect(),
+            Value::Floats(v) => v.iter().map(|&x| f64::from(x)).collect(),
+            Value::Doubles(v) => v.clone(),
+            Value::List(items) => items.iter().map(f64::from_value).collect::<Option<_>>()?,
+            _ => return None,
+        })
+    }
+
+    fn integers(&self) -> Option<Vec<i64>> {
+        Some(match self {
+            Value::Bytes(v) => v.iter().map(|&x| i64::from(x as i8)).collect(),
+            Value::Shorts(v) => v.iter().map(|&x| i64::from(x)).collect(),
+            Value::Ints(v) => v.iter().map(|&x| i64::from(x)).collect(),
+            Value::Longs(v) => v.clone(),
+            Value::List(items) => items.iter().map(i64::from_value).collect::<Option<_>>()?,
+            _ => return None,
+        })
+    }
+}
+
+macro_rules! value_from {
+    ($t:ty, $v:ident => $e:expr) => {
+        impl From<$t> for Value {
+            fn from($v: $t) -> Value {
+                $e
+            }
+        }
+    };
+}
+
+value_from!(bool, v => Value::Bool(v));
+value_from!(i32, v => Value::Int(i64::from(v)));
+value_from!(i64, v => Value::Int(v));
+value_from!(f32, v => Value::Float(f64::from(v)));
+value_from!(f64, v => Value::Float(v));
+value_from!(&str, v => Value::String(v.to_string()));
+value_from!(String, v => Value::String(v));
+value_from!(&AgentID, v => Value::String(v.to_json()));
+value_from!(AgentID, v => Value::String(v.to_json()));
+value_from!(Vec<u8>, v => Value::Bytes(v));
+value_from!(Vec<i16>, v => Value::Shorts(v));
+value_from!(Vec<i32>, v => Value::Ints(v));
+value_from!(Vec<i64>, v => Value::Longs(v));
+value_from!(Vec<f32>, v => Value::Floats(v));
+value_from!(Vec<f64>, v => Value::Doubles(v));
+value_from!(Vec<String>, v => Value::List(v.into_iter().map(Value::String).collect()));
+value_from!(Vec<Value>, v => Value::List(v));
+value_from!(BTreeMap<String, Value>, v => Value::Map(v));
+
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(v: Option<T>) -> Value {
+        v.map_or(Value::Null, Into::into)
+    }
+}
+
+impl FromValue for Value {
+    fn from_value(value: &Value) -> Option<Self> {
+        Some(value.clone())
+    }
+}
+
+impl FromValue for bool {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for i64 {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Int(i) => Some(*i),
+            Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => Some(*f as i64),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for i32 {
+    fn from_value(value: &Value) -> Option<Self> {
+        i64::from_value(value).and_then(|i| i32::try_from(i).ok())
+    }
+}
+
+impl FromValue for f64 {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Int(i) => Some(*i as f64),
+            Value::Float(f) => Some(*f),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for f32 {
+    fn from_value(value: &Value) -> Option<Self> {
+        f64::from_value(value).map(|f| f as f32)
+    }
+}
+
+impl FromValue for String {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::String(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for AgentID {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::String(s) => Some(AgentID::from_json(s)),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for Vec<u8> {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Bytes(v) => Some(v.clone()),
+            _ => value.integers()?.into_iter().map(|i| if (-128..=255).contains(&i) { Some(i as u8) } else { None }).collect(),
+        }
+    }
+}
+
+macro_rules! integer_array_from_value {
+    ($t:ty, $case:ident) => {
+        impl FromValue for Vec<$t> {
+            fn from_value(value: &Value) -> Option<Self> {
+                match value {
+                    Value::$case(v) => Some(v.clone()),
+                    _ => value.integers()?.into_iter().map(|i| <$t>::try_from(i).ok()).collect(),
+                }
+            }
+        }
+    };
+}
+
+integer_array_from_value!(i16, Shorts);
+integer_array_from_value!(i32, Ints);
+integer_array_from_value!(i64, Longs);
+
+impl FromValue for Vec<f32> {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Floats(v) => Some(v.clone()),
+            _ => Some(value.numbers()?.into_iter().map(|f| f as f32).collect()),
+        }
+    }
+}
+
+impl FromValue for Vec<f64> {
+    fn from_value(value: &Value) -> Option<Self> {
+        value.numbers()
+    }
+}
+
+impl FromValue for Vec<String> {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::List(items) => items.iter().map(String::from_value).collect(),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for Vec<Value> {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::List(items) => Some(items.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for BTreeMap<String, Value> {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Map(map) => Some(map.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl<T: FromValue> FromValue for Option<T> {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Null => Some(None),
+            _ => T::from_value(value).map(Some),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Value {
+        Value::from_json(serde_json::from_str(text).unwrap())
+    }
+
+    #[test]
+    fn decodes_plain_values() {
+        assert_eq!(parse("null"), Value::Null);
+        assert_eq!(parse("true"), Value::Bool(true));
+        assert_eq!(parse("42"), Value::Int(42));
+        assert_eq!(parse("2.5"), Value::Float(2.5));
+        assert_eq!(parse("\"hi\""), Value::String("hi".into()));
+        assert_eq!(parse("[1, 2.5]"), Value::List(vec![Value::Int(1), Value::Float(2.5)]));
+    }
+
+    #[test]
+    fn decodes_base64_arrays_from_the_protocol_examples() {
+        assert_eq!(parse(r#"{"clazz": "[B", "data": "aGVsbG8gd29ybGQh"}"#), Value::Bytes(b"hello world!".to_vec()));
+        assert_eq!(
+            parse(r#"{"clazz": "[D", "data": "AAAAAAAA8D8AAAAAAAAAQDMzMzMzMwtA"}"#),
+            Value::Doubles(vec![1.0, 2.0, 3.4])
+        );
+    }
+
+    #[test]
+    fn base64_arrays_round_trip() {
+        let values = [
+            Value::Bytes(vec![0, 1, 254, 255]),
+            Value::Shorts(vec![-2, 0, 300]),
+            Value::Ints(vec![i32::MIN, -1, 0, i32::MAX]),
+            Value::Longs(vec![i64::MIN, 0, i64::MAX]),
+            Value::Floats(vec![-1.5, 0.0, 3.25]),
+            Value::Doubles(vec![-1.5, 0.0, 1e300]),
+        ];
+        for v in values {
+            assert_eq!(Value::from_json(v.to_json()), v);
+        }
+    }
+
+    #[test]
+    fn keeps_objects_that_are_not_arrays() {
+        let v = parse(r#"{"clazz": "java.util.Date", "data": "x"}"#);
+        assert!(matches!(v, Value::Map(_)));
+        let bad = parse(r#"{"clazz": "[I", "data": "AAA="}"#);
+        assert!(matches!(bad, Value::Map(_)));
+    }
+
+    #[test]
+    fn nan_becomes_null_in_json() {
+        assert_eq!(Value::Float(f64::NAN).to_json(), Json::Null);
+        assert!(Value::Float(f64::NAN).is_absent());
+        assert!(!Value::Float(0.0).is_absent());
+    }
+
+    #[test]
+    fn converts_numbers_between_types() {
+        assert_eq!(i32::from_value(&Value::Int(7)), Some(7));
+        assert_eq!(i32::from_value(&Value::Float(7.0)), Some(7));
+        assert_eq!(i32::from_value(&Value::Float(7.5)), None);
+        assert_eq!(i32::from_value(&Value::Int(1 << 40)), None);
+        assert_eq!(f64::from_value(&Value::Int(7)), Some(7.0));
+        assert_eq!(f32::from_value(&Value::String("7".into())), None);
+    }
+
+    #[test]
+    fn converts_arrays_between_forms() {
+        assert_eq!(Vec::<f32>::from_value(&parse("[1, 2.5]")), Some(vec![1.0, 2.5]));
+        assert_eq!(Vec::<f64>::from_value(&Value::Floats(vec![1.5])), Some(vec![1.5]));
+        assert_eq!(Vec::<i32>::from_value(&parse("[1, 2]")), Some(vec![1, 2]));
+        assert_eq!(Vec::<i32>::from_value(&parse("[1, 2.5]")), None);
+        assert_eq!(Vec::<u8>::from_value(&parse("[-1, 0, 200]")), Some(vec![255, 0, 200]));
+        assert_eq!(Vec::<String>::from_value(&parse(r#"["a", "b"]"#)), Some(vec!["a".to_string(), "b".to_string()]));
+    }
+
+    #[test]
+    fn optional_values() {
+        assert_eq!(Option::<i32>::from_value(&Value::Null), Some(None));
+        assert_eq!(Option::<i32>::from_value(&Value::Int(3)), Some(Some(3)));
+        assert_eq!(Option::<i32>::from_value(&Value::Bool(true)), None);
+        assert_eq!(Value::from(None::<i32>), Value::Null);
+    }
+}

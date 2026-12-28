@@ -1,0 +1,649 @@
+/*
+ * fjåge gateway for C.
+ *
+ * Names follow the Groovy and Java API: `new X(...)` is `fjage_new_X(...)`,
+ * `obj.method(...)` is `fjage_X_method(obj, ...)` and `X.CONSTANT` is
+ * `fjage_X_CONSTANT`. The same names are also defined without the `fjage_`
+ * prefix, unless FJAGE_NO_SHORT_NAMES is defined before including this header.
+ *
+ * Ownership: whatever the library returns as a pointer is released by the
+ * caller with the matching free function, unless the function says the
+ * result is borrowed. A message built with fjage_new() lives in the caller's
+ * block and is not released.
+ *
+ * Threads: a gateway may be shared between threads. A message or agent ID
+ * may be handed to another thread but not used from two at once.
+ */
+
+#ifndef FJAGE_H
+#define FJAGE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- Errors ------------------------------------------------------------ */
+
+/*
+ * A function whose last argument is `int *err` stores one of these codes
+ * there. Pass NULL if the code is not wanted.
+ *
+ * Such a function returns NULL or false both when it fails and when it has
+ * nothing to return, and the code tells the two apart. For example,
+ * request() returns NULL with FJAGE_OK if no reply came in time, and NULL
+ * with FJAGE_ERR_CLOSED if the gateway was closed.
+ */
+#define FJAGE_OK 0
+#define FJAGE_ERR_TIMEOUT (-1)           /* no answer to a parameter or directory call in time */
+#define FJAGE_ERR_CLOSED (-2)            /* the gateway is closed, or closed during the call */
+#define FJAGE_ERR_CONNECTION_FAILED (-3) /* the first connection could not be made */
+#define FJAGE_ERR_CONNECTION_LOST (-4)   /* the connection was lost during the call */
+#define FJAGE_ERR_PARAM_UNAVAILABLE (-5) /* the agent's answer does not contain the parameter */
+#define FJAGE_ERR_PROTOCOL (-6)          /* an answer arrived, but not of the type expected */
+#define FJAGE_ERR_INVALID_ARGUMENT (-7)
+
+/* ---- Logging ----------------------------------------------------------- */
+
+/* The library also logs the cause of each failure to standard error. */
+typedef enum {
+  FJAGE_LOG_OFF = 0,
+  FJAGE_LOG_ERROR,
+  FJAGE_LOG_WARN,
+  FJAGE_LOG_INFO,
+  FJAGE_LOG_DEBUG
+} fjage_LogLevel;
+
+/* For the whole process. The level is FJAGE_LOG_WARN until set. */
+void fjage_setLogLevel(fjage_LogLevel level);
+
+/* ---- Constants --------------------------------------------------------- */
+
+typedef enum {
+  fjage_Performative_NONE = 0,
+  fjage_Performative_REQUEST,
+  fjage_Performative_AGREE,
+  fjage_Performative_REFUSE,
+  fjage_Performative_FAILURE,
+  fjage_Performative_INFORM,
+  fjage_Performative_CONFIRM,
+  fjage_Performative_DISCONFIRM,
+  fjage_Performative_QUERY_IF,
+  fjage_Performative_NOT_UNDERSTOOD,
+  fjage_Performative_CFP,
+  fjage_Performative_PROPOSE,
+  fjage_Performative_CANCEL
+} fjage_Performative;
+
+const char *fjage_Performative_name(fjage_Performative perf);
+
+#define fjage_Services_SHELL "org.arl.fjage.shell.Services.SHELL"
+
+/* Timeouts are in milliseconds, or one of these three values. */
+#define fjage_Gateway_NON_BLOCKING ((int32_t)0)
+#define fjage_Gateway_BLOCKING ((int32_t)-1)
+#define fjage_DEFAULT_TIMEOUT ((int32_t)-2) /* the gateway's request timeout */
+
+#define FJAGE_NO_INDEX ((int32_t)-1)
+
+/* ---- Handles ----------------------------------------------------------- */
+
+typedef struct fjage_Gateway fjage_Gateway;
+typedef struct fjage_AgentID fjage_AgentID;
+
+/* Text in UTF-8, or NULL for none. */
+typedef const char *fjage_String;
+
+void fjage_free(void *ptr);
+void fjage_freeStrings(char **strings, size_t count);
+
+/* ---- Gateway ----------------------------------------------------------- */
+
+typedef struct {
+  size_t size; /* set by fjage_Options_init(); do not change */
+  size_t queueSize;
+  size_t sendQueueSize;
+  bool reconnect;
+  int32_t reconnectDelay;   /* ms */
+  int32_t connectTimeout;   /* ms */
+  int32_t timeout;          /* ms, for request() and parameter access */
+  int32_t directoryTimeout; /* ms */
+  const char *credentials;  /* NULL for none */
+  bool failFast;            /* a lost connection at once fails waiting request, parameter and directory calls */
+} fjage_Options;
+
+void fjage_Options_init_(fjage_Options *options, size_t size);
+#define fjage_Options_init(options) fjage_Options_init_((options), sizeof(fjage_Options))
+
+/* Returns NULL with FJAGE_ERR_CONNECTION_FAILED if the first connection attempt fails. `options` may be NULL. */
+fjage_Gateway *fjage_new_Gateway(const char *hostname, int32_t port, const fjage_Options *options, int *err);
+
+/*
+ * Closes the gateway and wakes every blocked call on it. The gateway is not
+ * released: calls on it are still safe, and fail with FJAGE_ERR_CLOSED.
+ */
+void fjage_Gateway_close(fjage_Gateway *gw);
+
+/* Closes and releases the gateway. No thread may be using it, or use it afterwards. */
+void fjage_Gateway_free(fjage_Gateway *gw);
+
+void fjage_Gateway_setTimeout(fjage_Gateway *gw, int32_t millis);
+void fjage_Gateway_setDirectoryTimeout(fjage_Gateway *gw, int32_t millis);
+
+/* Borrowed; valid until the gateway is released. */
+const fjage_AgentID *fjage_Gateway_getAgentID(const fjage_Gateway *gw);
+
+fjage_AgentID *fjage_Gateway_agent(fjage_Gateway *gw, const char *name);
+fjage_AgentID *fjage_Gateway_topic(fjage_Gateway *gw, const char *name);
+
+/* The notification topic of an agent, or its named topic if `name` is not NULL. */
+fjage_AgentID *fjage_Gateway_topicForAgent(fjage_Gateway *gw, const fjage_AgentID *agent, const char *name);
+
+/* Each returns false only if the gateway is closed. */
+bool fjage_Gateway_subscribe(fjage_Gateway *gw, const fjage_AgentID *topic);
+bool fjage_Gateway_unsubscribe(fjage_Gateway *gw, const fjage_AgentID *topic);
+
+/* Returns NULL with FJAGE_OK if no agent provides the service. */
+fjage_AgentID *fjage_Gateway_agentForService(fjage_Gateway *gw, const char *service, int *err);
+
+/* Each returns an array of `*count` items, or NULL on failure. Released with fjage_AgentID_freeAll(). */
+fjage_AgentID **fjage_Gateway_agentsForService(fjage_Gateway *gw, const char *service, size_t *count, int *err);
+fjage_AgentID **fjage_Gateway_agents(fjage_Gateway *gw, size_t *count, int *err);
+
+/* Returns an array of `*count` items, or NULL on failure. Released with fjage_freeStrings(). */
+char **fjage_Gateway_services(fjage_Gateway *gw, size_t *count, int *err);
+
+/* Whether the agent is in the master container, or in any container or gateway connected to it. */
+bool fjage_Gateway_canLocateAgent(fjage_Gateway *gw, const fjage_AgentID *agent, int *err);
+
+void fjage_Gateway_flush(fjage_Gateway *gw);
+
+/* ---- AgentID ----------------------------------------------------------- */
+
+/* A copy that outlives the message or gateway call the agent ID came from. */
+fjage_AgentID *fjage_AgentID_copy(const fjage_AgentID *aid);
+
+void fjage_AgentID_free(fjage_AgentID *aid);
+void fjage_AgentID_freeAll(fjage_AgentID **aids, size_t count);
+
+/* Borrowed; valid while the agent ID is. */
+const char *fjage_AgentID_getName(const fjage_AgentID *aid);
+bool fjage_AgentID_isTopic(const fjage_AgentID *aid);
+
+/*
+ * Parameters. `index` is FJAGE_NO_INDEX for a plain parameter.
+ *
+ * A getter returns true and stores the value, or returns the value itself
+ * for text and arrays. It returns false, or NULL, with FJAGE_OK if the
+ * parameter has no value, with FJAGE_ERR_PARAM_UNAVAILABLE if the agent does
+ * not have the parameter, and with FJAGE_ERR_TIMEOUT if the agent does not
+ * answer. What `value` points to is left unchanged when a getter returns
+ * false.
+ *
+ * A setter returns true if the agent's answer contains the parameter. The
+ * value the agent reports may differ from the one asked for, and a scalar
+ * setter stores it in `*actual` if that is not NULL.
+ */
+bool fjage_AgentID_getBool(const fjage_AgentID *aid, const char *param, int32_t index, bool *value, int *err);
+bool fjage_AgentID_getInt(const fjage_AgentID *aid, const char *param, int32_t index, int32_t *value, int *err);
+bool fjage_AgentID_getLong(const fjage_AgentID *aid, const char *param, int32_t index, int64_t *value, int *err);
+bool fjage_AgentID_getDouble(const fjage_AgentID *aid, const char *param, int32_t index, double *value, int *err);
+
+/* Released with fjage_free(). */
+char *fjage_AgentID_getString(const fjage_AgentID *aid, const char *param, int32_t index, int *err);
+
+/* Each returns an array of `*count` items, released with fjage_free(). */
+uint8_t *fjage_AgentID_getBytes(const fjage_AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+int32_t *fjage_AgentID_getInts(const fjage_AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+int64_t *fjage_AgentID_getLongs(const fjage_AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+float *fjage_AgentID_getFloats(const fjage_AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+double *fjage_AgentID_getDoubles(const fjage_AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+
+/* Released with fjage_freeStrings(). */
+char **fjage_AgentID_getStrings(const fjage_AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+
+bool fjage_AgentID_setBool(const fjage_AgentID *aid, const char *param, int32_t index, bool value, bool *actual, int *err);
+bool fjage_AgentID_setInt(const fjage_AgentID *aid, const char *param, int32_t index, int32_t value, int32_t *actual, int *err);
+bool fjage_AgentID_setLong(const fjage_AgentID *aid, const char *param, int32_t index, int64_t value, int64_t *actual, int *err);
+bool fjage_AgentID_setDouble(const fjage_AgentID *aid, const char *param, int32_t index, double value, double *actual, int *err);
+bool fjage_AgentID_setString(const fjage_AgentID *aid, const char *param, int32_t index, const char *value, int *err);
+bool fjage_AgentID_setBytes(const fjage_AgentID *aid, const char *param, int32_t index, const uint8_t *values, size_t count, int *err);
+bool fjage_AgentID_setInts(const fjage_AgentID *aid, const char *param, int32_t index, const int32_t *values, size_t count, int *err);
+bool fjage_AgentID_setLongs(const fjage_AgentID *aid, const char *param, int32_t index, const int64_t *values, size_t count, int *err);
+bool fjage_AgentID_setFloats(const fjage_AgentID *aid, const char *param, int32_t index, const float *values, size_t count, int *err);
+bool fjage_AgentID_setDoubles(const fjage_AgentID *aid, const char *param, int32_t index, const double *values, size_t count, int *err);
+bool fjage_AgentID_setStrings(const fjage_AgentID *aid, const char *param, int32_t index, const fjage_String *values,
+                              size_t count, int *err);
+
+/* ---- Message types ----------------------------------------------------- */
+
+typedef enum {
+  FJAGE_INT32,
+  FJAGE_INT64,
+  FJAGE_FLOAT,
+  FJAGE_DOUBLE,
+  FJAGE_BOOL,
+  FJAGE_STRING,
+  FJAGE_BYTE_ARRAY,
+  FJAGE_INT_ARRAY,
+  FJAGE_LONG_ARRAY,
+  FJAGE_FLOAT_ARRAY,
+  FJAGE_DOUBLE_ARRAY,
+  FJAGE_STRING_LIST
+} fjage_FieldType;
+
+typedef struct {
+  const char *name;
+  fjage_FieldType type;
+  size_t offset;
+  size_t lengthOffset; /* arrays only */
+} fjage_Field;
+
+#define FJAGE_TYPE_VERSION 1
+
+typedef struct fjage_MessageType {
+  uint32_t version;
+  const char *clazz;
+  const struct fjage_MessageType *(*parent)(void);
+  fjage_Performative perf;
+  size_t size;
+  const fjage_Field *fields;
+  size_t fieldCount;
+  const void *defaults; /* a struct of this type holding the default of each field, or NULL */
+} fjage_MessageType;
+
+/* The private first member of every message struct. */
+typedef struct {
+  const fjage_MessageType *type;
+  void *owner;
+  char id[40];
+} fjage_MessageHeader;
+
+/* The start of every message struct. */
+typedef struct {
+  fjage_MessageHeader _hdr;
+  const char *messageID;
+  fjage_Performative perf;
+  const fjage_AgentID *recipient;
+  const fjage_AgentID *sender;
+  const char *inReplyTo;
+  int64_t sentAt;
+} fjage_MessageCommon;
+
+/*
+ * Makes a child message class known to the library, so that a caller who
+ * asks for its parent class also receives it. A class with no parent does
+ * not need to be registered.
+ */
+void fjage_registerMessage(const fjage_MessageType *type);
+
+void *fjage_new_Message_(const char *clazz, fjage_Performative perf);
+void fjage_Message_free(void *msg);
+
+typedef bool (*fjage_MessageFilter)(const fjage_MessageHeader *msg, void *context);
+
+bool fjage_Gateway_send_(fjage_Gateway *gw, fjage_MessageHeader *msg);
+bool fjage_AgentID_send_(const fjage_AgentID *aid, fjage_MessageHeader *msg);
+void *fjage_Gateway_request_(fjage_Gateway *gw, const fjage_MessageType *type, fjage_MessageHeader *msg, int32_t timeout,
+                             int *err);
+void *fjage_AgentID_request_(const fjage_AgentID *aid, const fjage_MessageType *type, fjage_MessageHeader *msg,
+                             int32_t timeout, int *err);
+void *fjage_Gateway_receive_(fjage_Gateway *gw, const fjage_MessageType *type, int32_t timeout, int *err);
+void *fjage_Gateway_receiveReply_(fjage_Gateway *gw, const fjage_MessageType *type, const char *messageID,
+                                  int32_t timeout, int *err);
+void *fjage_Gateway_receiveIf_(fjage_Gateway *gw, const fjage_MessageType *type, fjage_MessageFilter filter,
+                               void *context, int32_t timeout, int *err);
+void *fjage_AgentID_parameter_(const fjage_AgentID *aid, const char *param, int32_t index,
+                               const fjage_MessageHeader *holder, int *err);
+void *fjage_Message_as_(const fjage_MessageHeader *msg, const fjage_MessageType *type);
+const char *fjage_Message_getClassName_(const fjage_MessageHeader *msg);
+bool fjage_Message_getBool_(const fjage_MessageHeader *msg, const char *field, bool *value);
+bool fjage_Message_getInt_(const fjage_MessageHeader *msg, const char *field, int32_t *value);
+bool fjage_Message_getLong_(const fjage_MessageHeader *msg, const char *field, int64_t *value);
+bool fjage_Message_getDouble_(const fjage_MessageHeader *msg, const char *field, double *value);
+fjage_String fjage_Message_getString_(const fjage_MessageHeader *msg, const char *field);
+const uint8_t *fjage_Message_getBytes_(const fjage_MessageHeader *msg, const char *field, size_t *count);
+const int32_t *fjage_Message_getInts_(const fjage_MessageHeader *msg, const char *field, size_t *count);
+const int64_t *fjage_Message_getLongs_(const fjage_MessageHeader *msg, const char *field, size_t *count);
+const float *fjage_Message_getFloats_(const fjage_MessageHeader *msg, const char *field, size_t *count);
+const double *fjage_Message_getDoubles_(const fjage_MessageHeader *msg, const char *field, size_t *count);
+const fjage_String *fjage_Message_getStrings_(const fjage_MessageHeader *msg, const char *field, size_t *count);
+void fjage_Message_setBool_(fjage_MessageHeader *msg, const char *field, bool value);
+void fjage_Message_setInt_(fjage_MessageHeader *msg, const char *field, int32_t value);
+void fjage_Message_setLong_(fjage_MessageHeader *msg, const char *field, int64_t value);
+void fjage_Message_setDouble_(fjage_MessageHeader *msg, const char *field, double value);
+void fjage_Message_setString_(fjage_MessageHeader *msg, const char *field, const char *value);
+void fjage_Message_setBytes_(fjage_MessageHeader *msg, const char *field, const uint8_t *values, size_t count);
+void fjage_Message_setInts_(fjage_MessageHeader *msg, const char *field, const int32_t *values, size_t count);
+void fjage_Message_setLongs_(fjage_MessageHeader *msg, const char *field, const int64_t *values, size_t count);
+void fjage_Message_setFloats_(fjage_MessageHeader *msg, const char *field, const float *values, size_t count);
+void fjage_Message_setDoubles_(fjage_MessageHeader *msg, const char *field, const double *values, size_t count);
+void fjage_Message_setStrings_(fjage_MessageHeader *msg, const char *field, const fjage_String *values, size_t count);
+
+#ifdef __cplusplus
+}
+#endif
+
+/* ---- Messages ---------------------------------------------------------- */
+
+#ifndef __cplusplus
+
+/*
+ * FJAGE_MESSAGE(T, clazz, perf, FIELDS) defines the struct T for the message
+ * class `clazz`, from a field list:
+ *
+ *   #define MyNtf_FIELDS(F)          \
+ *     F(int32_t,     count,   0)     \
+ *     F(String,      label,   NULL)  \
+ *     F(array(float), samples, NULL)
+ *   FJAGE_MESSAGE(MyNtf, "com.example.MyNtf", fjage_Performative_INFORM, MyNtf_FIELDS);
+ *
+ * Each line gives a field's type, name and default. The types are int32_t,
+ * int64_t, float, double, bool, String and array(E) where E is
+ * uint8_t, int32_t, int64_t, float, double or String. An array `x` comes with
+ * a length field `x_length`.
+ *
+ * A String or array that is NULL, or a float or double that is NaN, is not
+ * sent. A field missing from a received message has its default.
+ *
+ * Every message also has the fields messageID, perf, recipient, sender,
+ * inReplyTo and sentAt.
+ *
+ * FJAGE_CHILD_MESSAGE(T, Parent, clazz, perf, FIELDS) does the same for a
+ * child class. Its field list starts with Parent_FIELDS(F).
+ */
+
+#define FJAGE_DECL_int32_t(n) int32_t n;
+#define FJAGE_DECL_int64_t(n) int64_t n;
+#define FJAGE_DECL_float(n) float n;
+#define FJAGE_DECL_double(n) double n;
+#define FJAGE_DECL_bool(n) bool n;
+#define FJAGE_DECL_String(n) fjage_String n;
+#define FJAGE_DECL_ARRAY_uint8_t(n) const uint8_t *n; size_t n##_length;
+#define FJAGE_DECL_ARRAY_int32_t(n) const int32_t *n; size_t n##_length;
+#define FJAGE_DECL_ARRAY_int64_t(n) const int64_t *n; size_t n##_length;
+#define FJAGE_DECL_ARRAY_float(n) const float *n; size_t n##_length;
+#define FJAGE_DECL_ARRAY_double(n) const double *n; size_t n##_length;
+#define FJAGE_DECL_array(t) FJAGE_DECL_ARRAY_##t
+#define FJAGE_DECL_ARRAY_String(n) const fjage_String *n; size_t n##_length;
+
+#define FJAGE_ROW_SCALAR_(n, t) { #n, t, offsetof(fjage_T_, n), 0 },
+#define FJAGE_ROW_ARRAY_(n, t) { #n, t, offsetof(fjage_T_, n), offsetof(fjage_T_, n##_length) },
+#define FJAGE_ROW_int32_t(n) FJAGE_ROW_SCALAR_(n, FJAGE_INT32)
+#define FJAGE_ROW_int64_t(n) FJAGE_ROW_SCALAR_(n, FJAGE_INT64)
+#define FJAGE_ROW_float(n) FJAGE_ROW_SCALAR_(n, FJAGE_FLOAT)
+#define FJAGE_ROW_double(n) FJAGE_ROW_SCALAR_(n, FJAGE_DOUBLE)
+#define FJAGE_ROW_bool(n) FJAGE_ROW_SCALAR_(n, FJAGE_BOOL)
+#define FJAGE_ROW_String(n) FJAGE_ROW_SCALAR_(n, FJAGE_STRING)
+#define FJAGE_ROW_ARRAY_uint8_t(n) FJAGE_ROW_ARRAY_(n, FJAGE_BYTE_ARRAY)
+#define FJAGE_ROW_ARRAY_int32_t(n) FJAGE_ROW_ARRAY_(n, FJAGE_INT_ARRAY)
+#define FJAGE_ROW_ARRAY_int64_t(n) FJAGE_ROW_ARRAY_(n, FJAGE_LONG_ARRAY)
+#define FJAGE_ROW_ARRAY_float(n) FJAGE_ROW_ARRAY_(n, FJAGE_FLOAT_ARRAY)
+#define FJAGE_ROW_ARRAY_double(n) FJAGE_ROW_ARRAY_(n, FJAGE_DOUBLE_ARRAY)
+#define FJAGE_ROW_array(t) FJAGE_ROW_ARRAY_##t
+#define FJAGE_ROW_ARRAY_String(n) FJAGE_ROW_ARRAY_(n, FJAGE_STRING_LIST)
+
+#define FJAGE_FIELD_DECL_(type, name, def) FJAGE_DECL_##type(name)
+#define FJAGE_FIELD_ROW_(type, name, def) FJAGE_ROW_##type(name)
+#define FJAGE_FIELD_INIT_(type, name, def) .name = def,
+
+#define FJAGE_MESSAGE_(T, CLAZZ, PERF, PARENT, FIELDS)                         \
+  typedef struct T {                                                           \
+    fjage_MessageHeader _hdr;                                                  \
+    const char *messageID;                                                     \
+    fjage_Performative perf;                                                   \
+    const fjage_AgentID *recipient;                                            \
+    const fjage_AgentID *sender;                                               \
+    const char *inReplyTo;                                                     \
+    int64_t sentAt;                                                            \
+    FIELDS(FJAGE_FIELD_DECL_)                                                  \
+  } T;                                                                         \
+  enum { T##_PERF = PERF };                                                    \
+  static inline const fjage_MessageType *T##_type(void) {                      \
+    typedef T fjage_T_;                                                        \
+    static const fjage_Field fields[] = {                                      \
+      FIELDS(FJAGE_FIELD_ROW_)                                                 \
+      { NULL, FJAGE_INT32, 0, 0 }                                              \
+    };                                                                         \
+    static const fjage_T_ defaults = { .perf = PERF, FIELDS(FJAGE_FIELD_INIT_) }; \
+    static const fjage_MessageType type = {                                    \
+      FJAGE_TYPE_VERSION, CLAZZ, PARENT, PERF, sizeof(fjage_T_), fields,       \
+      sizeof(fields) / sizeof(fields[0]) - 1, &defaults                        \
+    };                                                                         \
+    return &type;                                                              \
+  }                                                                            \
+  struct T
+
+#define FJAGE_MESSAGE(T, CLAZZ, PERF, FIELDS) FJAGE_MESSAGE_(T, CLAZZ, PERF, NULL, FIELDS)
+#define FJAGE_CHILD_MESSAGE(T, P, CLAZZ, PERF, FIELDS) FJAGE_MESSAGE_(T, CLAZZ, PERF, P##_type, FIELDS)
+
+#if defined(__clang__)
+#define FJAGE_QUIET_BEGIN_ \
+  _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Winitializer-overrides\"")
+#define FJAGE_QUIET_END_ _Pragma("clang diagnostic pop")
+#else
+#define FJAGE_QUIET_BEGIN_
+#define FJAGE_QUIET_END_
+#endif
+
+/*
+ * fjage_new(T, .field = value, ...) builds a message of type T with its
+ * defaults and the given fields. The result is a T * that is valid until the
+ * end of the enclosing block. For a Groovy-like new_T(...), add:
+ *
+ *   #define new_T(...) FJAGE_NEW_(T, __VA_ARGS__)
+ */
+#define FJAGE_NEW_(T, ...)                                                     \
+  (FJAGE_QUIET_BEGIN_                                                          \
+   &(T){ ._hdr = { T##_type(), NULL, "" }, .perf = T##_PERF,                   \
+         T##_FIELDS(FJAGE_FIELD_INIT_) __VA_ARGS__ }                           \
+   FJAGE_QUIET_END_)
+#define fjage_new(...) FJAGE_NEW_(__VA_ARGS__, )
+
+/*
+ * A message of any class. Its fields are read by name, or it is turned into
+ * a struct of its own class with fjage_Message_as().
+ */
+#define fjage_Message_FIELDS(F)
+FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE, fjage_Message_FIELDS);
+
+/* A message of a class with no struct, such as org.arl.fjage.GenericMessage. Released with fjage_Message_free(). */
+#define fjage_new_Message(clazz, perf) ((fjage_Message *)fjage_new_Message_((clazz), (perf)))
+
+/* Borrowed; the fully qualified class name of any message. */
+#define fjage_Message_getClassName(msg) fjage_Message_getClassName_(&(msg)->_hdr)
+
+/*
+ * Fields by name, for a message of a class with no struct and for fields that
+ * a struct does not list. A getter returns false, or NULL, if the field is
+ * absent or of another type. Text and arrays that a getter returns are
+ * borrowed, and valid until the message is changed or released. A setter
+ * copies what it is given, and works only on a message that came from the
+ * library, not on one built with fjage_new().
+ */
+#define fjage_Message_getBool(msg, field, value) fjage_Message_getBool_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_getInt(msg, field, value) fjage_Message_getInt_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_getLong(msg, field, value) fjage_Message_getLong_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_getDouble(msg, field, value) fjage_Message_getDouble_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_getString(msg, field) fjage_Message_getString_(&(msg)->_hdr, (field))
+#define fjage_Message_getBytes(msg, field, count) fjage_Message_getBytes_(&(msg)->_hdr, (field), (count))
+#define fjage_Message_getInts(msg, field, count) fjage_Message_getInts_(&(msg)->_hdr, (field), (count))
+#define fjage_Message_getLongs(msg, field, count) fjage_Message_getLongs_(&(msg)->_hdr, (field), (count))
+#define fjage_Message_getFloats(msg, field, count) fjage_Message_getFloats_(&(msg)->_hdr, (field), (count))
+#define fjage_Message_getDoubles(msg, field, count) fjage_Message_getDoubles_(&(msg)->_hdr, (field), (count))
+#define fjage_Message_getStrings(msg, field, count) fjage_Message_getStrings_(&(msg)->_hdr, (field), (count))
+#define fjage_Message_setBool(msg, field, value) fjage_Message_setBool_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_setInt(msg, field, value) fjage_Message_setInt_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_setLong(msg, field, value) fjage_Message_setLong_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_setDouble(msg, field, value) fjage_Message_setDouble_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_setString(msg, field, value) fjage_Message_setString_(&(msg)->_hdr, (field), (value))
+#define fjage_Message_setBytes(msg, field, ...) fjage_Message_setBytes_(&(msg)->_hdr, (field), __VA_ARGS__)
+#define fjage_Message_setInts(msg, field, ...) fjage_Message_setInts_(&(msg)->_hdr, (field), __VA_ARGS__)
+#define fjage_Message_setLongs(msg, field, ...) fjage_Message_setLongs_(&(msg)->_hdr, (field), __VA_ARGS__)
+#define fjage_Message_setFloats(msg, field, ...) fjage_Message_setFloats_(&(msg)->_hdr, (field), __VA_ARGS__)
+#define fjage_Message_setDoubles(msg, field, ...) fjage_Message_setDoubles_(&(msg)->_hdr, (field), __VA_ARGS__)
+#define fjage_Message_setStrings(msg, field, ...) fjage_Message_setStrings_(&(msg)->_hdr, (field), __VA_ARGS__)
+
+/*
+ * The same message as a T *, or NULL if its class is neither T nor a child
+ * of T. The result is released together with the message it came from.
+ */
+#define fjage_Message_as(T, msg) ((T *)fjage_Message_as_(&(msg)->_hdr, T##_type()))
+
+/*
+ * send() gives the message an ID if it has none. It returns false if the
+ * gateway is closed or the message has no recipient.
+ */
+#define fjage_Gateway_send(gw, msg) \
+  (FJAGE_QUIET_BEGIN_ fjage_Gateway_send_((gw), &(msg)->_hdr) FJAGE_QUIET_END_)
+#define fjage_AgentID_send(aid, msg) \
+  (FJAGE_QUIET_BEGIN_ fjage_AgentID_send_((aid), &(msg)->_hdr) FJAGE_QUIET_END_)
+
+/*
+ * Each returns a T * to release with fjage_Message_free(). T is the message
+ * type wanted; fjage_Message accepts any class. Each returns NULL with
+ * FJAGE_OK if no message arrives in time. A reply to request() that is not
+ * a T gives NULL with FJAGE_ERR_PROTOCOL.
+ */
+#define fjage_Gateway_request(gw, T, msg, timeout, err) \
+  (FJAGE_QUIET_BEGIN_ (T *)fjage_Gateway_request_((gw), T##_type(), &(msg)->_hdr, (timeout), (err)) FJAGE_QUIET_END_)
+#define fjage_AgentID_request(aid, T, msg, timeout, err) \
+  (FJAGE_QUIET_BEGIN_ (T *)fjage_AgentID_request_((aid), T##_type(), &(msg)->_hdr, (timeout), (err)) FJAGE_QUIET_END_)
+#define fjage_Gateway_receive(gw, timeout, err) \
+  ((fjage_Message *)fjage_Gateway_receive_((gw), fjage_Message_type(), (timeout), (err)))
+#define fjage_Gateway_receiveByType(gw, T, timeout, err) \
+  ((T *)fjage_Gateway_receive_((gw), T##_type(), (timeout), (err)))
+#define fjage_Gateway_receiveReply(gw, T, messageID, timeout, err) \
+  ((T *)fjage_Gateway_receiveReply_((gw), T##_type(), (messageID), (timeout), (err)))
+#define fjage_Gateway_receiveIf(gw, T, filter, context, timeout, err) \
+  ((T *)fjage_Gateway_receiveIf_((gw), T##_type(), (filter), (context), (timeout), (err)))
+
+#endif /* !__cplusplus */
+
+/* ---- Short names ------------------------------------------------------- */
+
+#if !defined(FJAGE_NO_SHORT_NAMES) && !defined(__cplusplus)
+
+typedef fjage_Gateway Gateway;
+typedef fjage_AgentID AgentID;
+typedef fjage_String String;
+typedef fjage_Options Options;
+typedef fjage_Performative Performative;
+typedef fjage_LogLevel LogLevel;
+typedef fjage_Message Message;
+
+#define Message_type fjage_Message_type
+#define Message_PERF fjage_Message_PERF
+#define Message_FIELDS fjage_Message_FIELDS
+
+#define Performative_NONE fjage_Performative_NONE
+#define Performative_REQUEST fjage_Performative_REQUEST
+#define Performative_AGREE fjage_Performative_AGREE
+#define Performative_REFUSE fjage_Performative_REFUSE
+#define Performative_FAILURE fjage_Performative_FAILURE
+#define Performative_INFORM fjage_Performative_INFORM
+#define Performative_CONFIRM fjage_Performative_CONFIRM
+#define Performative_DISCONFIRM fjage_Performative_DISCONFIRM
+#define Performative_QUERY_IF fjage_Performative_QUERY_IF
+#define Performative_NOT_UNDERSTOOD fjage_Performative_NOT_UNDERSTOOD
+#define Performative_CFP fjage_Performative_CFP
+#define Performative_PROPOSE fjage_Performative_PROPOSE
+#define Performative_CANCEL fjage_Performative_CANCEL
+#define Performative_name fjage_Performative_name
+
+#define Services_SHELL fjage_Services_SHELL
+#define Gateway_NON_BLOCKING fjage_Gateway_NON_BLOCKING
+#define Gateway_BLOCKING fjage_Gateway_BLOCKING
+#define DEFAULT_TIMEOUT fjage_DEFAULT_TIMEOUT
+
+#define setLogLevel fjage_setLogLevel
+#define Options_init fjage_Options_init
+#define new_Gateway fjage_new_Gateway
+#define Gateway_close fjage_Gateway_close
+#define Gateway_free fjage_Gateway_free
+#define Gateway_setTimeout fjage_Gateway_setTimeout
+#define Gateway_setDirectoryTimeout fjage_Gateway_setDirectoryTimeout
+#define Gateway_getAgentID fjage_Gateway_getAgentID
+#define Gateway_agent fjage_Gateway_agent
+#define Gateway_topic fjage_Gateway_topic
+#define Gateway_topicForAgent fjage_Gateway_topicForAgent
+#define Gateway_subscribe fjage_Gateway_subscribe
+#define Gateway_unsubscribe fjage_Gateway_unsubscribe
+#define Gateway_agentForService fjage_Gateway_agentForService
+#define Gateway_agentsForService fjage_Gateway_agentsForService
+#define Gateway_agents fjage_Gateway_agents
+#define Gateway_services fjage_Gateway_services
+#define Gateway_canLocateAgent fjage_Gateway_canLocateAgent
+#define Gateway_flush fjage_Gateway_flush
+#define Gateway_send fjage_Gateway_send
+#define Gateway_request fjage_Gateway_request
+#define Gateway_receive fjage_Gateway_receive
+#define Gateway_receiveByType fjage_Gateway_receiveByType
+#define Gateway_receiveReply fjage_Gateway_receiveReply
+#define Gateway_receiveIf fjage_Gateway_receiveIf
+#define Gateway_registerMessage fjage_registerMessage
+
+#define AgentID_copy fjage_AgentID_copy
+#define AgentID_free fjage_AgentID_free
+#define AgentID_freeAll fjage_AgentID_freeAll
+#define AgentID_getName fjage_AgentID_getName
+#define AgentID_isTopic fjage_AgentID_isTopic
+#define AgentID_send fjage_AgentID_send
+#define AgentID_request fjage_AgentID_request
+#define AgentID_getBool fjage_AgentID_getBool
+#define AgentID_getInt fjage_AgentID_getInt
+#define AgentID_getLong fjage_AgentID_getLong
+#define AgentID_getDouble fjage_AgentID_getDouble
+#define AgentID_getString fjage_AgentID_getString
+#define AgentID_getBytes fjage_AgentID_getBytes
+#define AgentID_getInts fjage_AgentID_getInts
+#define AgentID_getLongs fjage_AgentID_getLongs
+#define AgentID_getFloats fjage_AgentID_getFloats
+#define AgentID_getDoubles fjage_AgentID_getDoubles
+#define AgentID_getStrings fjage_AgentID_getStrings
+#define AgentID_setBool fjage_AgentID_setBool
+#define AgentID_setInt fjage_AgentID_setInt
+#define AgentID_setLong fjage_AgentID_setLong
+#define AgentID_setDouble fjage_AgentID_setDouble
+#define AgentID_setString fjage_AgentID_setString
+#define AgentID_setBytes fjage_AgentID_setBytes
+#define AgentID_setInts fjage_AgentID_setInts
+#define AgentID_setLongs fjage_AgentID_setLongs
+#define AgentID_setFloats fjage_AgentID_setFloats
+#define AgentID_setDoubles fjage_AgentID_setDoubles
+#define AgentID_setStrings fjage_AgentID_setStrings
+
+#define new_Message fjage_new_Message
+#define Message_free fjage_Message_free
+#define Message_getClassName fjage_Message_getClassName
+#define Message_as fjage_Message_as
+#define Message_getBool fjage_Message_getBool
+#define Message_getInt fjage_Message_getInt
+#define Message_getLong fjage_Message_getLong
+#define Message_getDouble fjage_Message_getDouble
+#define Message_getString fjage_Message_getString
+#define Message_getBytes fjage_Message_getBytes
+#define Message_getInts fjage_Message_getInts
+#define Message_getLongs fjage_Message_getLongs
+#define Message_getFloats fjage_Message_getFloats
+#define Message_getDoubles fjage_Message_getDoubles
+#define Message_getStrings fjage_Message_getStrings
+#define Message_setBool fjage_Message_setBool
+#define Message_setInt fjage_Message_setInt
+#define Message_setLong fjage_Message_setLong
+#define Message_setDouble fjage_Message_setDouble
+#define Message_setString fjage_Message_setString
+#define Message_setBytes fjage_Message_setBytes
+#define Message_setInts fjage_Message_setInts
+#define Message_setLongs fjage_Message_setLongs
+#define Message_setFloats fjage_Message_setFloats
+#define Message_setDoubles fjage_Message_setDoubles
+#define Message_setStrings fjage_Message_setStrings
+
+
+#endif /* !FJAGE_NO_SHORT_NAMES */
+
+#endif /* FJAGE_H */

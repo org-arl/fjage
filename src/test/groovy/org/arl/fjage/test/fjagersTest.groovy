@@ -1,0 +1,92 @@
+package org.arl.fjage.test
+
+import org.arl.fjage.Agent
+import org.arl.fjage.Message
+import org.arl.fjage.MessageBehavior
+import org.arl.fjage.RealTimePlatform
+import org.arl.fjage.remote.MasterContainer
+import org.arl.fjage.shell.EchoScriptEngine
+import org.arl.fjage.shell.ShellAgent
+import org.junit.Test
+
+import static org.junit.Assert.assertEquals
+import static org.junit.Assume.assumeTrue
+
+class fjagersTest {
+
+  static final int PORT = 5082
+
+  private static boolean available(String... command) {
+    try {
+      def proc = new ProcessBuilder(command).redirectErrorStream(true).start()
+      proc.consumeProcessOutput()
+      return proc.waitFor() == 0
+    } catch (IOException ex) {
+      return false
+    }
+  }
+
+  private static int run(String title, String dir, String... command) {
+    def builder = new ProcessBuilder(command)
+    builder.directory(new File(dir))
+    builder.environment().put('FJAGE_TEST_PORT', PORT as String)
+    builder.redirectErrorStream(true)
+    def proc = builder.start()
+    def out = new StringBuilder()
+    proc.consumeProcessOutput(out, out)
+    int ret = proc.waitFor()
+    println "------------------- ${title} -------------------"
+    println out.toString().trim()
+    return ret
+  }
+
+  @Test
+  void fjageRustTest() {
+    assumeTrue('cargo is not installed', available('cargo', '--version'))
+    def platform = new RealTimePlatform()
+    def container = new MasterContainer(platform, PORT)
+    container.add('shell', new ShellAgent(new EchoScriptEngine()))
+    platform.start()
+    container.add('echo', new EchoServerAgent())
+    container.add('S', new ParamServerAgent())
+    container.add('pub', new PublishServerAgent())
+    container.add('test', new Agent() {
+      @Override
+      protected void init() {
+        add(new MessageBehavior() {
+          @Override
+          void onReceive(Message msg) {
+            println "Received ${msg}"
+          }
+        })
+      }
+    })
+    int rust = run('Rust', 'gateways/rust', 'cargo', 'test', '--test', 'live', '--', '--nocapture')
+    // the C and C++ tests need make and a C compiler, and are not yet set up for Windows
+    boolean withC = !System.getProperty('os.name').startsWith('Windows') && available('make', '--version')
+    int c = withC ? run('C and C++', 'gateways/rust/fjage-c', 'make', 'test') : 0
+    container.shutdown()
+    platform.shutdown()
+    assertEquals(0, rust)
+    assertEquals(0, c)
+  }
+}
+
+class StatusNtf extends Message {
+  Integer count
+  Long when
+  Float rssi
+  Double level
+  Boolean ok
+  String label
+  byte[] data
+  int[] counts
+  long[] times
+  float[] samples
+  double[] levels
+  String[] names
+}
+
+class DetailedStatusNtf extends StatusNtf {
+  Integer detail
+}
