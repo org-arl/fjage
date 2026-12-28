@@ -12,7 +12,7 @@ Gateways report failures with the following error types. Languages with exceptio
 |---|---|
 | `FjageTimeoutError` | A parameter or directory operation gets no response within its timeout. |
 | `ParameterUnavailableError` | The agent's `ParameterRsp` does not contain a requested parameter, because the agent does not have it, the index is not valid, or the agent could not get or set it. |
-| `GatewayClosedError` | An operation is called on a closed gateway, an operation is pending when `close()` is called, or `request()` cannot send its request because the gateway is closed. |
+| `GatewayClosedError` | An operation that uses the connection or the incoming queue is called on a closed gateway, or an operation is pending when `close()` is called. |
 | `ConnectionFailedError` | The first connection attempt to the master container fails. |
 | `ConnectionLostError` | An established connection fails and the operation cannot complete, either because the gateway will not reconnect or because fail-fast on disconnect is enabled. |
 | `ProtocolError` | A response arrives but is not of the expected type, for example a `ParameterReq` answered by something other than a `ParameterRsp`. |
@@ -39,7 +39,9 @@ stateDiagram-v2
     Connecting --> Closed: first connection fails (pending operations fail with ConnectionFailedError)
     Connected --> Reconnecting: connection lost, reconnect enabled (pending operations keep waiting, or fail with ConnectionLostError if fail-fast is enabled)
     Connected --> Closed: connection lost, reconnect disabled (pending operations fail with ConnectionLostError)
+    Connected --> Closed: shutdown from master (pending operations fail with ConnectionLostError)
     Reconnecting --> Connected: reconnected
+    Reconnecting --> Closed: reconnection abandoned (pending operations fail with ConnectionLostError)
     Connecting --> Closed: close()
     Connected --> Closed: close()
     Reconnecting --> Closed: close()
@@ -51,6 +53,7 @@ stateDiagram-v2
 - While connecting or reconnecting, `send()` queues outgoing messages. The queue may be bounded. When a bounded queue is full, the oldest message is dropped and a warning is logged. The queue is discarded when the gateway closes.
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
+- When the master sends `action: shutdown`, the gateway closes and does not reconnect. Pending operations fail with `ConnectionLostError`.
 - When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. After that, `send()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `flush()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
 
 ### Conformance
@@ -74,9 +77,9 @@ Until a gateway conforms, it may return `null` or an empty value on timeout, or 
 A fjåge Gateway connects to a fjåge master container and sends and receives messages to and from it. Each gateway contains a gateway agent that handles all messages sent to the gateway. A gateway agent must handle messages with the following actions:
 
 - `action: agents`: reply with gateway agent information in the format `{agentIDs: [<>], agentTypes: [<>]}`.
-- `action: agentForService`: reply if the gateway agent supports the service, in the format `{agentID: <>}`.
-- `action: agentsForService`: reply if the gateway agent supports the service, in the format `{agentIDs: [<>]}`.
-- `action: services`: reply with a list of services provided by the gateway agent, empty by default, in the format `{services: []}`.
+- `action: agentForService`: reply with no agent, in the format `{agentID: <>}`, since gateway agents do not register services.
+- `action: agentsForService`: reply with an empty list, in the format `{agentIDs: []}`.
+- `action: services`: reply with an empty list, in the format `{services: []}`.
 - `action: containsAgent`: reply with `true` if the gateway agent has the same `agentID` as the one in the message, in the format `{answer: <true/false>}`.
 - `action: send`: parse and process the message according to the gateway logic.
 - `action: shutdown`: close and stop the gateway.
@@ -236,14 +239,14 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Deserializing JSON whose `clazz` field matches `className` must create an instance of `messageClass`.
 - Should return the registered class in languages that can return classes.
 - Languages that support annotations or decorators may provide `@message` instead of, or in addition to, `registerMessage()`.
-- Implementations MAY also support lookup by unqualified class name during deserialization.
-- When deserializing a received JSON message, the gateway MUST first look for a registered class whose name matches the JSON `clazz` field.
-- If no registered class matches, the gateway MAY use the language's reflection capabilities to find the class by name.
-- If the class is still unknown, the gateway MAY use either of these language-dependent fallbacks:
+- Implementations may also support lookup by unqualified class name during deserialization.
+- When deserializing a received JSON message, the gateway must first look for a registered class whose name matches the JSON `clazz` field.
+- If no registered class matches, the gateway may use the language's reflection capabilities to find the class by name.
+- If the class is still unknown, the gateway may use either of these language-dependent fallbacks:
     - Create a generic `Message` and add every field from the JSON message to it, in languages that support arbitrary object fields.
     - Create a `GenericMessage` with a `Map<String, Object>` field containing the fields from the JSON message.
-- Whichever fallback is used, the message MUST retain the original `clazz` value as its class name. Re-serializing the message MUST emit the same `clazz` value.
-- In languages that support subclassing, `registerMessage()` and equivalent annotations or decorators MAY accept a parent class when `messageClass` cannot represent that relationship itself.
+- Whichever fallback is used, the message must retain the original `clazz` value as its class name. Re-serializing the message must emit the same `clazz` value.
+- In languages that support subclassing, `registerMessage()` and equivalent annotations or decorators may accept a parent class when `messageClass` cannot represent that relationship itself.
 
 ## AgentID class
 
@@ -256,7 +259,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Gets the name of the agent or topic.
 - May be implemented as a `name` property on the _AgentID_ object.
-- Can be used to generate a JSON string for serialization.
+- For a topic, the name does not include the `#` prefix that is added when serializing. See [Notes](#notes).
 
 ### `isTopic()` :: Void -> Boolean
 
@@ -309,11 +312,11 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - A read-only parameter may be reported with its current value, or left out of the response, depending on how the agent defines it. In the second case `set()` throws `ParameterUnavailableError`.
 - Must throw the language's invalid-argument error if `name` is `null`, without sending a request.
 - Callers must not pass `null` as the value. A `ParameterReq` entry with a `null` value is a get request, so the agent returns the current value without changing it. See [#144](https://github.com/org-arl/fjage/issues/144).
-- Index, timeout, `null` and error behavior is the same as for `get()`.
+- Index, timeout and error behavior, and when `null` is returned, are the same as for `get()` with a named parameter.
 
 ### Dynamic parameter access
 
-- Gateways may offer property access as a shorthand for `get()` and `set()`, with the parameter name as the property name and the index as the array index, for example `agent.property[index]` and `agent.property[index] = value`.
+- Gateways may offer property access as a shorthand for `get()` and `set()`, with the parameter name as the property name. Indexed parameters are accessed by indexing the AgentID, for example `agent[index].property` and `agent[index].property = value`.
 - Property access is a convenience and may keep returning `null` on timeout or error instead of throwing. Some languages cannot return the agent-reported value from an assignment. Code that needs the error behavior or the reported value must call `get()` or `set()`.
 - Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language. The reserved names for each language are listed in [LanguageMappings.md](LanguageMappings.md).
 

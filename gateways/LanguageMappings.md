@@ -1,6 +1,6 @@
 # Gateway language mappings
 
-This file records language-specific decisions for implementing the timeout and error handling contract in [Gateways.md](Gateways.md). It is a holding place: each section will move to that gateway's own documentation once the gateway implements the contract.
+This file records language-specific decisions for implementing [Gateways.md](Gateways.md), mainly the timeout and error handling contract. It is a holding place: each section will move to that gateway's own documentation once the gateway implements the contract.
 
 ## Java
 
@@ -50,4 +50,4 @@ This file records language-specific decisions for implementing the timeout and e
 - `fjage_agents_for_service()` returns the number of agents found, or -1 with the error.
 - `send()`, `subscribe()` and `unsubscribe()` return a `bool` and take no error argument.
 - `fjage_close()` closes the gateway and wakes pending calls with `FJAGE_ERR_CLOSED`, but does not release it. A new `fjage_free()` releases the gateway and must be called only after no other thread is using it.
-- The open functions return `NULL` if the first connection attempt fails.
+- The open functions return `NULL` and set the error to `FJAGE_ERR_CONNECTION_FAILED` if the first connection attempt fails.
