@@ -130,7 +130,7 @@ void Gateway_flush(Gateway *gw);
 - `Gateway_close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It returns once the messages already handed to a live connection are written, or after the connect timeout if the master container stops reading; messages still waiting for a lost connection are dropped. It does not release the gateway, so other threads that still use it get `FJAGE_ERR_CLOSED` and not a crash. A closed gateway cannot be opened again.
 - `fjage_free(gw)` closes and releases the gateway. No thread may be using the gateway then, or use it afterwards.
 - `Gateway_getAgentID()` is the agent ID of the gateway itself. It is borrowed, and valid until the gateway is released.
-- `Gateway_setTimeout()` sets the default wait for a request and the wait for parameter access. `Gateway_setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit.
+- `Gateway_setTimeout()` sets the default wait for a request and the wait for parameter access. `Gateway_setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit; any other negative value is logged and ignored.
 - If `credentials` are given and the master container refuses them, `new_Gateway()` returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED`. A lookup that the master container refuses for lack of authentication fails with `FJAGE_ERR_PROTOCOL`.
 - `Gateway_flush()` discards the messages that are waiting to be received.
 

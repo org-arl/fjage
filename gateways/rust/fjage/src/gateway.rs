@@ -659,11 +659,12 @@ impl Inner {
             }
         }
         let stream = outbox.stream.take();
-        let lines: Vec<String> = std::mem::take(&mut outbox.outgoing)
+        let mut waiting = std::mem::take(&mut outbox.sign_on);
+        waiting.append(&mut outbox.outgoing);
+        let lines: Vec<String> = waiting
             .iter()
             .map(|outgoing| outbox.text(outgoing, &self.name))
             .collect();
-        outbox.sign_on.clear();
         drop(outbox);
         if let Some(stream) = stream {
             let _ =

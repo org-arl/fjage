@@ -202,7 +202,7 @@ The three interfaces follow the fjåge Groovy API and offer the same calls. Name
 
 Creating a gateway connects to the container. The first connection is tried once, and creating the gateway fails if it does not succeed. If the connection is lost later, the gateway connects again by itself. Messages sent in the meantime are kept and sent once the connection is back.
 
-`close()` ends the connection and wakes any call that is waiting on the gateway. A gateway that has been closed cannot be opened again.
+`close()` sends what is still waiting to be sent, ends the connection and wakes any call that is waiting on the gateway. A gateway that has been closed cannot be opened again.
 
 A gateway may be shared between threads. Each received message is given to exactly one caller.
 

@@ -135,7 +135,9 @@ fjage_Gateway *fjage_new_Gateway(const char *hostname, int32_t port, const fjage
                                  int *err);
 
 /*
- * Closes the gateway and wakes every blocked call on it. The gateway is not
+ * Closes the gateway and wakes every blocked call on it. Returns once the
+ * messages already handed to a live connection are written, or after the
+ * connect timeout. The gateway is not
  * released: calls on it are still safe, and fail with FJAGE_ERR_CLOSED.
  */
 void fjage_Gateway_close(fjage_Gateway *gw);

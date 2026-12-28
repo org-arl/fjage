@@ -249,6 +249,7 @@ impl Origin {
             return Origin(None);
         }
         let mut kept = GenericMessage::new(&msg.class_name, Performative::Inform);
+        kept.message_id.clear();
         kept.fields = msg
             .fields
             .iter()

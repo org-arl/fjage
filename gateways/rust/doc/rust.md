@@ -224,7 +224,7 @@ Gateway::register_message::<DetailedForecastReq>();
 
 After `register_message()`, a caller who asks to receive the parent class also receives the child class. A class with no parent does not need to be registered.
 
-A child class received as its parent is still the child: `class_name()` gives the child's class name, and sending the message on sends the child's class and all of its fields. The parent struct only shows the parent's fields; receive the child type, or a `GenericMessage`, to read the others.
+A child class received as its parent is still the child: `class_name()` gives the child's class name, and sending the message on sends the child's class and all of its fields. The parent struct only shows the parent's fields; receive the child type, or a `GenericMessage`, to read the others. The attribute keeps what it needs for this in a hidden field named `received_as`, so a message cannot have a field of that name.
 
 ### Generic messages
 

@@ -23,6 +23,7 @@
 #include <cstring>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -203,6 +204,10 @@ public:
     else
       fjage_Map_setLong(map_, name, static_cast<int64_t>(value));
   }
+  template <class T, std::enable_if_t<std::is_enum_v<T>, int> = 0>
+  void put(const char *name, T value) const {
+    put(name, static_cast<std::underlying_type_t<T>>(value));
+  }
   void put(const char *name, float value) const { fjage_Map_setDouble(map_, name, value); }
   void put(const char *name, double value) const { fjage_Map_setDouble(map_, name, value); }
   void put(const char *name, const char *value) const { fjage_Map_setString(map_, name, value); }
@@ -233,6 +238,8 @@ public:
   template <class T> void put(const char *name, const std::optional<T> &value) const {
     if (value)
       put(name, *value);
+    else
+      fjage_Map_setString(map_, name, nullptr);
   }
 
   void put(const char *name, const Map &value) const;
@@ -251,17 +258,25 @@ public:
   bool get(const char *name, bool &value) const { return fjage_Map_getBool(map_, name, &value); }
   template <class T, std::enable_if_t<IsWhole<T>, int> = 0>
   bool get(const char *name, T &value) const {
-    int32_t narrow = 0;
     int64_t wide = 0;
-    if constexpr (FitsInt<T>) {
-      if (!fjage_Map_getInt(map_, name, &narrow))
+    if (!fjage_Map_getLong(map_, name, &wide))
+      return false;
+    if constexpr (std::is_unsigned_v<T>) {
+      if (wide < 0 || static_cast<uint64_t>(wide) > std::numeric_limits<T>::max())
         return false;
-      value = static_cast<T>(narrow);
     } else {
-      if (!fjage_Map_getLong(map_, name, &wide))
+      if (wide < std::numeric_limits<T>::min() || wide > std::numeric_limits<T>::max())
         return false;
-      value = static_cast<T>(wide);
     }
+    value = static_cast<T>(wide);
+    return true;
+  }
+  template <class T, std::enable_if_t<std::is_enum_v<T>, int> = 0>
+  bool get(const char *name, T &value) const {
+    std::underlying_type_t<T> number{};
+    if (!get(name, number))
+      return false;
+    value = static_cast<T>(number);
     return true;
   }
   bool get(const char *name, double &value) const {
@@ -466,7 +481,7 @@ public:
   std::optional<GenericMessage> operator<<(const Message &msg) const;
 
   /*
-   * Parameters of the agent. T is bool, int32_t, int64_t, float, double,
+   * Parameters of the agent. T is bool, a whole-number type, float, double,
    * std::string or a std::vector of uint8_t, int32_t, int64_t, float, double
    * or std::string.
    *
@@ -902,7 +917,8 @@ public:
   ~Gateway() { fjage_free(gw_); }
 
   /* Wakes every blocked call on the gateway. Those calls, and later ones, throw GatewayClosedError.
-   */
+   * Returns once the messages already handed to a live connection are written, or after the
+   * connect timeout. */
   void close() { fjage_Gateway_close(gw_); }
 
   void setTimeout(int32_t millis) {

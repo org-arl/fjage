@@ -107,6 +107,9 @@ fn parent_filter_matches_a_registered_child() {
     assert_eq!(as_parent.class_name(), "com.example.DetailedStatusNtf");
     assert_eq!(StatusNtf::default().class_name(), "com.example.StatusNtf");
 
+    let again: StatusNtf = child.encode().to().unwrap();
+    assert_eq!(format!("{as_parent:?}"), format!("{again:?}"));
+
     as_parent.count = 5;
     let sent_on = as_parent.encode();
     assert_eq!(sent_on.class_name(), "com.example.DetailedStatusNtf");

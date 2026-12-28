@@ -303,6 +303,12 @@ static void testParameters(Gateway &gw) {
   outer.set("wide", 5000000000L).set("small", static_cast<unsigned short>(7));
   CHECK(outer.get<long>("wide") == 5000000000L && outer.get<long long>("wide") == 5000000000LL);
   CHECK(outer.get<unsigned short>("small") == 7 && outer.get<long>("small") == 7);
+  CHECK(!outer.get<int16_t>("wide") && !outer.get<uint32_t>("wide") && !outer.get<int32_t>("wide"));
+  outer.set("below", -1).set("perf", Performative::AGREE);
+  CHECK(!outer.get<uint32_t>("below") && outer.get<int8_t>("below") == -1);
+  CHECK(outer.get<Performative>("perf") == Performative::AGREE);
+  outer.set("small", std::optional<int32_t>());
+  CHECK(!outer.contains("small"));
   GenericMessage carrier;
   carrier.set("where", inner).set("count", 7);
   CHECK(carrier.get<Map>("where")->get<int32_t>("depth") == 31);
@@ -460,6 +466,16 @@ static void testBetweenGateways(Gateway &gw) {
   CHECK(toOther.send(*ntf));
   child = other.receive<DetailedStatusNtf>(5000);
   CHECK(child && child->count == 6 && child->detail == 8);
+  detailed.label = "x";
+  CHECK(toOther.send(detailed));
+  ntf = other.receive<StatusNtf>(5000);
+  REQUIRE(ntf);
+  CHECK(ntf->label == std::string("x"));
+  ntf->label.reset();
+  CHECK(toOther.send(*ntf));
+  child = other.receive<DetailedStatusNtf>(5000);
+  CHECK(child && !child->label && child->detail == 8);
+  detailed.label.reset();
   CHECK(std::string(StatusNtf().getClassName()) == "org.arl.fjage.test.StatusNtf");
 
   CHECK(toOther.send(bare));

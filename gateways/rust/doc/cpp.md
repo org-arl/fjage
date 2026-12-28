@@ -243,7 +243,7 @@ struct WeatherForecastReq : Message {
 The macro takes the struct, the fully qualified Java class name, the performative that a new message starts with, and the fields to carry. The master container must have the Java or Groovy class of that name. A message can carry up to 32 fields.
 
 - **Field names.** A field is sent under its member name, so the names are those of the Java class. `FJAGE_NAMED(auto_, "auto")` in the list of fields gives another name to send a member under, for a name that C++ does not allow.
-- **Field types.** A field is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::optional` of any of these.
+- **Field types.** A field is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::optional` of any of these. Any other whole-number type, such as `uint16_t` or `long`, or an enum, also works where `int32_t` does, but not inside a `std::vector`; reading a number that does not fit the type gives no value.
 - **Defaults.** A field starts with the value its member is given in the struct.
 - **Absent fields.** An empty `std::optional`, or a `float` or `double` that is `NaN`, is not sent. A field that is missing from a received message keeps its initial value.
 
@@ -264,7 +264,7 @@ struct DetailedForecastReq : WeatherForecastReq {
 
 A caller who asks to receive the parent class then also receives the child class, as a parent. No registration call is needed.
 
-A child class received as its parent is still the child: `getClassName()` gives the child's class name, and sending the message on sends the child's class and all of its fields. The parent class only shows the parent's fields; receive the child class, or a `GenericMessage`, to read the others.
+A child class received as its parent is still the child: `getClassName()` gives the child's class name, and sending the message on sends the child's class and all of its fields. The parent class only shows the parent's fields; receive the child class, or a `GenericMessage`, to read the others. The text from `getClassName()` is valid for as long as the message is.
 
 ### Generic messages
 
@@ -416,7 +416,7 @@ std::optional<T> aid.set(const std::string &param, const T &value, int32_t index
 Map aid.getAll(int32_t index = NO_INDEX) const;
 ```
 
-`T` is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`. The index is given for a parameter that has one, such as `gain` of channel 1.
+`T` is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`. Other whole-number types work as they do in message fields. The index is given for a parameter that has one, such as `gain` of channel 1.
 
 `get<T>()` reads a parameter. The result is empty only if the parameter has no value.
 
