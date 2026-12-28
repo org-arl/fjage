@@ -205,7 +205,7 @@ The attribute takes the fully qualified Java class name and the performative tha
 The attribute adds the six common fields to the struct and implements `Message`, `Default`, `Clone` and `Debug` for it.
 
 - **Field names.** A field `min_temp` is sent as `minTemp`, the name the Java class uses. `#[name("type")]` on a field gives another name, for a name that is a Rust keyword or does not follow the pattern.
-- **Field types.** A field is a `bool`, `i32`, `i64`, `f32`, `f64`, `String`, `AgentID`, `Vec<u8>`, `Vec<i16>`, `Vec<i32>`, `Vec<i64>`, `Vec<f32>`, `Vec<f64>`, `Vec<String>`, `Vec<Value>`, `BTreeMap<String, Value>` or `Value`, or an `Option` of any of these.
+- **Field types.** A field is a `bool`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Vec<i16>`, `Vec<i32>`, `Vec<i64>`, `Vec<f32>`, `Vec<f64>`, `Vec<String>`, `Vec<Value>`, `BTreeMap<String, Value>` or `Value`, or an `Option` of any of these. An agent ID is held as an `Option<AgentID>`.
 - **Defaults.** A field starts with its `Default` value, or with the value given in `#[default(...)]`.
 - **Absent fields.** A field that is `None`, or an `f32` or `f64` that is `NaN`, is not sent. A field that is missing from a received message keeps its default. A received value of the wrong type is logged, and the field keeps its default.
 
