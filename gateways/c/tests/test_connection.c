@@ -553,6 +553,37 @@ static void test_backlog(void) {
   disconnect_gateway(&m);
 }
 
+// A gateway with a message of class C, followed by many others that have been read.
+static master_t connect_nearly_full(void) {
+  master_t m = connect_gateway();
+  const char* aid = fjage_get_agent_id(m.gw);
+  master_send_msg(&m, "C", aid);
+  for (int i = 0; i < 250; i++) master_send_msg(&m, "B", aid);
+  sleep_ms(200);
+  fjage_is_connected(m.gw);
+  for (int i = 0; i < 500; i++) master_send_msg(&m, "B", aid);
+  sleep_ms(200);
+  fjage_is_connected(m.gw);
+  return m;
+}
+
+// New messages push old ones out of a full queue, but not the one being asked for.
+static void test_full_queue(void) {
+  master_t m1 = connect_nearly_full();
+  master_t m2 = connect_nearly_full();
+  sleep_ms(10100);      // with many unread messages, new ones are read only every 10 s
+  for (int i = 0; i < 400; i++) {
+    master_send_msg(&m1, "B", fjage_get_agent_id(m1.gw));
+    master_send_msg(&m2, "B", fjage_get_agent_id(m2.gw));
+  }
+  sleep_ms(200);
+  const char* clazzes[] = { "C" };
+  test_assert("receive (full queue)", received(fjage_receive(m1.gw, "C", NULL, 0), "C"));
+  test_assert("receive_any (full queue)", received(fjage_receive_any(m2.gw, clazzes, 1, 0), "C"));
+  disconnect_gateway(&m1);
+  disconnect_gateway(&m2);
+}
+
 static volatile bool flooding;
 
 // Send messages without a pause, and never answer a query.
@@ -725,6 +756,7 @@ static const struct {
   { "subscribe",  test_subscriptions },
   { "directory",  test_directory },
   { "backlog",    test_backlog },
+  { "full",       test_full_queue },
   { "flood",      test_flood },
   { "unread",     test_unread_replies },
   { "loss",       test_lost_connection },

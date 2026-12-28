@@ -1054,8 +1054,9 @@ fjage_msg_t fjage_receive(fjage_gw_t gw, const char* clazz, const char* id, long
   _fjage_gw_t* fgw = gw;
   int64_t t1 = get_deadline(timeout);
   flush_interrupts(fgw);
+  fjage_msg_t msg = mqueue_get(gw, clazz, id);    // first, as new messages may push it out of a full queue
   service(fgw);
-  fjage_msg_t msg = mqueue_get(gw, clazz, id);
+  if (msg == NULL) msg = mqueue_get(gw, clazz, id);
   // look through all that has arrived, even if there is no time to wait
   bool done;
   for (int i = 0; i < MAX_READS && msg == NULL && read_some(fgw, NULL, &done); i++)
@@ -1073,8 +1074,9 @@ fjage_msg_t fjage_receive_any(fjage_gw_t gw, const char** clazzes, int clazzlen,
   _fjage_gw_t* fgw = gw;
   int64_t t1 = get_deadline(timeout);
   flush_interrupts(fgw);
+  fjage_msg_t msg = mqueue_get_any(gw, clazzes, clazzlen);    // first, as new messages may push it out of a full queue
   service(fgw);
-  fjage_msg_t msg = mqueue_get_any(gw, clazzes, clazzlen);
+  if (msg == NULL) msg = mqueue_get_any(gw, clazzes, clazzlen);
   // look through all that has arrived, even if there is no time to wait
   bool done;
   for (int i = 0; i < MAX_READS && msg == NULL && read_some(fgw, NULL, &done); i++)
