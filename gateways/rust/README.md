@@ -287,7 +287,7 @@ In C++, a failed call throws. Each failure has a class derived from `fjage::Fjag
 
 ### Options
 
-A gateway takes an optional set of options when it is created: `Gateway::with_options()` in Rust, the third argument of `new_Gateway()` in C (after `Options_init()`), and the third constructor argument in C++.
+A gateway takes an optional set of options when it is created: `Gateway::with_options()` in Rust, the third argument of `new_Gateway()` in C (after `fjage_Options_init()`), and the third constructor argument in C++.
 
 | Option | Default | Meaning |
 |---|---|---|
