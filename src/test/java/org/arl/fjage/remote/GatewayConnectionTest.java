@@ -85,6 +85,21 @@ public class GatewayConnectionTest {
   }
 
   @Test
+  public void gatewayAgentListedOnceWhenClassifiedByAgentsQuery() throws Exception {
+    setup();
+    if (!platform.isRunning()) platform.start();
+    FakeGateway gw = new FakeGateway(master.getPort(), "gateway-test4", 1);
+    cleanup.add(gw);
+    assertTrue("Classification probe (agents) was not received", waitUntil(() -> gw.agentsRequests.get() >= 1));
+    assertNull("Gateway was classified before it asked for the agent list", gw.classifiedBy(master));
+    gw.sendLine("{\"action\": \"agents\", \"id\": \"agents-from-gateway\"}");
+    assertTrue("Gateway got no reply to its agents request", waitUntil(() -> gw.responseTo("agents-from-gateway") != null));
+    String rsp = gw.responseTo("agents-from-gateway");
+    assertEquals("Gateway agent not listed exactly once in " + rsp, 1, rsp.split("gateway-test4", -1).length - 1);
+    assertNotNull("Agents query did not classify the gateway", gw.classifiedBy(master));
+  }
+
+  @Test
   public void collisionWithLocalAgentShutsDownGateway() throws Exception {
     setup();
     master.add("gateway-dup", new Agent());
@@ -207,6 +222,7 @@ public class GatewayConnectionTest {
     private final OutputStream out;
     private final Thread reader;
     private final String name;
+    private final int ignoredAgentsRequests;
 
     final Queue<String> received = new ConcurrentLinkedQueue<>();
     final AtomicInteger agentsRequests = new AtomicInteger();
@@ -214,7 +230,12 @@ public class GatewayConnectionTest {
     final CountDownLatch shutdownReceived = new CountDownLatch(1);
 
     FakeGateway(int port, String name) throws IOException {
+      this(port, name, 0);
+    }
+
+    FakeGateway(int port, String name, int ignoredAgentsRequests) throws IOException {
       this.name = name;
+      this.ignoredAgentsRequests = ignoredAgentsRequests;
       sock = new Socket("localhost", port);
       sock.setTcpNoDelay(true);
       out = sock.getOutputStream();
@@ -254,8 +275,8 @@ public class GatewayConnectionTest {
       String id = im.find() ? im.group(1) : null;
       if (id == null) return;
       if (action.equals("agents")) {
-        agentsRequests.incrementAndGet();
         directoryRequests.incrementAndGet();
+        if (agentsRequests.incrementAndGet() <= ignoredAgentsRequests) return;
         sendLine("{\"id\": \"" + id + "\", \"inResponseTo\": \"agents\", \"agentIDs\": [\"" + name + "\"], \"agentTypes\": [\"org.arl.fjage.Agent\"]}");
       } else if (action.equals("containsAgent")) {
         directoryRequests.incrementAndGet();
@@ -279,6 +300,22 @@ public class GatewayConnectionTest {
       } catch (IOException ex) {
         // connection closed
       }
+    }
+
+    String responseTo(String id) {
+      for (String line: received) {
+        Matcher im = ID.matcher(line);
+        if (im.find() && im.group(1).equals(id)) return line;
+      }
+      return null;
+    }
+
+    ConnectionHandler classifiedBy(MasterContainer master) {
+      for (ConnectionHandler h: master.getConnectionHandlers()) {
+        AgentID gw = h.getGatewayAgent();
+        if (gw != null && gw.getName().equals(name)) return h;
+      }
+      return null;
     }
 
     boolean isConnected() {
