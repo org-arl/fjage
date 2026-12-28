@@ -8,7 +8,6 @@
 
 #include <unistd.h>
 
-#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -60,8 +59,9 @@ struct SendMsgReq : Message {
 
 struct SendMsgRsp : Message {
   int32_t id = 0;
-  int32_t type = 0;
-  FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative::INFORM, id, type)
+  int32_t kind = 0;
+  FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative::INFORM, id,
+                FJAGE_NAMED(kind, "type"))
 };
 
 struct StatusNtf : Message {
@@ -271,6 +271,39 @@ static void testParameters(Gateway &gw) {
   CHECK(server.get<std::string>("s") == std::string("xxx"));
   CHECK(server.get<int32_t>("y", 1) == 3);
 
+  Map all = server.getAll();
+  CHECK(all.size() >= 3 && !all.contains("nothing"));
+  std::string x, text;
+  for (const auto &key : all.keys()) {
+    std::string name = key.substr(key.rfind('.') + 1);
+    if (name == "x")
+      x = key;
+    if (name == "s")
+      text = key;
+  }
+  CHECK(all.contains(x) && all.get<int32_t>(x) == 1);
+  CHECK(all.get<std::string>(text) == std::string("xxx"));
+  CHECK(!all.get<int32_t>(text));
+  CHECK(x.find('.') != std::string::npos);
+  CHECK(all.contains("x") && all.get<int32_t>("x") == 1);
+  CHECK(all.get<std::string>("s") == std::string("xxx"));
+
+  Map inner;
+  inner.set("depth", 30).set("site", "reef");
+  Map outer;
+  outer.set("where", inner).set("fix", std::vector<double>{1.5, 2.5});
+  inner.set("depth", 31);
+  auto held = outer.get<Map>("where");
+  REQUIRE(held);
+  CHECK(held->get<int32_t>("depth") == 30 && held->get<std::string>("site") == std::string("reef"));
+  Map copy = outer;
+  CHECK(copy.size() == 2 &&
+        copy.get<std::vector<double>>("fix") == std::vector<double>({1.5, 2.5}));
+  GenericMessage carrier;
+  carrier.set("where", inner).set("count", 7);
+  CHECK(carrier.get<Map>("where")->get<int32_t>("depth") == 31);
+  CHECK(carrier.fields().size() == 2 && carrier.fields().get<int32_t>("count") == 7);
+
   CHECK(server.set("a", 42) == 42);
   CHECK(server.get<int32_t>("a") == 42);
   CHECK(server.set("a", 0) == 0);
@@ -306,7 +339,7 @@ static void testCustomMessages(Gateway &gw) {
   for (int i = 1; i <= 3; i++) {
     auto rsp = gw.receive<SendMsgRsp>(5000);
     REQUIRE(rsp);
-    CHECK(rsp->id == i && rsp->type == 1);
+    CHECK(rsp->id == i && rsp->kind == 1);
     CHECK(rsp->inReplyTo == req.messageID);
     CHECK(rsp->sender && rsp->sender->getName() == "echo");
   }
@@ -333,8 +366,14 @@ static void testCustomMessages(Gateway &gw) {
   REQUIRE(generic);
   CHECK(std::string(generic->getClassName()) == "org.arl.fjage.test.SendMsgRsp");
   CHECK(generic->sender && generic->sender->getName() == "echo");
-  CHECK(!gw.receiveIf<SendMsgRsp>(
-      [](const SendMsgRsp &) -> bool { throw std::runtime_error("filter"); }, 300));
+  bool thrown = false;
+  try {
+    gw.receiveIf<SendMsgRsp>([](const SendMsgRsp &) -> bool { throw std::runtime_error("filter"); },
+                             5000);
+  } catch (const std::runtime_error &ex) {
+    thrown = std::string(ex.what()) == "filter";
+  }
+  CHECK(thrown);
   gw.flush();
 
   /* the sender of a received message can be asked directly */

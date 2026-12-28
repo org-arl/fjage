@@ -21,11 +21,7 @@
   F(String,  country, NULL)          \
   F(int32_t, days,    1)
 
-FJAGE_MESSAGE(
-    WeatherForecastReq,
-    "org.example.WeatherForecastReq",
-    Performative_REQUEST,
-    WeatherForecastReq_FIELDS);
+FJAGE_MESSAGE(WeatherForecastReq, "org.example.WeatherForecastReq", Performative_REQUEST);
 
 /*
  * This line gives the Groovy-like new_WeatherForecastReq(...). Without it,
@@ -39,11 +35,7 @@ FJAGE_MESSAGE(
   F(double,        maxTemp, 0)       \
   F(array(String), outlook, NULL)
 
-FJAGE_MESSAGE(
-    WeatherForecastRsp,
-    "org.example.WeatherForecastRsp",
-    Performative_INFORM,
-    WeatherForecastRsp_FIELDS);
+FJAGE_MESSAGE(WeatherForecastRsp, "org.example.WeatherForecastRsp", Performative_INFORM);
 
 int main(int argc, char **argv) {
   int port = argc > 1 ? atoi(argv[1]) : 5081;

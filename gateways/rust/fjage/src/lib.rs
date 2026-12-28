@@ -28,6 +28,7 @@ mod error;
 mod gateway;
 mod message;
 pub mod messages;
+mod parameters;
 mod util;
 mod value;
 
@@ -36,6 +37,7 @@ pub use error::{FjageError, Result};
 pub use fjage_derive::message;
 pub use gateway::{Gateway, Options, Timeout};
 pub use message::{GenericMessage, Message, Performative};
+pub use parameters::Parameters;
 pub use util::new_message_id;
 pub use value::{FromValue, Value};
 

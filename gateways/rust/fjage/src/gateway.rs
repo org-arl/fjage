@@ -99,9 +99,16 @@ enum Deadline {
     At(Instant),
 }
 
-struct Writer {
-    stream: Option<TcpStream>,
-    outgoing: VecDeque<String>,
+enum Outgoing {
+    Line(String),
+    /// The watch list as it stands when it is written.
+    Watch,
+}
+
+struct Outbox {
+    stream: Option<Arc<TcpStream>>,
+    sign_on: VecDeque<Outgoing>,
+    outgoing: VecDeque<Outgoing>,
     // topics in their JSON form
     subscriptions: BTreeSet<String>,
 }
@@ -120,7 +127,8 @@ pub(crate) struct Inner {
     options: Options,
     closed: AtomicU8,
     losses: AtomicU64,
-    writer: Mutex<Writer>,
+    outbox: Mutex<Outbox>,
+    outgoing_changed: Condvar,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -160,6 +168,11 @@ impl Gateway {
 
     /// Connects to a master container over TCP.
     pub fn with_options(hostname: &str, port: u16, options: Options) -> Result<Gateway> {
+        if options.reconnect && options.reconnect_delay.is_zero() {
+            return Err(FjageError::InvalidArgument(
+                "the reconnect delay is zero".into(),
+            ));
+        }
         let stream = connect(hostname, port, options.connect_timeout)
             .map_err(FjageError::ConnectionFailed)?;
         let reader = stream.try_clone().map_err(FjageError::ConnectionFailed)?;
@@ -169,11 +182,13 @@ impl Gateway {
             port,
             closed: AtomicU8::new(OPEN),
             losses: AtomicU64::new(0),
-            writer: Mutex::new(Writer {
+            outbox: Mutex::new(Outbox {
                 stream: None,
+                sign_on: VecDeque::new(),
                 outgoing: VecDeque::new(),
                 subscriptions: BTreeSet::new(),
             }),
+            outgoing_changed: Condvar::new(),
             state: Mutex::new(State {
                 queue: VecDeque::new(),
                 answers: HashMap::new(),
@@ -183,12 +198,21 @@ impl Gateway {
             changed: Condvar::new(),
             options,
         });
-        inner.connected(stream);
-        let thread_inner = inner.clone();
-        std::thread::Builder::new()
-            .name("fjage-gateway".into())
-            .spawn(move || thread_inner.run(reader))
-            .map_err(FjageError::ConnectionFailed)?;
+        let auth_id = inner.connected(stream);
+        let reading = inner.clone();
+        let writing = inner.clone();
+        let started = spawn("fjage-reader", move || reading.run(reader))
+            .and_then(|_| spawn("fjage-writer", move || writing.write_lines()));
+        if let Err(e) = started {
+            inner.close();
+            return Err(FjageError::ConnectionFailed(e));
+        }
+        if let Some(id) = auth_id {
+            if let Err(e) = inner.await_auth(&id) {
+                inner.close();
+                return Err(e);
+            }
+        }
         let agent_id = AgentID::owned(&inner.name, false, &inner);
         Ok(Gateway { inner, agent_id })
     }
@@ -383,29 +407,52 @@ fn strings_in(answer: &serde_json::Map<String, Json>, key: &str) -> Vec<String> 
         .collect()
 }
 
-impl Writer {
-    fn write(&mut self, line: &str) -> bool {
-        let Some(stream) = self.stream.as_mut() else {
-            return false;
-        };
-        log::debug!(">>> {line}");
-        let written = stream
-            .write_all(line.as_bytes())
-            .and_then(|_| stream.write_all(b"\n"));
-        if let Err(e) = written {
-            log::info!("connection lost while writing: {e}");
-            // wakes the reader thread, which then reconnects or closes
-            let _ = stream.shutdown(Shutdown::Both);
-            self.stream = None;
-            return false;
-        }
-        true
-    }
+fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(run)
+        .map(|_| ())
+}
 
+fn write_line(stream: &TcpStream, line: &str) -> bool {
+    log::debug!(">>> {line}");
+    let mut stream = stream;
+    match stream.write_all(format!("{line}\n").as_bytes()) {
+        Ok(()) => true,
+        Err(e) => {
+            log::info!("connection lost while writing: {e}");
+            false
+        }
+    }
+}
+
+impl Outbox {
     fn watch_line(&self, name: &str) -> String {
         let mut watch: Vec<&str> = self.subscriptions.iter().map(String::as_str).collect();
         watch.push(name);
         json!({"action": "wantsMessagesFor", "agentIDs": watch}).to_string()
+    }
+
+    fn text(&self, outgoing: &Outgoing, name: &str) -> String {
+        match outgoing {
+            Outgoing::Line(line) => line.clone(),
+            Outgoing::Watch => self.watch_line(name),
+        }
+    }
+
+    /// Drops the connection, which also wakes the reader thread.
+    fn disconnect(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        self.sign_on.clear();
+    }
+
+    fn trim(&mut self, limit: usize) {
+        while self.outgoing.len() > limit {
+            self.outgoing.pop_front();
+            log::warn!("outgoing queue is full, dropped the oldest message");
+        }
     }
 }
 
@@ -414,8 +461,14 @@ impl Inner {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn lock_writer(&self) -> MutexGuard<'_, Writer> {
-        self.writer.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock_outbox(&self) -> MutexGuard<'_, Outbox> {
+        self.outbox.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn after(duration: Duration) -> Deadline {
+        Instant::now()
+            .checked_add(duration)
+            .map_or(Deadline::Never, Deadline::At)
     }
 
     fn is_closed(&self) -> bool {
@@ -443,63 +496,153 @@ impl Inner {
         {
             return;
         }
-        let mut writer = self.lock_writer();
-        writer.write(SIGN_OFF);
-        writer.outgoing.clear();
-        if let Some(stream) = writer.stream.take() {
-            let _ = stream.shutdown(Shutdown::Both);
-        }
-        drop(writer);
-        let _state = self.lock_state();
+        drop(self.lock_outbox());
+        self.outgoing_changed.notify_all();
+        drop(self.lock_state());
         self.changed.notify_all();
     }
 
-    fn connected(&self, stream: TcpStream) {
-        let mut writer = self.lock_writer();
-        writer.stream = Some(stream);
+    /// Takes a new connection into use. Returns the ID of the request that
+    /// presents the credentials, if there are any.
+    fn connected(&self, stream: TcpStream) -> Option<String> {
+        let mut outbox = self.lock_outbox();
+        if self.is_closed() {
+            let _ = stream.shutdown(Shutdown::Both);
+            return None;
+        }
         let mut auth = json!({"action": "auth", "name": self.name});
+        let mut auth_id = None;
         if let Some(credentials) = &self.options.credentials {
+            let id = new_message_id();
             auth["creds"] = json!(credentials);
-            auth["id"] = json!(new_message_id());
+            auth["id"] = json!(id);
+            auth_id = Some(id);
         }
-        writer.write(&auth.to_string());
-        let watch = writer.watch_line(&self.name);
-        writer.write(&watch);
-        while let Some(line) = writer.outgoing.pop_front() {
-            if !writer.write(&line) {
-                writer.outgoing.push_front(line);
-                break;
-            }
-        }
+        outbox.stream = Some(Arc::new(stream));
+        outbox.sign_on = VecDeque::from([Outgoing::Line(auth.to_string()), Outgoing::Watch]);
+        outbox
+            .outgoing
+            .retain(|outgoing| matches!(outgoing, Outgoing::Line(_)));
+        self.outgoing_changed.notify_all();
+        auth_id
     }
 
-    /// Writes a line now, or keeps it for when the connection is back.
+    /// Waits for the master's verdict on the credentials.
+    fn await_auth(&self, id: &str) -> Result<()> {
+        let refused = |why: &str| {
+            FjageError::ConnectionFailed(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                why.to_string(),
+            ))
+        };
+        let deadline = Self::after(self.options.connect_timeout);
+        let mut state = self.lock_state();
+        state.answers.insert(id.to_string(), None);
+        let result = loop {
+            if self.is_closed() {
+                break Err(refused(
+                    "the connection closed before the credentials were accepted",
+                ));
+            }
+            if let Some(answer) = state.answers.get_mut(id).and_then(Option::take) {
+                break match answer.get("auth") {
+                    Some(Json::Bool(true)) => Ok(()),
+                    _ => Err(refused("the master container refused the credentials")),
+                };
+            }
+            match self.wait(state, &deadline) {
+                Some(guard) => state = guard,
+                None => {
+                    log::warn!(
+                        "the master container did not say whether it accepts the credentials"
+                    );
+                    state = self.lock_state();
+                    break Ok(());
+                }
+            }
+        };
+        state.answers.remove(id);
+        result
+    }
+
+    /// Hands a line to the writer thread. While the connection is down, the
+    /// line is kept for when it is back.
     fn write_or_queue(&self, line: String) -> Result<()> {
-        let mut writer = self.lock_writer();
+        let mut outbox = self.lock_outbox();
         if self.is_closed() {
             return Err(FjageError::GatewayClosed);
         }
-        if !writer.write(&line) {
-            if writer.outgoing.len() >= self.options.send_queue_size {
-                writer.outgoing.pop_front();
-                log::warn!("outgoing queue is full, dropped the oldest message");
-            }
-            writer.outgoing.push_back(line);
+        outbox.outgoing.push_back(Outgoing::Line(line));
+        if outbox.stream.is_none() {
+            outbox.trim(self.options.send_queue_size);
         }
+        self.outgoing_changed.notify_all();
         Ok(())
     }
 
     fn watch(&self, change: impl FnOnce(&mut BTreeSet<String>) -> bool) -> bool {
-        let mut writer = self.lock_writer();
+        let mut outbox = self.lock_outbox();
         if self.is_closed() {
             return false;
         }
-        if change(&mut writer.subscriptions) {
-            // if this write fails, the list is sent again after reconnecting
-            let line = writer.watch_line(&self.name);
-            writer.write(&line);
+        // while the connection is down, signing on again sends the list
+        if change(&mut outbox.subscriptions) && outbox.stream.is_some() {
+            outbox.outgoing.push_back(Outgoing::Watch);
+            self.outgoing_changed.notify_all();
         }
         true
+    }
+
+    /// The writer thread: the only place that writes to the connection, so
+    /// that no caller waits on the network.
+    fn write_lines(self: Arc<Self>) {
+        let mut outbox = self.lock_outbox();
+        while !self.is_closed() {
+            let next = outbox.stream.clone().and_then(|stream| {
+                let (outgoing, sign_on) = match outbox.sign_on.pop_front() {
+                    Some(outgoing) => (outgoing, true),
+                    None => (outbox.outgoing.pop_front()?, false),
+                };
+                Some((stream, outgoing, sign_on))
+            });
+            let Some((stream, outgoing, sign_on)) = next else {
+                outbox = self
+                    .outgoing_changed
+                    .wait(outbox)
+                    .unwrap_or_else(|e| e.into_inner());
+                continue;
+            };
+            let line = outbox.text(&outgoing, &self.name);
+            drop(outbox);
+            let written = write_line(&stream, &line);
+            outbox = self.lock_outbox();
+            if written {
+                continue;
+            }
+            if outbox
+                .stream
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(s, &stream))
+            {
+                outbox.disconnect();
+            }
+            if !sign_on {
+                outbox.outgoing.push_front(outgoing);
+                outbox.trim(self.options.send_queue_size);
+            }
+        }
+        let stream = outbox.stream.take();
+        let lines: Vec<String> = std::mem::take(&mut outbox.outgoing)
+            .iter()
+            .map(|outgoing| outbox.text(outgoing, &self.name))
+            .collect();
+        outbox.sign_on.clear();
+        drop(outbox);
+        if let Some(stream) = stream {
+            let _ =
+                lines.iter().all(|line| write_line(&stream, line)) && write_line(&stream, SIGN_OFF);
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 
     fn agent_from_json(self: &Arc<Self>, name: &str) -> AgentID {
@@ -517,7 +660,7 @@ impl Inner {
         match timeout {
             Timeout::NonBlocking => Deadline::Now,
             Timeout::Blocking => Deadline::Never,
-            Timeout::Default => Deadline::At(Instant::now() + self.lock_state().timeout),
+            Timeout::Default => Self::after(self.lock_state().timeout),
             Timeout::Millis(ms) => Instant::now()
                 .checked_add(Duration::from_millis(ms))
                 .map_or(Deadline::Never, Deadline::At),
@@ -658,7 +801,7 @@ impl Inner {
             .fail_fast
             .then(|| self.losses.load(Ordering::SeqCst));
         let mut state = self.lock_state();
-        let deadline = Deadline::At(Instant::now() + state.directory_timeout);
+        let deadline = Self::after(state.directory_timeout);
         state.answers.insert(id.clone(), None);
         drop(state);
         let written = self.write_or_queue(request.to_string());
@@ -671,7 +814,13 @@ impl Inner {
                 break Err(e);
             }
             if let Some(answer) = state.answers.get_mut(&id).and_then(Option::take) {
-                break Ok(answer);
+                break if answer.get("auth") == Some(&Json::Bool(false)) {
+                    Err(FjageError::Protocol(format!(
+                        "the master container refused {action} for lack of authentication"
+                    )))
+                } else {
+                    Ok(answer)
+                };
             }
             match self.wait(state, &deadline) {
                 Some(guard) => state = guard,
@@ -689,7 +838,7 @@ impl Inner {
         let mut stream = Some(stream);
         while let Some(connection) = stream.take() {
             let keep = self.read(connection);
-            self.lock_writer().stream = None;
+            self.lock_outbox().disconnect();
             if self.is_closed() {
                 break;
             }
@@ -716,7 +865,7 @@ impl Inner {
 
     fn reconnect(&self) -> Option<TcpStream> {
         loop {
-            let deadline = Deadline::At(Instant::now() + self.options.reconnect_delay);
+            let deadline = Self::after(self.options.reconnect_delay);
             let mut state = self.lock_state();
             while !self.is_closed() {
                 match self.wait(state, &deadline) {
@@ -731,11 +880,11 @@ impl Inner {
                 .and_then(|s| Ok((s.try_clone()?, s)));
             match attempt {
                 Ok((reader, stream)) => {
+                    self.connected(stream);
                     if self.is_closed() {
                         return None;
                     }
                     log::info!("reconnected to {}:{}", self.hostname, self.port);
-                    self.connected(stream);
                     return Some(reader);
                 }
                 Err(e) => log::debug!("reconnect failed: {e}"),
@@ -768,13 +917,13 @@ impl Inner {
 
     /// Handles one line from the master. Returns false on a shutdown request.
     fn handle(self: &Arc<Self>, text: &str) -> bool {
-        let Ok(Json::Object(mut object)) = serde_json::from_str::<Json>(text) else {
+        let Some(Json::Object(mut object)) = crate::value::parse_line(text) else {
             log::warn!("ignored a line that is not a JSON object");
             return true;
         };
         if let Some(alive) = object.get("alive") {
             if alive == &Json::Bool(true) {
-                self.lock_writer().write(ALIVE);
+                let _ = self.write_or_queue(ALIVE.to_string());
             }
             return true;
         }
@@ -787,7 +936,7 @@ impl Inner {
             let mut rsp = body;
             rsp["id"] = id.clone();
             rsp["inResponseTo"] = json!(action);
-            self.lock_writer().write(&rsp.to_string());
+            let _ = self.write_or_queue(rsp.to_string());
         };
         match action.as_deref() {
             Some("send") => match object.remove("message").and_then(GenericMessage::from_json) {
@@ -809,7 +958,11 @@ impl Inner {
             None => {
                 if object.get("auth") == Some(&Json::Bool(false)) {
                     log::error!(
-                        "the master container refused a request for lack of authentication"
+                        "the master container refused {} for lack of authentication",
+                        object
+                            .get("inResponseTo")
+                            .and_then(Json::as_str)
+                            .unwrap_or("a request")
                     );
                 }
                 if let Json::String(id) = &id {
@@ -829,7 +982,7 @@ impl Inner {
     fn wants(&self, msg: &GenericMessage) -> bool {
         match &msg.recipient {
             Some(recipient) if recipient.is_topic() => self
-                .lock_writer()
+                .lock_outbox()
                 .subscriptions
                 .contains(&recipient.to_json()),
             Some(recipient) => recipient.name() == self.name,

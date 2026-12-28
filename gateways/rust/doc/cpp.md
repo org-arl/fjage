@@ -90,10 +90,11 @@ void flush();
 ```
 
 - The constructor connects to the master container. The first connection is tried once, and the constructor throws `ConnectionFailedError` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
-- `close()` ends the connection and wakes every call that is waiting on the gateway. Those calls, and later ones, throw `GatewayClosedError`. A closed gateway cannot be opened again.
+- `close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. Those calls, and later ones, throw `GatewayClosedError`. A closed gateway cannot be opened again.
 - The destructor closes the gateway and releases it. No other thread may be using the gateway then.
 - `getAgentID()` is the agent ID of the gateway itself.
-- `setTimeout()` sets the default wait for `request()` and the wait for parameter access. `setDirectoryTimeout()` sets the wait for the lookup calls.
+- `setTimeout()` sets the default wait for `request()` and the wait for parameter access. `setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit.
+- If `credentials` are given and the master container refuses them, the constructor throws `ConnectionFailedError`. A lookup that the master container refuses for lack of authentication throws `ProtocolError`.
 - `flush()` discards the messages that are waiting to be received.
 
 A `Gateway` can be moved but not copied. One that has been moved from behaves as a closed gateway.
@@ -109,7 +110,7 @@ options.timeout = 500;
 Gateway gw("localhost", 5081, options);
 ```
 
-A new `Options` holds the defaults.
+A new `Options` holds the defaults. `timeout` and `directoryTimeout` may be -1 for no limit. `reconnectDelay` and `connectTimeout` must be more than 0. With any other value, the constructor throws `std::invalid_argument`.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -117,7 +118,7 @@ A new `Options` holds the defaults.
 | `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
 | `reconnectDelay` | `int32_t` | 1000 | Wait between attempts to connect again, in milliseconds. |
-| `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. |
+| `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
 | `timeout` | `int32_t` | 1000 | Default wait for `request()`, and the wait for parameter access, in milliseconds. |
 | `directoryTimeout` | `int32_t` | 6000 | Wait for the lookup calls, in milliseconds. |
 | `credentials` | `std::optional<std::string>` | empty | Presented to the master container if it asks. |
@@ -241,7 +242,7 @@ struct WeatherForecastReq : Message {
 
 The macro takes the struct, the fully qualified Java class name, the performative that a new message starts with, and the fields to carry. The master container must have the Java or Groovy class of that name. A message can carry up to 32 fields.
 
-- **Field names.** A field is sent under its member name, so the names are those of the Java class.
+- **Field names.** A field is sent under its member name, so the names are those of the Java class. `FJAGE_NAMED(auto_, "auto")` in the list of fields gives another name to send a member under, for a name that C++ does not allow.
 - **Field types.** A field is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::optional` of any of these.
 - **Defaults.** A field starts with the value its member is given in the struct.
 - **Absent fields.** An empty `std::optional`, or a `float` or `double` that is `NaN`, is not sent. A field that is missing from a received message keeps its initial value.
@@ -275,10 +276,12 @@ GenericMessage(const std::string &className, Performative perf);
 template <class T> std::optional<T> get(const std::string &field) const;
 template <class T> GenericMessage &set(const std::string &field, const T &value);
 template <class T> std::optional<T> as() const;
+Map fields() const;
 ```
 
 - The first two constructors make a message of the fjåge class `org.arl.fjage.GenericMessage`. The third makes a message of any class that has no C++ class.
-- `get<T>()` gives a field as a `T`, or an empty optional if the field is absent or of another type. `T` is any type that a message field can have.
+- `get<T>()` gives a field as a `T`, or an empty optional if the field is absent or of another type. `T` is any type that a message field can have, or a `Map`.
+- `fields()` gives a copy of all the fields, other than the six common ones, as a `Map`.
 - `set()` sets a field, and returns the message so that calls can be chained.
 - `as<T>()` gives the same message as a `T`, or an empty optional if its class is neither `T` nor a child of `T`.
 
@@ -290,6 +293,31 @@ req.set("days", std::vector<int32_t>{1, 2, 3});
 auto city = req.get<std::string>("city");
 ```
 
+## Maps
+
+A `Map` holds values by name: all the parameters of an agent, the fields of a generic message, or a map that either of them holds.
+
+```cpp
+Map();
+size_t map.size() const;
+std::vector<std::string> map.keys() const;
+bool map.contains(const std::string &key) const;
+template <class T> std::optional<T> map.get(const std::string &key) const;
+template <class T> Map &map.set(const std::string &key, const T &value);
+```
+
+`get<T>()` and `set()` work as they do on a generic message. `T` is any type that a message field can have, or a `Map` for a map held inside another. A `Map` is copied like any value, and a map got from another map is a copy of its own.
+
+```cpp
+Map where;
+where.set("site", "reef").set("depth", 30);
+
+GenericMessage msg;
+msg.set("where", where);
+
+auto depth = msg.get<Map>("where")->get<int32_t>("depth");
+```
+
 ## Sending
 
 ```cpp
@@ -299,7 +327,7 @@ bool aid.send(const Message &msg) const;
 
 `gw.send()` sends the message to the recipient named in it. `aid.send()` sends it to that agent or topic, whatever the message names.
 
-Both return at once. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 ## Requests
 
@@ -345,7 +373,7 @@ std::optional<T> gw.receiveIf(const std::function<bool(const T &)> &filter, int3
 
 - `receive()` takes the next message of any class. `receive<T>()` takes the next message of class `T`, or of a child class of `T`.
 - `receiveReply()` takes the reply to the given message, or to the message with the given ID.
-- `receiveIf()` takes the next message of class `T` that the filter accepts. The filter must not use the gateway.
+- `receiveIf()` takes the next message of class `T` that the filter accepts. The filter must not use the gateway. An exception thrown by the filter is thrown from `receiveIf()`, and the message that the filter was given is discarded.
 
 Each returns an empty optional if no such message arrives in time. Messages that a call does not take stay in the queue for other calls.
 
@@ -382,11 +410,15 @@ std::optional<T> aid.get(const std::string &param, int32_t index = NO_INDEX) con
 
 template <class T>
 std::optional<T> aid.set(const std::string &param, const T &value, int32_t index = NO_INDEX) const;
+
+Map aid.getAll(int32_t index = NO_INDEX) const;
 ```
 
 `T` is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`. The index is given for a parameter that has one, such as `gain` of channel 1.
 
 `get<T>()` reads a parameter. The result is empty only if the parameter has no value.
+
+`getAll()` reads every parameter of the agent into a `Map`, or every indexed parameter when given an index. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. `get<T>()` and `contains()` on this map also accept the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. `set()` and `keys()` always use the full name.
 
 `set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for. Text given as a string literal comes back as a `std::string`.
 

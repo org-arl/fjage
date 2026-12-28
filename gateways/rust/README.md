@@ -262,8 +262,8 @@ Only `request()` and the receive calls take a timeout. Parameter access uses the
 `get()` reads a parameter of an agent, and `set()` changes one and gives back the value the agent reports afterwards. Parameters with an index, such as `gain` of channel 1, use the same calls with the index given.
 
 - Rust: `let gain: f64 = agent.get("gain")?;` The type of the variable chooses the type read. `get_all()` reads every parameter.
-- C: one function for each type, such as `AgentID_getDouble()` and `AgentID_setString()`.
-- C++: `agent.get<double>("gain")` returns a `std::optional`, which is empty only if the parameter has no value.
+- C: one function for each type, such as `AgentID_getDouble()` and `AgentID_setString()`. `AgentID_getAll()` reads every parameter into a `Map`.
+- C++: `agent.get<double>("gain")` returns a `std::optional`, which is empty only if the parameter has no value. `agent.getAll()` reads every parameter into a `Map`.
 
 ### Failures
 
@@ -295,7 +295,7 @@ A gateway takes an optional set of options when it is created: `Gateway::with_op
 | Send queue size | 256 | Messages kept for sending while the connection is down |
 | Reconnect | on | Connect again when the connection is lost |
 | Reconnect delay | 1 s | Wait between attempts to connect again |
-| Connect timeout | 10 s | Longest wait for one connection attempt |
+| Connect timeout | 10 s | Longest wait for one connection attempt, and for the master container to take what is sent |
 | Request timeout | 1 s | Default wait for `request()`, and the wait for parameter access |
 | Directory timeout | 6 s | Wait for the lookup calls |
 | Credentials | none | Presented to the container if it asks |
@@ -305,13 +305,13 @@ A gateway takes an optional set of options when it is created: `Gateway::with_op
 
 The gateway logs problems, such as a lost connection or a call that failed.
 
-The C and C++ interfaces write the log to standard error. `setLogLevel()` chooses how much: `FJAGE_LOG_OFF`, `FJAGE_LOG_ERROR`, `FJAGE_LOG_WARN` (the default), `FJAGE_LOG_INFO` or `FJAGE_LOG_DEBUG`.
+The C and C++ interfaces write the log to standard error. `fjage_setLogLevel()` in C and `fjage::setLogLevel()` in C++ choose how much: `FJAGE_LOG_OFF`, `FJAGE_LOG_ERROR`, `FJAGE_LOG_WARN` (the default), `FJAGE_LOG_INFO` or `FJAGE_LOG_DEBUG`.
 
 The Rust crate logs through the standard `log` crate, so its messages go to whatever logger the program has set up, and nowhere if it has none.
 
 ### C names
 
-The C names are short by default: `Gateway`, `AgentID_send`, `Message_getString`. Each is also available with the prefix `fjage_`, as in `fjage_Gateway`. A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header and uses the prefixed names. A few names have no short form because the short form would clash with C itself: `fjage_new` and `fjage_free`.
+The C names are short by default: `Gateway`, `AgentID_send`, `Message_getString`. Each is also available with the prefix `fjage_`, as in `fjage_Gateway`. A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header and uses the prefixed names. A few names have no short form, because the short one would be too likely to clash: `fjage_new`, `fjage_free`, `fjage_Options`, `fjage_Options_init` and `fjage_setLogLevel`.
 
 ### C memory
 
@@ -333,7 +333,7 @@ Three things are not released by the caller:
 - Fields inside a message, such as `rsp->contents`, belong to the message and go with it.
 - The gateway's own agent ID from `Gateway_getAgentID()` belongs to the gateway.
 
-The library keeps track of what it has returned. If `fjage_free()` is given `NULL` it does nothing. If it is given anything else that the library did not return, or that was released already, it logs a warning and leaves it alone.
+The library keeps track of what it has returned. If `fjage_free()` is given `NULL` it does nothing. If it is given anything else that the library did not return, or that was released already, it logs a warning and leaves it alone. This check is a help and not a guarantee: once the library has reused the memory of a released pointer for something new, releasing the old pointer again releases the new thing.
 
 `Gateway_close()` closes the gateway but does not release it, so that other threads still using it get an error and not a crash. `fjage_free()` on a gateway closes and releases it, and must be called only when no thread is using the gateway.
 

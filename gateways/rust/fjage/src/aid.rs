@@ -1,6 +1,6 @@
 use crate::gateway::Inner;
 use crate::message::{GenericMessage, Message};
-use crate::{FjageError, FromValue, Performative, Result, Timeout, Value};
+use crate::{FjageError, FromValue, Parameters, Performative, Result, Timeout, Value};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Weak};
@@ -109,12 +109,12 @@ impl AgentID {
     }
 
     /// Reads all parameters of this agent, by the names the agent reports.
-    pub fn get_all(&self) -> Result<BTreeMap<String, Value>> {
+    pub fn get_all(&self) -> Result<Parameters> {
         self.get_all_indexed(-1)
     }
 
     /// Reads all indexed parameters of this agent at an index.
-    pub fn get_all_indexed(&self, index: i32) -> Result<BTreeMap<String, Value>> {
+    pub fn get_all_indexed(&self, index: i32) -> Result<Parameters> {
         let mut req = GenericMessage::new(PARAMETER_REQ, Performative::Request);
         req.set("index", index);
         let rsp = self.parameter_rsp(&req)?;
@@ -125,7 +125,7 @@ impl AgentID {
         if let Some(Value::String(name)) = rsp.get("param") {
             all.insert(name.clone(), rsp.get("value").cloned().unwrap_or_default());
         }
-        Ok(all)
+        Ok(all.into())
     }
 
     /// Changes a parameter of this agent, and returns the value the agent

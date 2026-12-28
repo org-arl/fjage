@@ -10,10 +10,12 @@ use crate::aid::CAgentID;
 use crate::gateway::{CGateway, agent, argument, finish, gateway, invalid, timeout};
 use crate::memory::{Handed, hand_out};
 use crate::{guarded, text};
-use fjage::{AgentID, FjageError, FromValue, GenericMessage, Message, Performative, Value};
+use fjage::{
+    AgentID, FjageError, FromValue, GenericMessage, Message, Parameters, Performative, Value,
+};
 use std::alloc::Layout;
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::Mutex;
 
@@ -33,6 +35,8 @@ const LONG_ARRAY: u32 = 8;
 const FLOAT_ARRAY: u32 = 9;
 const DOUBLE_ARRAY: u32 = 10;
 const STRING_LIST: u32 = 11;
+const MAP: u32 = 12;
+const LIST: u32 = 13;
 
 /// Mirrors `fjage_Field` in the header.
 #[repr(C)]
@@ -102,8 +106,9 @@ struct Owned {
     layout: Layout,
     // text, arrays and agent IDs that the struct's fields point to
     keep: Vec<Box<dyn Any>>,
-    // results of getters by name, so that a pointer stays valid across calls
-    cache: HashMap<(String, u32), Cached>,
+    // the fields by name, made when first asked for; a separate allocation, so
+    // that it and this struct can be changed through each other
+    fields: *mut CMap,
     views: Vec<*mut Owned>,
 }
 
@@ -111,6 +116,9 @@ impl Drop for Owned {
     fn drop(&mut self) {
         for &view in &self.views {
             drop(unsafe { Box::from_raw(view) });
+        }
+        if !self.fields.is_null() {
+            drop(unsafe { Box::from_raw(self.fields) });
         }
         unsafe { std::alloc::dealloc(self.block, self.layout) };
     }
@@ -420,7 +428,7 @@ unsafe fn to_struct(generic: GenericMessage, ty: &CType) -> *mut CCommon {
         block,
         layout,
         keep,
-        cache: HashMap::new(),
+        fields: std::ptr::null_mut(),
         views: Vec::new(),
     });
     unsafe { (*common).hdr.owner = Box::into_raw(owned) as *mut c_void };
@@ -665,8 +673,8 @@ pub unsafe extern "C" fn fjage_AgentID_parameter_(
             let value = if holder.is_null() {
                 aid.aid.get_indexed::<Value>(param, index)?
             } else {
-                let value = field_value(holder, c"value".as_ptr())
-                    .ok_or_else(|| invalid("no value to set"))?;
+                let value =
+                    message_value(holder, "value").ok_or_else(|| invalid("no value to set"))?;
                 aid.aid.set_indexed(param, index, value)?
             };
             let mut generic = GenericMessage::default();
@@ -726,11 +734,10 @@ pub unsafe extern "C" fn fjage_Message_getClassName_(msg: *const CHeader) -> *co
 }
 
 /// The value of a field by name: from the struct if its type lists the field, or else from the message as it arrived.
-unsafe fn field_value(msg: *const CHeader, name: *const c_char) -> Option<Value> {
+unsafe fn message_value(msg: *const CHeader, name: &str) -> Option<Value> {
     if msg.is_null() {
         return None;
     }
-    let name = unsafe { text(name) }?;
     let ty = unsafe { checked_type((*msg).type_) }?;
     match unsafe { find_field(ty, name) } {
         Some(field) => unsafe { read_field(msg as *const u8, field) },
@@ -738,23 +745,13 @@ unsafe fn field_value(msg: *const CHeader, name: *const c_char) -> Option<Value>
     }
 }
 
-unsafe fn set_field(msg: *mut CHeader, name: *const c_char, value: Option<Value>) {
-    if msg.is_null() {
-        return;
-    }
-    let Some(name) = (unsafe { text(name) }) else {
-        return;
-    };
+unsafe fn set_message_value(msg: *mut CHeader, name: &str, value: Option<Value>) {
     let Some(ty) = (unsafe { checked_type((*msg).type_) }) else {
         return;
     };
     let Some(owned) = (unsafe { owner(msg) }) else {
-        log::warn!(
-            "field {name} was not set: fields are set by name only on a message from the library"
-        );
         return;
     };
-    owned.cache.retain(|(cached, _), _| cached != name);
     match (unsafe { find_field(ty, name) }, value) {
         (Some(field), Some(value)) => {
             if !unsafe { write_field(msg as *mut u8, field, &value, &mut owned.keep) } {
@@ -769,19 +766,289 @@ unsafe fn set_field(msg: *mut CHeader, name: *const c_char, value: Option<Value>
     }
 }
 
-macro_rules! scalar_field {
+unsafe fn message_values(msg: *const CHeader) -> BTreeMap<String, Value> {
+    let mut values = BTreeMap::new();
+    if let Some(owned) = unsafe { owner(msg) } {
+        for (name, value) in owned.generic.fields() {
+            values.insert(name.to_string(), value.clone());
+        }
+    }
+    if let Some(ty) = unsafe { checked_type((*msg).type_) } {
+        for field in unsafe { fields(ty) } {
+            let Some(name) = (unsafe { text(field.name) }) else {
+                continue;
+            };
+            match unsafe { read_field(msg as *const u8, field) } {
+                Some(value) => values.insert(name.to_string(), value),
+                None => values.remove(name),
+            };
+        }
+    }
+    values
+}
+
+// ---- maps ----
+
+enum Source {
+    Values(BTreeMap<String, Value>),
+    /// The parameters of an agent, which are also found by their short names.
+    Parameters(Parameters),
+    /// The fields of a message struct that the library allocated.
+    Message(*mut CHeader),
+}
+
+/// Named values: the fields of a message, the parameters of an agent, or a map held in either.
+pub struct CMap {
+    source: Source,
+    // what getters returned, so that a pointer stays valid until the map changes
+    cache: HashMap<(String, u32), Cached>,
+    keys: Option<Vec<CString>>,
+    maps: HashMap<String, Box<CMap>>,
+}
+
+impl CMap {
+    fn new(source: Source) -> CMap {
+        CMap {
+            source,
+            cache: HashMap::new(),
+            keys: None,
+            maps: HashMap::new(),
+        }
+    }
+
+    fn handed(source: Source) -> *mut CMap {
+        hand_out(Box::into_raw(Box::new(CMap::new(source))), Handed::Map)
+    }
+
+    unsafe fn value(&self, name: &str) -> Option<Value> {
+        let value = match &self.source {
+            Source::Values(values) => values.get(name).cloned(),
+            Source::Parameters(parameters) => parameters.get(name).cloned(),
+            Source::Message(msg) => unsafe { message_value(*msg, name) },
+        };
+        value.filter(|v| !matches!(v, Value::Null))
+    }
+
+    unsafe fn values(&self) -> BTreeMap<String, Value> {
+        let mut values = match &self.source {
+            Source::Values(values) => values.clone(),
+            Source::Parameters(parameters) => (**parameters).clone(),
+            Source::Message(msg) => unsafe { message_values(*msg) },
+        };
+        values.retain(|_, v| !matches!(v, Value::Null));
+        values
+    }
+
+    unsafe fn set(&mut self, name: &str, value: Option<Value>) {
+        if matches!(self.source, Source::Parameters(_)) {
+            self.cache.clear();
+            self.maps.clear();
+        } else {
+            self.cache.retain(|(cached, _), _| cached != name);
+            self.maps.remove(name);
+        }
+        self.keys = None;
+        let values = match &mut self.source {
+            Source::Values(values) => values,
+            Source::Parameters(parameters) => &mut **parameters,
+            Source::Message(msg) => return unsafe { set_message_value(*msg, name, value) },
+        };
+        match value {
+            Some(value) => {
+                values.insert(name.to_string(), value);
+            }
+            None => {
+                values.remove(name);
+            }
+        }
+    }
+
+    unsafe fn copy(&self) -> Source {
+        match &self.source {
+            Source::Parameters(parameters) => Source::Parameters(parameters.clone()),
+            _ => Source::Values(unsafe { self.values() }),
+        }
+    }
+
+    unsafe fn keys(&mut self) -> &[CString] {
+        if self.keys.is_none() {
+            let keys = unsafe { self.values() }
+                .into_keys()
+                .filter_map(|key| CString::new(key).ok())
+                .collect();
+            self.keys = Some(keys);
+        }
+        self.keys.as_deref().unwrap_or(&[])
+    }
+
+    /// The field as a pointer into the message struct itself, when the struct holds it in exactly the form asked for.
+    unsafe fn direct<T>(&self, name: &str, kind: u32) -> Option<(*const T, usize)> {
+        let Source::Message(msg) = self.source else {
+            return None;
+        };
+        let ty = unsafe { checked_type((*msg).type_) }?;
+        let field = unsafe { find_field(ty, name) }.filter(|f| f.kind == kind)?;
+        let ptr: *const T = unsafe { read(msg as *const u8, field.offset) };
+        let length = if kind == STRING {
+            0
+        } else {
+            unsafe { read(msg as *const u8, field.length_offset) }
+        };
+        Some((ptr, length))
+    }
+
+    /// Keeps a converted value with the map, so that the pointer handed to C stays valid.
+    unsafe fn cached<T: 'static>(
+        &mut self,
+        name: &str,
+        kind: u32,
+        make: impl FnOnce(&Value, &mut Vec<Box<dyn Any>>) -> Option<(*const T, usize)>,
+    ) -> Option<(*const T, usize)> {
+        let key = (name.to_string(), kind);
+        if let Some((_, ptr, length)) = self.cache.get(&key) {
+            return Some((*ptr as *const T, *length));
+        }
+        let value = unsafe { self.value(name) }?;
+        let mut keep = Vec::new();
+        let (ptr, length) = make(&value, &mut keep)?;
+        self.cache
+            .insert(key, (Box::new(keep), ptr as *const c_void, length));
+        Some((ptr, length))
+    }
+}
+
+unsafe fn map_and_key<'a>(map: *const CMap, key: *const c_char) -> Option<(&'a mut CMap, &'a str)> {
+    Some((unsafe { (map as *mut CMap).as_mut() }?, unsafe {
+        text(key)
+    }?))
+}
+
+/// The fields of a message by name. Borrowed; NULL for a message that the library did not make.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Message_fields_(msg: *const CHeader) -> *mut CMap {
+    guarded!(std::ptr::null_mut(), {
+        if msg.is_null() {
+            return std::ptr::null_mut();
+        }
+        let Some(owned) = (unsafe { owner(msg) }) else {
+            log::warn!("fields are reached by name only on a message from the library");
+            return std::ptr::null_mut();
+        };
+        if owned.fields.is_null() {
+            owned.fields = Box::into_raw(Box::new(CMap::new(Source::Message(msg as *mut CHeader))));
+        }
+        owned.fields
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fjage_new_Map() -> *mut CMap {
+    guarded!(std::ptr::null_mut(), {
+        CMap::handed(Source::Values(BTreeMap::new()))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_copy(map: *const CMap) -> *mut CMap {
+    guarded!(std::ptr::null_mut(), {
+        match unsafe { map.as_ref() } {
+            Some(map) => CMap::handed(unsafe { map.copy() }),
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
+pub(crate) unsafe fn release_map(map: *mut c_void) {
+    drop(unsafe { Box::from_raw(map as *mut CMap) });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_AgentID_getAll(
+    aid: *const CAgentID,
+    index: i32,
+    err: *mut c_int,
+) -> *mut CMap {
+    guarded!(std::ptr::null_mut(), {
+        let all = (|| unsafe {
+            Ok(CMap::handed(Source::Parameters(
+                agent(aid)?.aid.get_all_indexed(index)?,
+            )))
+        })();
+        unsafe { finish(err, "reading all parameters", std::ptr::null_mut(), all) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_size(map: *const CMap) -> usize {
+    guarded!(0, {
+        match unsafe { (map as *mut CMap).as_mut() } {
+            Some(map) => unsafe { map.keys() }.len(),
+            None => 0,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_key(map: *const CMap, index: usize) -> *const c_char {
+    guarded!(std::ptr::null(), {
+        unsafe { (map as *mut CMap).as_mut() }
+            .and_then(|map| unsafe { map.keys() }.get(index))
+            .map_or(std::ptr::null(), |key| key.as_ptr())
+    })
+}
+
+fn kind_of(value: &Value) -> u32 {
+    match value {
+        Value::Bool(_) => BOOL,
+        Value::Int(i) if i32::try_from(*i).is_ok() => INT32,
+        Value::Int(_) => INT64,
+        Value::Float(_) => DOUBLE,
+        Value::String(_) => STRING,
+        Value::Bytes(_) => BYTE_ARRAY,
+        Value::Shorts(_) | Value::Ints(_) => INT_ARRAY,
+        Value::Longs(_) => LONG_ARRAY,
+        Value::Floats(_) => FLOAT_ARRAY,
+        Value::Doubles(_) => DOUBLE_ARRAY,
+        Value::List(items) if items.iter().all(|v| matches!(v, Value::String(_))) => STRING_LIST,
+        Value::Map(_) => MAP,
+        Value::List(_) | Value::Null => LIST,
+    }
+}
+
+/// Stores the type of a value. Returns false if the map has no value of that name.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_getType(
+    map: *const CMap,
+    key: *const c_char,
+    kind: *mut u32,
+) -> bool {
+    guarded!(false, {
+        let Some(value) =
+            (unsafe { map_and_key(map, key) }).and_then(|(map, key)| unsafe { map.value(key) })
+        else {
+            return false;
+        };
+        if !kind.is_null() {
+            unsafe { *kind = kind_of(&value) };
+        }
+        true
+    })
+}
+
+macro_rules! scalar_value {
     ($get:ident, $set:ident, $t:ty) => {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $get(
-            msg: *const CHeader,
-            name: *const c_char,
+            map: *const CMap,
+            key: *const c_char,
             value: *mut $t,
         ) -> bool {
             guarded!(false, {
-                match unsafe { field_value(msg, name) }
+                let found = unsafe { map_and_key(map, key) }
+                    .and_then(|(map, key)| unsafe { map.value(key) })
                     .as_ref()
-                    .and_then(<$t>::from_value)
-                {
+                    .and_then(<$t>::from_value);
+                match found {
                     Some(v) => {
                         if !value.is_null() {
                             unsafe { *value = v };
@@ -794,56 +1061,20 @@ macro_rules! scalar_field {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $set(msg: *mut CHeader, name: *const c_char, value: $t) {
+        pub unsafe extern "C" fn $set(map: *mut CMap, key: *const c_char, value: $t) {
             guarded!((), {
-                unsafe { set_field(msg, name, Some(Value::from(value))) }
+                if let Some((map, key)) = unsafe { map_and_key(map, key) } {
+                    unsafe { map.set(key, Some(Value::from(value))) }
+                }
             })
         }
     };
 }
 
-scalar_field!(fjage_Message_getBool_, fjage_Message_setBool_, bool);
-scalar_field!(fjage_Message_getInt_, fjage_Message_setInt_, i32);
-scalar_field!(fjage_Message_getLong_, fjage_Message_setLong_, i64);
-scalar_field!(fjage_Message_getDouble_, fjage_Message_setDouble_, f64);
-
-/// The field as a pointer into the struct itself, when the struct holds it in exactly the form asked for.
-unsafe fn direct<T>(
-    msg: *const CHeader,
-    name: *const c_char,
-    kind: u32,
-) -> Option<(*const T, usize)> {
-    let ty = unsafe { checked_type((*msg).type_) }?;
-    let field = unsafe { find_field(ty, text(name)?) }.filter(|f| f.kind == kind)?;
-    let ptr: *const T = unsafe { read(msg as *const u8, field.offset) };
-    let length = if kind == STRING {
-        0
-    } else {
-        unsafe { read(msg as *const u8, field.length_offset) }
-    };
-    Some((ptr, length))
-}
-
-/// Keeps a converted value with the message, so that the pointer handed to C stays valid.
-unsafe fn cached<T: 'static>(
-    msg: *const CHeader,
-    name: *const c_char,
-    kind: u32,
-    make: impl FnOnce(&Value, &mut Vec<Box<dyn Any>>) -> Option<(*const T, usize)>,
-) -> Option<(*const T, usize)> {
-    let key = (unsafe { text(name) }?.to_string(), kind);
-    let owned = unsafe { owner(msg) }?;
-    if let Some((_, ptr, length)) = owned.cache.get(&key) {
-        return Some((*ptr as *const T, *length));
-    }
-    let value = unsafe { field_value(msg, name) }?;
-    let mut keep = Vec::new();
-    let (ptr, length) = make(&value, &mut keep)?;
-    owned
-        .cache
-        .insert(key, (Box::new(keep), ptr as *const c_void, length));
-    Some((ptr, length))
-}
+scalar_value!(fjage_Map_getBool, fjage_Map_setBool, bool);
+scalar_value!(fjage_Map_getInt, fjage_Map_setInt, i32);
+scalar_value!(fjage_Map_getLong, fjage_Map_setLong, i64);
+scalar_value!(fjage_Map_getDouble, fjage_Map_setDouble, f64);
 
 unsafe fn give<T>(found: Option<(*const T, usize)>, count: *mut usize) -> *const T {
     let (ptr, length) = found.unwrap_or((std::ptr::null(), 0));
@@ -854,18 +1085,17 @@ unsafe fn give<T>(found: Option<(*const T, usize)>, count: *mut usize) -> *const
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Message_getString_(
-    msg: *const CHeader,
-    name: *const c_char,
+pub unsafe extern "C" fn fjage_Map_getString(
+    map: *const CMap,
+    key: *const c_char,
 ) -> *const c_char {
     guarded!(std::ptr::null(), {
-        if msg.is_null() {
-            return std::ptr::null();
-        }
-        let found = unsafe { direct::<c_char>(msg, name, STRING) }.or_else(|| unsafe {
-            cached(msg, name, STRING, |value, keep| match value {
-                Value::String(s) => Some((keep_string(keep, s), 0)),
-                _ => None,
+        let found = unsafe { map_and_key(map, key) }.and_then(|(map, key)| unsafe {
+            map.direct::<c_char>(key, STRING).or_else(|| {
+                map.cached(key, STRING, |value, keep| match value {
+                    Value::String(s) => Some((keep_string(keep, s), 0)),
+                    _ => None,
+                })
             })
         });
         unsafe { give(found, std::ptr::null_mut()) }
@@ -873,31 +1103,32 @@ pub unsafe extern "C" fn fjage_Message_getString_(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Message_setString_(
-    msg: *mut CHeader,
-    name: *const c_char,
+pub unsafe extern "C" fn fjage_Map_setString(
+    map: *mut CMap,
+    key: *const c_char,
     value: *const c_char,
 ) {
     guarded!((), {
-        unsafe { set_field(msg, name, text(value).map(Value::from)) }
+        if let Some((map, key)) = unsafe { map_and_key(map, key) } {
+            unsafe { map.set(key, text(value).map(Value::from)) }
+        }
     })
 }
 
-macro_rules! array_field {
+macro_rules! array_value {
     ($get:ident, $set:ident, $t:ty, $kind:expr) => {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $get(
-            msg: *const CHeader,
-            name: *const c_char,
+            map: *const CMap,
+            key: *const c_char,
             count: *mut usize,
         ) -> *const $t {
             guarded!(std::ptr::null(), {
-                if msg.is_null() {
-                    return unsafe { give(None, count) };
-                }
-                let found = unsafe { direct::<$t>(msg, name, $kind) }.or_else(|| unsafe {
-                    cached(msg, name, $kind, |value, keep| {
-                        Vec::<$t>::from_value(value).map(|v| keep_array(keep, v))
+                let found = unsafe { map_and_key(map, key) }.and_then(|(map, key)| unsafe {
+                    map.direct::<$t>(key, $kind).or_else(|| {
+                        map.cached(key, $kind, |value, keep| {
+                            Vec::<$t>::from_value(value).map(|v| keep_array(keep, v))
+                        })
                     })
                 });
                 unsafe { give(found, count) }
@@ -906,8 +1137,8 @@ macro_rules! array_field {
 
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $set(
-            msg: *mut CHeader,
-            name: *const c_char,
+            map: *mut CMap,
+            key: *const c_char,
             values: *const $t,
             count: usize,
         ) {
@@ -919,60 +1150,41 @@ macro_rules! array_field {
                         unsafe { std::slice::from_raw_parts(values, count) }.to_vec(),
                     ))
                 };
-                unsafe { set_field(msg, name, value) }
+                if let Some((map, key)) = unsafe { map_and_key(map, key) } {
+                    unsafe { map.set(key, value) }
+                }
             })
         }
     };
 }
 
-array_field!(
-    fjage_Message_getBytes_,
-    fjage_Message_setBytes_,
-    u8,
-    BYTE_ARRAY
-);
-array_field!(
-    fjage_Message_getInts_,
-    fjage_Message_setInts_,
-    i32,
-    INT_ARRAY
-);
-array_field!(
-    fjage_Message_getLongs_,
-    fjage_Message_setLongs_,
-    i64,
-    LONG_ARRAY
-);
-array_field!(
-    fjage_Message_getFloats_,
-    fjage_Message_setFloats_,
-    f32,
-    FLOAT_ARRAY
-);
-array_field!(
-    fjage_Message_getDoubles_,
-    fjage_Message_setDoubles_,
+array_value!(fjage_Map_getBytes, fjage_Map_setBytes, u8, BYTE_ARRAY);
+array_value!(fjage_Map_getInts, fjage_Map_setInts, i32, INT_ARRAY);
+array_value!(fjage_Map_getLongs, fjage_Map_setLongs, i64, LONG_ARRAY);
+array_value!(fjage_Map_getFloats, fjage_Map_setFloats, f32, FLOAT_ARRAY);
+array_value!(
+    fjage_Map_getDoubles,
+    fjage_Map_setDoubles,
     f64,
     DOUBLE_ARRAY
 );
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Message_getStrings_(
-    msg: *const CHeader,
-    name: *const c_char,
+pub unsafe extern "C" fn fjage_Map_getStrings(
+    map: *const CMap,
+    key: *const c_char,
     count: *mut usize,
 ) -> *const *const c_char {
     guarded!(std::ptr::null(), {
-        if msg.is_null() {
-            return unsafe { give(None, count) };
-        }
-        let found = unsafe { direct::<*const c_char>(msg, name, STRING_LIST) }.or_else(|| unsafe {
-            cached(msg, name, STRING_LIST, |value, keep| {
-                let pointers: Vec<*const c_char> = Vec::<String>::from_value(value)?
-                    .iter()
-                    .map(|s| keep_string(keep, s))
-                    .collect();
-                Some(keep_array(keep, pointers))
+        let found = unsafe { map_and_key(map, key) }.and_then(|(map, key)| unsafe {
+            map.direct::<*const c_char>(key, STRING_LIST).or_else(|| {
+                map.cached(key, STRING_LIST, |value, keep| {
+                    let pointers: Vec<*const c_char> = Vec::<String>::from_value(value)?
+                        .iter()
+                        .map(|s| keep_string(keep, s))
+                        .collect();
+                    Some(keep_array(keep, pointers))
+                })
             })
         });
         unsafe { give(found, count) }
@@ -980,9 +1192,9 @@ pub unsafe extern "C" fn fjage_Message_getStrings_(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Message_setStrings_(
-    msg: *mut CHeader,
-    name: *const c_char,
+pub unsafe extern "C" fn fjage_Map_setStrings(
+    map: *mut CMap,
+    key: *const c_char,
     values: *const *const c_char,
     count: usize,
 ) {
@@ -998,6 +1210,38 @@ pub unsafe extern "C" fn fjage_Message_setStrings_(
                     .collect::<Vec<String>>(),
             ))
         };
-        unsafe { set_field(msg, name, value) }
+        if let Some((map, key)) = unsafe { map_and_key(map, key) } {
+            unsafe { map.set(key, value) }
+        }
+    })
+}
+
+/// A map held under a name. Borrowed, and a copy: changing it does not change this map.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_getMap(map: *const CMap, key: *const c_char) -> *const CMap {
+    guarded!(std::ptr::null(), {
+        let Some((map, key)) = (unsafe { map_and_key(map, key) }) else {
+            return std::ptr::null();
+        };
+        if !map.maps.contains_key(key) {
+            let Some(Value::Map(values)) = (unsafe { map.value(key) }) else {
+                return std::ptr::null();
+            };
+            map.maps
+                .insert(key.to_string(), Box::new(CMap::new(Source::Values(values))));
+        }
+        map.maps
+            .get(key)
+            .map_or(std::ptr::null(), |held| &raw const **held)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_setMap(map: *mut CMap, key: *const c_char, value: *const CMap) {
+    guarded!((), {
+        let value = unsafe { value.as_ref() }.map(|held| Value::Map(unsafe { held.values() }));
+        if let Some((map, key)) = unsafe { map_and_key(map, key) } {
+            unsafe { map.set(key, value) }
+        }
     })
 }

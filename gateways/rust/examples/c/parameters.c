@@ -15,7 +15,7 @@ int main(int argc, char **argv) {
   AgentID *shell = Gateway_agent(gw, "shell");
 
   /* Some calls below fail on purpose, and the library would log a warning for each. */
-  setLogLevel(FJAGE_LOG_ERROR);
+  fjage_setLogLevel(FJAGE_LOG_ERROR);
 
   /* There is one getter for each type. */
   char *language = AgentID_getString(shell, "language", FJAGE_NO_INDEX, NULL);

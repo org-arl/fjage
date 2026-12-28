@@ -77,9 +77,10 @@ gw.set_directory_timeout(timeout: Duration)
 gw.flush()
 ```
 
-- `close()` ends the connection and wakes every call that is waiting on the gateway. A closed gateway cannot be opened again. Dropping the gateway also closes it.
+- `close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. A closed gateway cannot be opened again. Dropping the gateway also closes it.
 - `agent_id()` is the agent ID of the gateway itself, which the container sees as an agent named `gateway-...`.
-- `set_timeout()` sets the default wait for `request()` and the wait for parameter access. `set_directory_timeout()` sets the wait for the lookup calls.
+- `set_timeout()` sets the default wait for `request()` and the wait for parameter access. `set_directory_timeout()` sets the wait for the lookup calls. `Duration::MAX` means no limit.
+- If `Options::credentials` are given and the master container refuses them, the call fails with `FjageError::ConnectionFailed`. A lookup that the master container refuses for lack of authentication fails with `FjageError::Protocol`.
 - `flush()` discards the messages that are waiting to be received.
 
 A `Gateway` can be shared between threads, for example in an `Arc`. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller.
@@ -101,8 +102,8 @@ let gw = Gateway::with_options("localhost", 5081, options)?;
 | `queue_size` | `usize` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
 | `send_queue_size` | `usize` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
-| `reconnect_delay` | `Duration` | 1 s | Wait between attempts to connect again. |
-| `connect_timeout` | `Duration` | 10 s | Longest wait for one connection attempt. |
+| `reconnect_delay` | `Duration` | 1 s | Wait between attempts to connect again. Must be more than zero. |
+| `connect_timeout` | `Duration` | 10 s | Longest wait for one connection attempt. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
 | `timeout` | `Duration` | 1 s | Default wait for `request()`, and the wait for parameter access. |
 | `directory_timeout` | `Duration` | 6 s | Wait for the lookup calls. |
 | `credentials` | `Option<String>` | `None` | Presented to the master container if it asks. |
@@ -281,7 +282,7 @@ aid.send(msg: &impl Message) -> bool
 
 `gw.send()` sends the message to the recipient named in it. `aid.send()` sends it to that agent or topic, whatever the message names.
 
-Both return at once. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the crate sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 ## Requests
 
@@ -338,8 +339,8 @@ while let Some(msg) = gw.receive(1000)? {
 ```rust
 aid.get<T: FromValue>(param: &str) -> Result<T>
 aid.get_indexed<T: FromValue>(param: &str, index: i32) -> Result<T>
-aid.get_all() -> Result<BTreeMap<String, Value>>
-aid.get_all_indexed(index: i32) -> Result<BTreeMap<String, Value>>
+aid.get_all() -> Result<Parameters>
+aid.get_all_indexed(index: i32) -> Result<Parameters>
 aid.set(param: &str, value: impl Into<Value>) -> Result<Value>
 aid.set_indexed(param: &str, index: i32, value: impl Into<Value>) -> Result<Value>
 ```
@@ -355,7 +356,12 @@ A parameter that has no value reads as `None` when an `Option` is asked for, and
 
 `set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for.
 
-The `_indexed` forms reach a parameter with an index, such as `gain` of channel 1. `get_all()` reads every parameter of the agent.
+The `_indexed` forms reach a parameter with an index, such as `gain` of channel 1. `get_all()` reads every parameter of the agent into a `Parameters`, which works as a `BTreeMap<String, Value>`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. Its `get()`, `get_as()` and `contains_key()` also accept the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. `key()` gives the full name for a short one, and `into_map()` gives the plain map.
+
+```rust
+let all = amplifier.get_all()?;
+let gain: Option<f64> = all.get_as("gain");
+```
 
 | Error | Meaning |
 |---|---|

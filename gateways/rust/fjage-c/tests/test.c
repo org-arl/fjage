@@ -46,11 +46,11 @@ static int failures = 0;
   } while (0)
 
 #define SendMsgReq_FIELDS(F) F(int32_t, num, 0) F(int32_t, type, 0)
-FJAGE_MESSAGE(SendMsgReq, "org.arl.fjage.test.SendMsgReq", Performative_REQUEST, SendMsgReq_FIELDS);
+FJAGE_MESSAGE(SendMsgReq, "org.arl.fjage.test.SendMsgReq", Performative_REQUEST);
 #define new_SendMsgReq(...) FJAGE_NEW_(SendMsgReq, __VA_ARGS__)
 
-#define SendMsgRsp_FIELDS(F) F(int32_t, id, 0) F(int32_t, type, 0)
-FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative_INFORM, SendMsgRsp_FIELDS);
+#define SendMsgRsp_FIELDS(F) F(int32_t, id, 0) F(int32_t, kind, 0, "type")
+FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative_INFORM);
 
 #define StatusNtf_FIELDS(F)                                                                        \
   F(int32_t, count, -1)                                                                            \
@@ -65,12 +65,12 @@ FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative_INFORM, 
   F(array(float), samples, NULL)                                                                   \
   F(array(double), levels, NULL)                                                                   \
   F(array(String), names, NULL)
-FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative_INFORM, StatusNtf_FIELDS);
+FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative_INFORM);
 #define new_StatusNtf(...) FJAGE_NEW_(StatusNtf, __VA_ARGS__)
 
 #define DetailedStatusNtf_FIELDS(F) StatusNtf_FIELDS(F) F(int32_t, detail, 0)
 FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedStatusNtf",
-                    Performative_INFORM, DetailedStatusNtf_FIELDS);
+                    Performative_INFORM);
 #define new_DetailedStatusNtf(...) FJAGE_NEW_(DetailedStatusNtf, __VA_ARGS__)
 
 static int port(void) {
@@ -86,9 +86,9 @@ static bool contains(char **items, size_t count, const char *wanted) {
 }
 
 static void test_options(void) {
-  Options options;
-  Options_init(&options);
-  CHECK(options.size == sizeof(Options));
+  fjage_Options options;
+  fjage_Options_init(&options);
+  CHECK(options.size == sizeof(fjage_Options));
   CHECK(options.queueSize == 256);
   CHECK(options.sendQueueSize == 256);
   CHECK(options.reconnect);
@@ -99,13 +99,20 @@ static void test_options(void) {
   CHECK(options.credentials == NULL);
   CHECK(!options.failFast);
 
-  setLogLevel(FJAGE_LOG_OFF);
+  fjage_setLogLevel(FJAGE_LOG_OFF);
   int err = 0;
   CHECK(new_Gateway("localhost", 1, NULL, NULL) == NULL);
   CHECK(new_Gateway("localhost", 1, NULL, &err) == NULL && err == FJAGE_ERR_CONNECTION_FAILED);
   CHECK(new_Gateway(NULL, 1, NULL, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
   CHECK(new_Gateway("localhost", -1, NULL, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
-  setLogLevel(FJAGE_LOG_WARN);
+  fjage_Options unusable;
+  fjage_Options_init(&unusable);
+  unusable.timeout = -5;
+  CHECK(new_Gateway("localhost", 1, &unusable, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
+  fjage_Options_init(&unusable);
+  unusable.reconnectDelay = 0;
+  CHECK(new_Gateway("localhost", 1, &unusable, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
+  fjage_setLogLevel(FJAGE_LOG_WARN);
 
   options.timeout = 100;
   err = -99;
@@ -151,11 +158,11 @@ static void test_directory(Gateway *gw) {
 
   int err = -99;
   CHECK(Gateway_agentForService(gw, "no.such.Service", &err) == NULL && err == FJAGE_OK);
-  setLogLevel(FJAGE_LOG_OFF);
+  fjage_setLogLevel(FJAGE_LOG_OFF);
   CHECK(Gateway_agentForService(gw, NULL, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
   CHECK(Gateway_agents(NULL, &count, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT &&
         count == 0);
-  setLogLevel(FJAGE_LOG_WARN);
+  fjage_setLogLevel(FJAGE_LOG_WARN);
   AgentID *nobody = Gateway_agent(gw, "nobody");
   CHECK(!Gateway_canLocateAgent(gw, nobody, &err) && err == FJAGE_OK);
   CHECK(Gateway_canLocateAgent(gw, me, &err) && err == FJAGE_OK);
@@ -250,16 +257,27 @@ static void test_shell(Gateway *gw) {
   fjage_free(rsp);
 
   /* the file is gone, so the reply is not a GetFileRsp */
-  setLogLevel(FJAGE_LOG_ERROR);
+  fjage_setLogLevel(FJAGE_LOG_ERROR);
   int err = 0;
   CHECK(AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename), 5000, &err) ==
         NULL);
   CHECK(err == FJAGE_ERR_PROTOCOL);
   CHECK(AgentID_request(shell, Message, new_GetFileReq(.filename = filename), -5, &err) == NULL);
   CHECK(err == FJAGE_ERR_INVALID_ARGUMENT);
-  setLogLevel(FJAGE_LOG_WARN);
+  fjage_setLogLevel(FJAGE_LOG_WARN);
 
   fjage_free(shell);
+}
+
+/* An agent reports each parameter under a name that ends in a dot and the short name. */
+static const char *key_ending(const Map *map, const char *name) {
+  for (size_t k = 0; k < Map_size(map); k++) {
+    const char *key = Map_key(map, k);
+    const char *dot = strrchr(key, '.');
+    if (strcmp(dot == NULL ? key : dot + 1, name) == 0)
+      return key;
+  }
+  return NULL;
 }
 
 static void test_parameters(Gateway *gw) {
@@ -282,6 +300,71 @@ static void test_parameters(Gateway *gw) {
   CHECK(strcmp(s, "yyy") == 0);
   fjage_free(s);
 
+  int err = -99;
+  Map *all = AgentID_getAll(server, FJAGE_NO_INDEX, &err);
+  REQUIRE(all != NULL && err == FJAGE_OK);
+  CHECK(Map_size(all) >= 3);
+  const char *y = key_ending(all, "y");
+  const char *b = key_ending(all, "b");
+  const char *text = key_ending(all, "s");
+  REQUIRE(y != NULL && b != NULL && text != NULL);
+  CHECK(Map_key(all, Map_size(all)) == NULL);
+  fjage_FieldType type = FJAGE_LIST;
+  CHECK(Map_getType(all, y, &type) && type == FJAGE_DOUBLE);
+  CHECK(Map_getType(all, text, &type) && type == FJAGE_STRING);
+  CHECK(!Map_getType(all, "nothing", &type));
+  CHECK(Map_getInt(all, y, &i) && i == 2);
+  CHECK(Map_getDouble(all, b, &d) && d == 42.0);
+  CHECK(strcmp(Map_getString(all, text), "xxx") == 0);
+  CHECK(!Map_getInt(all, text, &i) && Map_getString(all, y) == NULL);
+  CHECK(strchr(y, '.') != NULL);
+  CHECK(Map_getInt(all, "y", &i) && i == 2);
+  CHECK(strcmp(Map_getString(all, "s"), "xxx") == 0);
+  CHECK(Map_getType(all, "b", &type) && type == FJAGE_DOUBLE);
+  Map *same = Map_copy(all);
+  CHECK(Map_getInt(same, "y", &i) && i == 2);
+  Map_setInt(same, "y", 9);
+  CHECK(Map_getInt(same, "y", &i) && i == 9 && Map_getInt(same, y, &i) && i == 2);
+  fjage_free(same);
+  fjage_free(all);
+  fjage_setLogLevel(FJAGE_LOG_OFF);
+  CHECK(AgentID_getAll(NULL, FJAGE_NO_INDEX, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
+  fjage_setLogLevel(FJAGE_LOG_WARN);
+
+  Map *inner = new_Map();
+  Map_setInt(inner, "depth", 30);
+  Map_setString(inner, "site", "reef");
+  Map *outer = new_Map();
+  Map_setMap(outer, "where", inner);
+  Map_setDoubles(outer, "fix", (double[]){1.5, 2.5}, 2);
+  Map_setInt(inner, "depth", 31);
+  const Map *held = Map_getMap(outer, "where");
+  REQUIRE(held != NULL);
+  CHECK(Map_getInt(held, "depth", &i) && i == 30);
+  CHECK(strcmp(Map_getString(held, "site"), "reef") == 0);
+  CHECK(Map_getType(outer, "where", &type) && type == FJAGE_MAP);
+  size_t fixes = 0;
+  const double *fix = Map_getDoubles(outer, "fix", &fixes);
+  CHECK(fix != NULL && fixes == 2 && fix[1] == 2.5);
+  Map *copy = Map_copy(outer);
+  Map_setString(outer, "where", NULL);
+  CHECK(Map_getMap(outer, "where") == NULL && Map_size(outer) == 1);
+  CHECK(Map_getMap(copy, "where") != NULL && Map_size(copy) == 2);
+  Map_setInt(copy, "org.example.Params.gain", 3);
+  CHECK(!Map_getInt(copy, "gain", &i));
+  CHECK(Map_size(NULL) == 0 && Map_getMap(NULL, "x") == NULL && !Map_getInt(NULL, "x", &i));
+
+  Message *carrier = new_Message("org.arl.fjage.GenericMessage", Performative_INFORM);
+  Message_setMap(carrier, "where", inner);
+  Message_setInt(carrier, "count", 7);
+  CHECK(Map_size(Message_fields(carrier)) == 2);
+  CHECK(Map_getInt(Message_getMap(carrier, "where"), "depth", &i) && i == 31);
+  CHECK(Map_getInt(Message_fields(carrier), "count", &i) && i == 7);
+  fjage_free(carrier);
+  fjage_free(copy);
+  fjage_free(outer);
+  fjage_free(inner);
+
   int32_t actual = 0;
   CHECK(AgentID_setInt(server, "z", 1, 42, &actual, NULL) && actual == 42);
   CHECK(AgentID_getInt(server, "z", 1, &i, NULL) && i == 42);
@@ -297,8 +380,8 @@ static void test_parameters(Gateway *gw) {
   CHECK(AgentID_getBool(publisher, "tick", FJAGE_NO_INDEX, &tick, NULL) && !tick);
   fjage_free(publisher);
 
-  setLogLevel(FJAGE_LOG_ERROR);
-  int err = 0;
+  fjage_setLogLevel(FJAGE_LOG_ERROR);
+  err = 0;
   i = 77;
   CHECK(!AgentID_getInt(server, "k", FJAGE_NO_INDEX, &i, &err) &&
         err == FJAGE_ERR_PARAM_UNAVAILABLE && i == 77);
@@ -315,11 +398,14 @@ static void test_parameters(Gateway *gw) {
   AgentID *nobody = Gateway_agent(gw, "nobody");
   Gateway_setTimeout(gw, 200);
   CHECK(!AgentID_getInt(nobody, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_TIMEOUT);
+  Gateway_setTimeout(gw, -5);
+  CHECK(!AgentID_getInt(nobody, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_TIMEOUT);
+  Gateway_setTimeout(gw, -1);
   Gateway_setTimeout(gw, 1000);
   fjage_free(nobody);
   err = -99;
   CHECK(AgentID_getInt(server, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_OK);
-  setLogLevel(FJAGE_LOG_WARN);
+  fjage_setLogLevel(FJAGE_LOG_WARN);
 
   fjage_free(server);
 }
@@ -327,7 +413,7 @@ static void test_parameters(Gateway *gw) {
 static bool second_reply(const fjage_MessageHeader *msg, void *context) {
   const SendMsgRsp *rsp = (const SendMsgRsp *)msg;
   int32_t id = 0;
-  return rsp->id == *(int *)context && fjage_Message_getInt_(msg, "id", &id) && id == rsp->id;
+  return rsp->id == *(int *)context && Message_getInt(rsp, "id", &id) && id == rsp->id;
 }
 
 static void test_custom_messages(Gateway *gw) {
@@ -340,7 +426,7 @@ static void test_custom_messages(Gateway *gw) {
   for (int i = 1; i <= 3; i++) {
     SendMsgRsp *rsp = Gateway_receiveByType(gw, SendMsgRsp, 5000, NULL);
     REQUIRE(rsp != NULL);
-    CHECK(rsp->id == i && rsp->type == 7);
+    CHECK(rsp->id == i && rsp->kind == 7);
     CHECK(strcmp(rsp->inReplyTo, req->messageID) == 0);
     CHECK(strcmp(AgentID_getName(rsp->sender), "echo") == 0);
     CHECK(rsp->sentAt > 0);
@@ -365,12 +451,12 @@ static void test_custom_messages(Gateway *gw) {
   CHECK(left->perf == Performative_AGREE);
   fjage_free(left);
 
-  setLogLevel(FJAGE_LOG_OFF);
+  fjage_setLogLevel(FJAGE_LOG_OFF);
   CHECK(!Gateway_send(gw, new_SendMsgReq(.num = 1)));
   int err = 0;
   CHECK(Gateway_receive(gw, -5, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
   CHECK(Gateway_receive(gw, Gateway_NON_BLOCKING, &err) == NULL && err == FJAGE_OK);
-  setLogLevel(FJAGE_LOG_WARN);
+  fjage_setLogLevel(FJAGE_LOG_WARN);
   fjage_free(echo);
 }
 
@@ -482,7 +568,7 @@ static void test_between_gateways(Gateway *gw) {
   CHECK(floats != NULL && n == 1 && floats[0] == 0.5f);
   const double *doubles = Message_getDoubles(msg, "doubles", &n);
   CHECK(doubles != NULL && n == 2 && doubles[1] == 0.5);
-  const String *strings = Message_getStrings(msg, "strings", &n);
+  const char *const *strings = Message_getStrings(msg, "strings", &n);
   CHECK(strings != NULL && n == 2 && strcmp(strings[1], "bc") == 0);
   CHECK(!Message_getInt(msg, "text", &count));
   CHECK(!Message_getInt(msg, "missing", &count));
@@ -547,7 +633,7 @@ static void test_close(void) {
   pthread_t waiter;
   REQUIRE(pthread_create(&waiter, NULL, blocked_receive, gw) == 0);
   sleep_ms(200);
-  setLogLevel(FJAGE_LOG_ERROR);
+  fjage_setLogLevel(FJAGE_LOG_ERROR);
   Gateway_close(gw);
   void *result = (void *)1;
   REQUIRE(pthread_join(waiter, &result) == 0);
@@ -586,7 +672,7 @@ static void test_close(void) {
   fjage_free(&mine);
   CHECK(mine == 7);
   fjage_free(shell);
-  setLogLevel(FJAGE_LOG_WARN);
+  fjage_setLogLevel(FJAGE_LOG_WARN);
   Gateway_close(NULL);
 }
 

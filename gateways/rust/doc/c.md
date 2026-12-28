@@ -68,7 +68,7 @@ Every name in the header starts with `fjage_` or `FJAGE_`, as in `fjage_Gateway`
 
 A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header, and uses the prefixed names.
 
-A few names have no short form. `fjage_new` and `fjage_free` would clash with C itself, and the constants `FJAGE_OK`, `FJAGE_ERR_...`, `FJAGE_LOG_...` and `FJAGE_NO_INDEX` are always written in full.
+A few names have no short form, because the short one would be too likely to clash: `fjage_new`, `fjage_free`, `fjage_Options`, `fjage_Options_init` and `fjage_setLogLevel`. The constants `FJAGE_OK`, `FJAGE_ERR_...`, `FJAGE_LOG_...` and `FJAGE_NO_INDEX` are always written in full.
 
 ## Errors
 
@@ -103,22 +103,22 @@ Whatever the library returns as a pointer is released by the caller with one fun
 void fjage_free(void *ptr);
 ```
 
-It releases a gateway, an agent ID, a message, text, an array, and a list of strings or agent IDs together with its items.
+It releases a gateway, an agent ID, a message, a map, text, an array, and a list of strings or agent IDs together with its items.
 
 Three things are not released by the caller:
 
 - A message written in place, such as `new_ShellExecReq(.command = "ps")`, is an ordinary local value.
-- What a message points to, such as `rsp->sender` or `rsp->contents`, belongs to the message and goes with it.
+- What a message points to, such as `rsp->sender` or `rsp->contents`, belongs to the message and goes with it. So does the map from `Message_fields()`, and a map from `Map_getMap()` belongs to the map it came from.
 - The gateway's own agent ID from `Gateway_getAgentID()` belongs to the gateway.
 
-The library keeps track of what it has returned. `fjage_free(NULL)` does nothing. Given anything else that the library did not return, or that was already released, `fjage_free()` logs a warning and leaves it alone.
+The library keeps track of what it has returned. `fjage_free(NULL)` does nothing. Given anything else that the library did not return, or that was already released, `fjage_free()` logs a warning and leaves it alone. This check is a help and not a guarantee: once the library has reused the memory of a released pointer for something new, releasing the old pointer again releases the new thing.
 
 A pointer must not be used after it is released.
 
 ## Gateway
 
 ```c
-Gateway *new_Gateway(const char *hostname, int32_t port, const Options *options, int *err);
+Gateway *new_Gateway(const char *hostname, int32_t port, const fjage_Options *options, int *err);
 void Gateway_close(Gateway *gw);
 const AgentID *Gateway_getAgentID(const Gateway *gw);
 void Gateway_setTimeout(Gateway *gw, int32_t millis);
@@ -127,10 +127,11 @@ void Gateway_flush(Gateway *gw);
 ```
 
 - `new_Gateway()` connects to the master container. `options` may be `NULL` for the defaults. The first connection is tried once, and the function returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
-- `Gateway_close()` ends the connection and wakes every call that is waiting on the gateway. It does not release the gateway, so other threads that still use it get `FJAGE_ERR_CLOSED` and not a crash. A closed gateway cannot be opened again.
+- `Gateway_close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It does not release the gateway, so other threads that still use it get `FJAGE_ERR_CLOSED` and not a crash. A closed gateway cannot be opened again.
 - `fjage_free(gw)` closes and releases the gateway. No thread may be using the gateway then, or use it afterwards.
 - `Gateway_getAgentID()` is the agent ID of the gateway itself. It is borrowed, and valid until the gateway is released.
-- `Gateway_setTimeout()` sets the default wait for a request and the wait for parameter access. `Gateway_setDirectoryTimeout()` sets the wait for the lookup calls.
+- `Gateway_setTimeout()` sets the default wait for a request and the wait for parameter access. `Gateway_setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit.
+- If `credentials` are given and the master container refuses them, `new_Gateway()` returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED`. A lookup that the master container refuses for lack of authentication fails with `FJAGE_ERR_PROTOCOL`.
 - `Gateway_flush()` discards the messages that are waiting to be received.
 
 A gateway may be shared between threads. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. A message or an agent ID may be handed to another thread, but not used from two threads at once.
@@ -138,14 +139,14 @@ A gateway may be shared between threads. Any thread may send, receive or make re
 ## Options
 
 ```c
-Options options;
-Options_init(&options);
+fjage_Options options;
+fjage_Options_init(&options);
 options.timeout = 500;
 
 Gateway *gw = new_Gateway("localhost", 5081, &options, NULL);
 ```
 
-`Options_init()` fills in the defaults, and must be called before any field is changed.
+`fjage_Options_init()` fills in the defaults, and must be called before any field is changed.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -153,13 +154,15 @@ Gateway *gw = new_Gateway("localhost", 5081, &options, NULL);
 | `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
 | `reconnectDelay` | `int32_t` | 1000 | Wait between attempts to connect again, in milliseconds. |
-| `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. |
+| `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
 | `timeout` | `int32_t` | 1000 | Default wait for a request, and the wait for parameter access, in milliseconds. |
 | `directoryTimeout` | `int32_t` | 6000 | Wait for the lookup calls, in milliseconds. |
 | `credentials` | `const char *` | `NULL` | Presented to the master container if it asks. |
 | `failFast` | `bool` | `false` | Fail waiting request, parameter and lookup calls as soon as the connection is lost, instead of letting them wait out their timeout. |
 
-The field `size` is set by `Options_init()` and must not be changed.
+`timeout` and `directoryTimeout` may be -1 for no limit. `reconnectDelay` and `connectTimeout` must be more than 0. With any other value, `new_Gateway()` fails with `FJAGE_ERR_INVALID_ARGUMENT`.
+
+The field `size` is set by `fjage_Options_init()` and must not be changed.
 
 ## Timeouts
 
@@ -259,21 +262,17 @@ A program defines a message class of its own from a list of its fields:
   F(String,  country, NULL)          \
   F(int32_t, days,    1)
 
-FJAGE_MESSAGE(
-    WeatherForecastReq,
-    "org.example.WeatherForecastReq",
-    Performative_REQUEST,
-    WeatherForecastReq_FIELDS);
+FJAGE_MESSAGE(WeatherForecastReq, "org.example.WeatherForecastReq", Performative_REQUEST);
 
 #define new_WeatherForecastReq(...) FJAGE_NEW_(WeatherForecastReq, __VA_ARGS__)
 ```
 
-Each line of the list gives the type, the name and the default of one field. `FJAGE_MESSAGE` turns the list into the struct `WeatherForecastReq`, and takes the fully qualified Java class name and the performative that a new message starts with. The master container must have the Java or Groovy class of that name.
+Each line of the list gives the type, the name and the default of one field. The list of a message `T` must be named `T_FIELDS`. `FJAGE_MESSAGE` turns the list into the struct `WeatherForecastReq`, and takes the fully qualified Java class name and the performative that a new message starts with. The master container must have the Java or Groovy class of that name.
 
 The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)`. Without it, the message is built with `fjage_new(WeatherForecastReq, ...)`.
 
-- **Field names.** A field is sent under the name it has in the list, so the names are those of the Java class.
-- **Field types.** A field is an `int32_t`, `int64_t`, `float`, `double`, `bool` or `String`, or an `array(E)` where `E` is `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `String`. `String` is `const char *`.
+- **Field names.** A field is sent under the name it has in the list, so the names are those of the Java class. A fourth item on the line gives another name to send the field under, for a name that C does not allow: `F(bool, auto_, false, "auto")`.
+- **Field types.** A field is an `int32_t`, `int64_t`, `float`, `double`, `bool` or `String`, or an `array(E)` where `E` is `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `String`. `String` is written only in a field list, and makes a field of type `const char *`.
 - **Arrays.** An array field `outlook` is a pointer, and comes with a second field `outlook_length` that holds the number of items.
 - **Absent fields.** A `String` or array that is `NULL`, or a `float` or `double` that is `NaN`, is not sent. A field that is missing from a received message has its default.
 
@@ -288,8 +287,7 @@ FJAGE_CHILD_MESSAGE(
     DetailedForecastReq,
     WeatherForecastReq,
     "org.example.DetailedForecastReq",
-    Performative_REQUEST,
-    DetailedForecastReq_FIELDS);
+    Performative_REQUEST);
 
 Gateway_registerMessage(DetailedForecastReq_type());
 ```
@@ -298,7 +296,7 @@ After `Gateway_registerMessage()`, a caller who asks to receive the parent class
 
 ### Generic messages
 
-`Message` is a message of any class. It has the six common fields, and its other fields are read and set by name. It needs no definition.
+`Message` is a message of any class. It has the six common fields, and its other fields are held in a map and reached by name. It needs no definition.
 
 ```c
 Message *new_Message(const char *clazz, Performative perf);
@@ -310,26 +308,67 @@ T *Message_as(T, msg);
 - `Message_getClassName()` gives the fully qualified class name of any message. The text is borrowed.
 - `Message_as(T, msg)` gives the same message as a `T *`, or `NULL` if its class is neither `T` nor a child of `T`. The result belongs to `msg` and goes with it.
 
-The getters and setters by name work on any message that came from the library:
+The other fields of a message are a map, described in the next section. `Message_fields(msg)` gives that map. It belongs to the message, and is valid until the message is released. Only a message that came from the library has one; for a message written in place the result is `NULL`.
+
+Each map getter and setter also has a short form that takes the message, for reading or setting one field:
 
 ```c
-bool Message_getBool(msg, const char *field, bool *value);
-bool Message_getInt(msg, const char *field, int32_t *value);
-bool Message_getLong(msg, const char *field, int64_t *value);
-bool Message_getDouble(msg, const char *field, double *value);
-const char *Message_getString(msg, const char *field);
-const int32_t *Message_getInts(msg, const char *field, size_t *count);
-
-void Message_setInt(msg, const char *field, int32_t value);
-void Message_setString(msg, const char *field, const char *value);
-void Message_setInts(msg, const char *field, const int32_t *values, size_t count);
+int32_t count = 0;
+if (Message_getInt(msg, "count", &count)) printf("%d\n", count);
+Message_setString(msg, "label", "north");
 ```
 
-The array getters are `Message_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_getDoubles` and `_getStrings`. There is a setter for each getter, with `set` in place of `get`.
+`Message_getInt(msg, ...)` is the same as `Map_getInt(Message_fields(msg), ...)`, and so on for every getter and setter.
 
-- A getter returns `false`, or `NULL`, if the field is absent or of another type.
-- Text and arrays that a getter returns are borrowed, and valid until the message is changed or released.
-- A setter copies what it is given. It works only on a message that came from the library, not on one written in place.
+## Maps
+
+A `Map` holds values by name. The fields of a message are a map, and so are all the parameters of an agent.
+
+```c
+Map *new_Map(void);
+Map *Map_copy(const Map *map);
+size_t Map_size(const Map *map);
+const char *Map_key(const Map *map, size_t index);
+bool Map_getType(const Map *map, const char *key, fjage_FieldType *type);
+```
+
+- `new_Map()` makes an empty map, and `Map_copy()` makes a copy of a map. Both are released with `fjage_free()`.
+- `Map_size()` and `Map_key()` list the names in the map. `Map_key()` returns `NULL` past the end.
+- `Map_getType()` stores the type of a value, and returns `false` if the map has no value of that name. The types are `FJAGE_BOOL`, `FJAGE_INT32`, `FJAGE_INT64`, `FJAGE_DOUBLE`, `FJAGE_STRING`, `FJAGE_BYTE_ARRAY`, `FJAGE_INT_ARRAY`, `FJAGE_LONG_ARRAY`, `FJAGE_FLOAT_ARRAY`, `FJAGE_DOUBLE_ARRAY`, `FJAGE_STRING_LIST`, `FJAGE_MAP`, and `FJAGE_LIST` for a list of mixed values, which has no getter.
+
+```c
+bool Map_getBool(const Map *map, const char *key, bool *value);
+bool Map_getInt(const Map *map, const char *key, int32_t *value);
+bool Map_getLong(const Map *map, const char *key, int64_t *value);
+bool Map_getDouble(const Map *map, const char *key, double *value);
+const char *Map_getString(const Map *map, const char *key);
+const int32_t *Map_getInts(const Map *map, const char *key, size_t *count);
+const Map *Map_getMap(const Map *map, const char *key);
+
+void Map_setInt(Map *map, const char *key, int32_t value);
+void Map_setString(Map *map, const char *key, const char *value);
+void Map_setInts(Map *map, const char *key, const int32_t *values, size_t count);
+void Map_setMap(Map *map, const char *key, const Map *value);
+```
+
+The array getters are `Map_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_getDoubles` and `_getStrings`. There is a setter for each getter, with `set` in place of `get`.
+
+- A getter returns `false`, or `NULL`, if the value is absent or of another type. A number is read as any number type that can hold it.
+- Text, arrays, maps and keys that a map returns are borrowed, and valid until the map is changed or released.
+- A setter copies what it is given. Setting text, an array or a map to `NULL` removes the value.
+- A map from `Map_getMap()` is a copy. Changing it does not change the map it came from, until it is put back with `Map_setMap()`.
+
+This prints every value of a map that is text or a number:
+
+```c
+for (size_t i = 0; i < Map_size(map); i++) {
+  const char *key = Map_key(map, i);
+  double number = 0;
+
+  if (Map_getString(map, key) != NULL) printf("%s = %s\n", key, Map_getString(map, key));
+  else if (Map_getDouble(map, key, &number)) printf("%s = %g\n", key, number);
+}
+```
 
 ## Sending
 
@@ -340,7 +379,7 @@ bool AgentID_send(aid, msg);
 
 `Gateway_send()` sends the message to the recipient named in it. `AgentID_send()` sends it to that agent or topic, whatever the message names. `msg` is a pointer to a message of any type.
 
-Both return at once. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 A message with a `NULL` `messageID` is given an ID when it is sent.
 
@@ -442,6 +481,14 @@ A scalar getter returns `true` and stores the value in `*value`. When it returns
 
 A value of another type than the one asked for gives `FJAGE_ERR_PROTOCOL`.
 
+### All parameters
+
+```c
+Map *AgentID_getAll(const AgentID *aid, int32_t index, int *err);
+```
+
+`AgentID_getAll()` reads every parameter of the agent into a map, or every indexed parameter at `index`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. A getter on this map also accepts the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. Setters and `Map_key()` always use the full name. The map is released with `fjage_free()`. On failure the result is `NULL`, with the codes that the getters use.
+
 ### Setters
 
 ```c
@@ -471,7 +518,7 @@ else if (err == FJAGE_ERR_PARAM_UNAVAILABLE) printf("the agent has no gain\n");
 The library logs problems, such as a lost connection or a call that failed, to standard error.
 
 ```c
-void setLogLevel(LogLevel level);
+void fjage_setLogLevel(fjage_LogLevel level);
 ```
 
 The levels are `FJAGE_LOG_OFF`, `FJAGE_LOG_ERROR`, `FJAGE_LOG_WARN`, `FJAGE_LOG_INFO` and `FJAGE_LOG_DEBUG`. The level applies to the whole process, and is `FJAGE_LOG_WARN` until set.

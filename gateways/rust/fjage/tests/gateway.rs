@@ -134,14 +134,14 @@ fn signs_on_with_a_gateway_name_and_its_watch_list() {
 #[test]
 fn presents_credentials_when_given() {
     let master = Master::new();
-    let options = Options {
-        credentials: Some("secret".into()),
-        ..Default::default()
-    };
-    let _gw = Gateway::with_options("127.0.0.1", master.port(), options).unwrap();
-    let auth = master.accept().read();
+    let port = master.port();
+    let opening =
+        std::thread::spawn(move || Gateway::with_options("127.0.0.1", port, with_credentials()));
+    let mut peer = master.accept();
+    let auth = peer.read();
     assert_eq!(auth["creds"], "secret");
-    assert!(auth["id"].is_string());
+    peer.write(json!({"id": auth["id"], "inResponseTo": "auth", "auth": true}));
+    assert!(opening.join().unwrap().is_ok());
 }
 
 #[test]
@@ -516,6 +516,9 @@ fn parameters() {
         Value::String("modem".into())
     );
     assert_eq!(all["com.example.Params.unset"], Value::Null);
+    assert_eq!(all.get_as::<i32>("interval"), Some(5));
+    assert_eq!(all.key("name"), Some("com.example.Params.name"));
+    assert!(all.get("rate").is_none());
     assert!(modem.get_all_indexed(3).unwrap().is_empty());
     let _peer = agent.join().unwrap();
     assert!(matches!(
@@ -801,4 +804,131 @@ fn many_threads_share_a_gateway() {
     }
     echo.join().unwrap();
     assert!(gw.receive(0).unwrap().is_none());
+}
+
+fn with_credentials() -> Options {
+    Options {
+        credentials: Some("secret".into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn refused_credentials_fail_the_connection() {
+    let master = Master::new();
+    let port = master.port();
+    let opening =
+        std::thread::spawn(move || Gateway::with_options("127.0.0.1", port, with_credentials()));
+    let mut peer = master.accept();
+    let auth = peer.read();
+    peer.write(json!({"id": auth["id"], "inResponseTo": "auth", "auth": false}));
+    assert!(matches!(
+        opening.join().unwrap(),
+        Err(FjageError::ConnectionFailed(e)) if e.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[test]
+fn a_query_refused_for_lack_of_authentication_is_an_error() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    let asking = std::thread::spawn(move || (gw.agents(), gw));
+    let query = peer.read();
+    peer.write(json!({"id": query["id"], "inResponseTo": "agents", "auth": false}));
+    let (answer, _gw) = asking.join().unwrap();
+    assert!(matches!(answer, Err(FjageError::Protocol(_))));
+}
+
+#[test]
+fn reads_infinite_numbers_as_java_writes_them() {
+    let master = Master::new();
+    let (gw, mut peer, name) = master.connect(Options::default());
+    let line = format!(
+        r#"{{"action":"send","message":{{"clazz":"Limits","data":{{"recipient":"{name}","msgID":"m","high":Infinity,"low":-Infinity,"none":NaN,"text":"Infinity and NaN"}}}}}}"#
+    );
+    peer.stream
+        .write_all(format!("{line}\n").as_bytes())
+        .unwrap();
+    let msg = gw.receive(2000).unwrap().unwrap();
+    assert_eq!(msg.get_as::<f64>("high"), Some(f64::INFINITY));
+    assert_eq!(msg.get_as::<f64>("low"), Some(f64::NEG_INFINITY));
+    assert_eq!(msg.get("none"), None);
+    assert_eq!(
+        msg.get_as::<String>("text").as_deref(),
+        Some("Infinity and NaN")
+    );
+}
+
+#[test]
+fn send_does_not_wait_for_a_master_that_stops_reading() {
+    let master = Master::new();
+    let options = Options {
+        connect_timeout: Duration::from_secs(2),
+        reconnect: false,
+        ..Default::default()
+    };
+    let (gw, _peer, _) = master.connect(options);
+    let mut msg = GenericMessage::default();
+    msg.recipient = Some(gw.agent("bob"));
+    msg.set("data", vec![0u8; 200_000]);
+    let start = Instant::now();
+    for _ in 0..40 {
+        gw.send(&msg);
+    }
+    assert!(start.elapsed() < Duration::from_millis(1000));
+    let start = Instant::now();
+    assert!(gw.receive(100).unwrap().is_none());
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn messages_sent_just_before_closing_still_go_out() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    let mut msg = GenericMessage::default();
+    msg.recipient = Some(gw.agent("bob"));
+    for n in 0..50 {
+        msg.set("n", n);
+        assert!(gw.send(&msg));
+    }
+    gw.close();
+    for n in 0..50 {
+        assert_eq!(peer.read()["message"]["data"]["n"], n);
+    }
+    assert_eq!(peer.read(), json!({"alive": false}));
+    assert!(peer.is_closed());
+}
+
+#[test]
+fn a_timeout_too_long_to_count_means_no_limit() {
+    let master = Master::new();
+    let options = Options {
+        timeout: Duration::MAX,
+        directory_timeout: Duration::MAX,
+        ..Default::default()
+    };
+    let (gw, mut peer, _) = master.connect(options);
+    let asking = std::thread::spawn(move || (gw.services(), gw));
+    let query = peer.read();
+    peer.write(json!({"id": query["id"], "inResponseTo": "services", "services": ["a"]}));
+    let (answer, gw) = asking.join().unwrap();
+    assert_eq!(answer.unwrap(), ["a"]);
+    gw.close();
+    assert!(matches!(
+        gw.agent("a").get::<i32>("x"),
+        Err(FjageError::GatewayClosed)
+    ));
+}
+
+#[test]
+fn a_zero_reconnect_delay_is_refused() {
+    let master = Master::new();
+    let options = Options {
+        reconnect_delay: Duration::ZERO,
+        ..Default::default()
+    };
+    assert!(matches!(
+        Gateway::with_options("127.0.0.1", master.port(), options),
+        Err(FjageError::InvalidArgument(_))
+    ));
 }

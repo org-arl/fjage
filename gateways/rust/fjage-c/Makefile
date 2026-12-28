@@ -35,6 +35,9 @@ $(BUILD)/libfjage.a $(BUILD)/$(SHARED): FORCE
 	mkdir -p $(BUILD)
 	cp $(TARGET)/libfjage_c.a $(BUILD)/libfjage.a
 	cp $(TARGET)/$(SHARED_BUILT) $(BUILD)/$(SHARED)
+ifeq ($(UNAME),Darwin)
+	install_name_tool -id @rpath/$(SHARED) $(BUILD)/$(SHARED)
+endif
 
 FORCE:
 

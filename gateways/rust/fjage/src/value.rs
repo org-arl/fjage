@@ -82,6 +82,52 @@ fn unpack(clazz: &str, data: &str) -> Option<Value> {
     })
 }
 
+// Stands for an infinite number while a line is read, as JSON has no way to
+// write one. Java writes it as a bare `Infinity`, which is not JSON.
+const INFINITE: &str = "\u{f8ff}fjage:Infinity";
+const NEGATIVE_INFINITE: &str = "\u{f8ff}fjage:-Infinity";
+
+/// Reads a line from the master container, which may hold the bare words
+/// `NaN`, `Infinity` and `-Infinity` where a number is expected.
+pub(crate) fn parse_line(text: &str) -> Option<Json> {
+    serde_json::from_str(text)
+        .or_else(|_| serde_json::from_str(&without_bare_words(text)))
+        .ok()
+}
+
+fn without_bare_words(text: &str) -> String {
+    let words = [
+        ("-Infinity", format!("\"{NEGATIVE_INFINITE}\"")),
+        ("Infinity", format!("\"{INFINITE}\"")),
+        ("NaN", "null".to_string()),
+    ];
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut in_string = false;
+    while let Some(c) = rest.chars().next() {
+        if in_string {
+            let length = if c == '\\' {
+                rest.chars().take(2).map(char::len_utf8).sum()
+            } else {
+                c.len_utf8()
+            };
+            in_string = c != '"';
+            result.push_str(&rest[..length]);
+            rest = &rest[length..];
+        } else if let Some((word, replacement)) =
+            words.iter().find(|(word, _)| rest.starts_with(word))
+        {
+            result.push_str(replacement);
+            rest = &rest[word.len()..];
+        } else {
+            in_string = c == '"';
+            result.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    result
+}
+
 fn float_json(v: f64) -> Json {
     serde_json::Number::from_f64(v).map_or(Json::Null, Json::Number)
 }
@@ -95,6 +141,8 @@ impl Value {
                 Some(i) => Value::Int(i),
                 None => Value::Float(n.as_f64().unwrap_or(f64::NAN)),
             },
+            Json::String(s) if s == INFINITE => Value::Float(f64::INFINITY),
+            Json::String(s) if s == NEGATIVE_INFINITE => Value::Float(f64::NEG_INFINITY),
             Json::String(s) => Value::String(s),
             Json::Array(items) => Value::List(items.into_iter().map(Value::from_json).collect()),
             Json::Object(object) => {

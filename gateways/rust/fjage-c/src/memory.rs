@@ -45,6 +45,7 @@ pub(crate) enum Handed {
     AgentIDs(usize),
     Gateway,
     Message,
+    Map,
 }
 
 static HANDED: Mutex<BTreeMap<usize, Handed>> = Mutex::new(BTreeMap::new());
@@ -106,6 +107,7 @@ pub unsafe extern "C" fn fjage_free(ptr: *mut c_void) {
             },
             Some(Handed::Gateway) => drop(unsafe { Box::from_raw(ptr as *mut CGateway) }),
             Some(Handed::Message) => unsafe { crate::message::release(ptr) },
+            Some(Handed::Map) => unsafe { crate::message::release_map(ptr) },
             None => log::warn!(
                 "fjage_free() was given something that the library did not hand out or has already released"
             ),

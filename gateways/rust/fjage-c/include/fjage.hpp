@@ -34,6 +34,7 @@
 namespace fjage {
 
 class AgentID;
+class Map;
 class Message;
 class GenericMessage;
 class Gateway;
@@ -145,6 +146,10 @@ struct FreeAgent {
   void operator()(fjage_AgentID *aid) const { fjage_free(aid); }
 };
 
+struct FreeMap {
+  void operator()(fjage_Map *map) const { fjage_free(map); }
+};
+
 struct FreeMessage {
   void operator()(fjage_MessageHeader *msg) const { fjage_free(msg); }
 };
@@ -180,99 +185,95 @@ template <class T> struct IsOptional<std::optional<T>> : std::true_type {};
 /* Sets the fields of a library message by name. */
 class Writer {
 public:
-  explicit Writer(fjage_MessageHeader *msg) : msg_(msg) {}
+  explicit Writer(fjage_MessageHeader *msg) : map_(fjage_Message_fields_(msg)) {}
+  explicit Writer(fjage_Map *map) : map_(map) {}
 
-  void put(const char *name, bool value) const { fjage_Message_setBool_(msg_, name, value); }
-  void put(const char *name, int32_t value) const { fjage_Message_setInt_(msg_, name, value); }
-  void put(const char *name, int64_t value) const { fjage_Message_setLong_(msg_, name, value); }
-  void put(const char *name, float value) const { fjage_Message_setDouble_(msg_, name, value); }
-  void put(const char *name, double value) const { fjage_Message_setDouble_(msg_, name, value); }
-  void put(const char *name, const char *value) const {
-    fjage_Message_setString_(msg_, name, value);
-  }
+  void put(const char *name, bool value) const { fjage_Map_setBool(map_, name, value); }
+  void put(const char *name, int32_t value) const { fjage_Map_setInt(map_, name, value); }
+  void put(const char *name, int64_t value) const { fjage_Map_setLong(map_, name, value); }
+  void put(const char *name, float value) const { fjage_Map_setDouble(map_, name, value); }
+  void put(const char *name, double value) const { fjage_Map_setDouble(map_, name, value); }
+  void put(const char *name, const char *value) const { fjage_Map_setString(map_, name, value); }
   void put(const char *name, const std::string &value) const {
-    fjage_Message_setString_(msg_, name, value.c_str());
+    fjage_Map_setString(map_, name, value.c_str());
   }
   void put(const char *name, const std::vector<uint8_t> &values) const {
-    fjage_Message_setBytes_(msg_, name, dataOf(values), values.size());
+    fjage_Map_setBytes(map_, name, dataOf(values), values.size());
   }
   void put(const char *name, const std::vector<int32_t> &values) const {
-    fjage_Message_setInts_(msg_, name, dataOf(values), values.size());
+    fjage_Map_setInts(map_, name, dataOf(values), values.size());
   }
   void put(const char *name, const std::vector<int64_t> &values) const {
-    fjage_Message_setLongs_(msg_, name, dataOf(values), values.size());
+    fjage_Map_setLongs(map_, name, dataOf(values), values.size());
   }
   void put(const char *name, const std::vector<float> &values) const {
-    fjage_Message_setFloats_(msg_, name, dataOf(values), values.size());
+    fjage_Map_setFloats(map_, name, dataOf(values), values.size());
   }
   void put(const char *name, const std::vector<double> &values) const {
-    fjage_Message_setDoubles_(msg_, name, dataOf(values), values.size());
+    fjage_Map_setDoubles(map_, name, dataOf(values), values.size());
   }
   void put(const char *name, const std::vector<std::string> &values) const {
     std::vector<fjage_String> pointers;
     for (const auto &value : values)
       pointers.push_back(value.c_str());
-    fjage_Message_setStrings_(msg_, name, dataOf(pointers), pointers.size());
+    fjage_Map_setStrings(map_, name, dataOf(pointers), pointers.size());
   }
   template <class T> void put(const char *name, const std::optional<T> &value) const {
     if (value)
       put(name, *value);
   }
 
+  void put(const char *name, const Map &value) const;
+
 private:
-  fjage_MessageHeader *msg_;
+  fjage_Map *map_;
 };
 
 /* Reads the fields of a library message by name. Each get() returns false and leaves `value` alone
    if the field is absent or of another type. */
 class Reader {
 public:
-  explicit Reader(const fjage_MessageHeader *msg) : msg_(msg) {}
+  explicit Reader(const fjage_MessageHeader *msg) : map_(fjage_Message_fields_(msg)) {}
+  explicit Reader(const fjage_Map *map) : map_(map) {}
 
-  bool get(const char *name, bool &value) const {
-    return fjage_Message_getBool_(msg_, name, &value);
-  }
-  bool get(const char *name, int32_t &value) const {
-    return fjage_Message_getInt_(msg_, name, &value);
-  }
-  bool get(const char *name, int64_t &value) const {
-    return fjage_Message_getLong_(msg_, name, &value);
-  }
+  bool get(const char *name, bool &value) const { return fjage_Map_getBool(map_, name, &value); }
+  bool get(const char *name, int32_t &value) const { return fjage_Map_getInt(map_, name, &value); }
+  bool get(const char *name, int64_t &value) const { return fjage_Map_getLong(map_, name, &value); }
   bool get(const char *name, double &value) const {
-    return fjage_Message_getDouble_(msg_, name, &value);
+    return fjage_Map_getDouble(map_, name, &value);
   }
   bool get(const char *name, float &value) const {
     double wide = 0;
-    if (!fjage_Message_getDouble_(msg_, name, &wide))
+    if (!fjage_Map_getDouble(map_, name, &wide))
       return false;
     value = static_cast<float>(wide);
     return true;
   }
   bool get(const char *name, std::string &value) const {
-    const char *text = fjage_Message_getString_(msg_, name);
+    const char *text = fjage_Map_getString(map_, name);
     if (text == nullptr)
       return false;
     value = text;
     return true;
   }
   bool get(const char *name, std::vector<uint8_t> &values) const {
-    return array(values, name, fjage_Message_getBytes_);
+    return array(values, name, fjage_Map_getBytes);
   }
   bool get(const char *name, std::vector<int32_t> &values) const {
-    return array(values, name, fjage_Message_getInts_);
+    return array(values, name, fjage_Map_getInts);
   }
   bool get(const char *name, std::vector<int64_t> &values) const {
-    return array(values, name, fjage_Message_getLongs_);
+    return array(values, name, fjage_Map_getLongs);
   }
   bool get(const char *name, std::vector<float> &values) const {
-    return array(values, name, fjage_Message_getFloats_);
+    return array(values, name, fjage_Map_getFloats);
   }
   bool get(const char *name, std::vector<double> &values) const {
-    return array(values, name, fjage_Message_getDoubles_);
+    return array(values, name, fjage_Map_getDoubles);
   }
   bool get(const char *name, std::vector<std::string> &values) const {
     size_t count = 0;
-    const fjage_String *found = fjage_Message_getStrings_(msg_, name, &count);
+    const fjage_String *found = fjage_Map_getStrings(map_, name, &count);
     if (found == nullptr)
       return false;
     values.clear();
@@ -288,17 +289,19 @@ public:
     return true;
   }
 
+  bool get(const char *name, Map &value) const;
+
 private:
   template <class T, class F> bool array(std::vector<T> &values, const char *name, F getter) const {
     size_t count = 0;
-    const T *found = getter(msg_, name, &count);
+    const T *found = getter(map_, name, &count);
     if (found == nullptr)
       return false;
     values.assign(found, found + count);
     return true;
   }
 
-  const fjage_MessageHeader *msg_;
+  const fjage_Map *map_;
 };
 
 /* The type in which a parameter value is held: text given as a C string is held as a std::string.
@@ -312,7 +315,7 @@ template <class T, class V>
 std::optional<T> parameter(const fjage_AgentID *aid, const std::string &param, int32_t index,
                            const V *value) {
   if (aid == nullptr)
-    throw std::invalid_argument("agent ID " + param + ": not from a gateway");
+    throw std::invalid_argument("parameter " + param + ": the agent ID is not from a gateway");
   MessageHandle holder;
   if (value != nullptr) {
     holder.reset(
@@ -331,6 +334,77 @@ std::optional<T> parameter(const fjage_AgentID *aid, const std::string &param, i
   if (!reader.get("value", result))
     throw ProtocolError("parameter " + param + ": the value is of another type");
   return result;
+}
+
+} // namespace detail
+
+/*
+ * Values held by name: all the parameters of an agent, or a map that a message or another map
+ * holds. A value is any type that a message field can have, or a Map.
+ */
+class Map {
+public:
+  Map() : handle_(fjage_new_Map()) {}
+  Map(const Map &other) : handle_(fjage_Map_copy(other.handle_.get())) {}
+  Map(Map &&) noexcept = default;
+  Map &operator=(const Map &other) {
+    handle_.reset(fjage_Map_copy(other.handle_.get()));
+    return *this;
+  }
+  Map &operator=(Map &&) noexcept = default;
+
+  size_t size() const { return fjage_Map_size(handle_.get()); }
+
+  std::vector<std::string> keys() const {
+    std::vector<std::string> result;
+    size_t count = fjage_Map_size(handle_.get());
+    for (size_t i = 0; i < count; i++)
+      result.emplace_back(fjage_Map_key(handle_.get(), i));
+    return result;
+  }
+
+  bool contains(const std::string &key) const {
+    return fjage_Map_getType(handle_.get(), key.c_str(), nullptr);
+  }
+
+  /* A value by name, or empty if it is absent or of another type. */
+  template <class T> std::optional<T> get(const std::string &key) const {
+    static_assert(!detail::IsOptional<T>::value,
+                  "ask for the value type; the result is already optional");
+    T value{};
+    if (!detail::Reader(handle_.get()).get(key.c_str(), value))
+      return std::nullopt;
+    return value;
+  }
+
+  template <class T> Map &set(const std::string &key, const T &value) {
+    detail::Writer(handle_.get()).put(key.c_str(), value);
+    return *this;
+  }
+
+private:
+  friend class detail::Reader;
+  friend class detail::Writer;
+  friend class AgentID;
+  friend class GenericMessage;
+
+  explicit Map(fjage_Map *handle) : handle_(handle) {}
+
+  std::unique_ptr<fjage_Map, detail::FreeMap> handle_;
+};
+
+namespace detail {
+
+inline void Writer::put(const char *name, const Map &value) const {
+  fjage_Map_setMap(map_, name, value.handle_.get());
+}
+
+inline bool Reader::get(const char *name, Map &value) const {
+  const fjage_Map *found = fjage_Map_getMap(map_, name);
+  if (found == nullptr)
+    return false;
+  value = Map(fjage_Map_copy(found));
+  return true;
 }
 
 } // namespace detail
@@ -387,6 +461,16 @@ public:
   std::optional<detail::Held<T>> set(const std::string &param, const T &value,
                                      int32_t index = NO_INDEX) const {
     return detail::parameter<detail::Held<T>, T>(handle_.get(), param, index, &value);
+  }
+
+  /* All parameters of this agent, or all its indexed parameters at an index. */
+  Map getAll(int32_t index = NO_INDEX) const {
+    if (!handle_)
+      throw std::invalid_argument("agent ID " + name_ + ": not from a gateway");
+    int err = FJAGE_OK;
+    Map all(fjage_AgentID_getAll(handle_.get(), index, &err));
+    detail::check(err, "parameters of " + name_);
+    return all;
   }
 
 private:
@@ -511,6 +595,9 @@ public:
     return *this;
   }
 
+  /* A copy of the fields other than the six common ones. */
+  Map fields() const { return Map(fjage_Map_copy(fjage_Message_fields_(handle_.get()))); }
+
   /* The same message as a T, or empty if its class is neither T nor a child of T. */
   template <class T> std::optional<T> as() const {
     static_assert(std::is_base_of_v<Message, T> && !std::is_base_of_v<GenericMessage, T>,
@@ -597,23 +684,20 @@ struct Access {
                     const std::function<bool(const T &)> &filter) {
     if constexpr (std::is_same_v<T, GenericMessage>) {
       GenericMessage msg{MessageHandle(const_cast<fjage_MessageHeader *>(borrowed))};
-      bool wanted = false;
       try {
         readCommon(msg, borrowed);
-        wanted = filter(msg);
+        bool wanted = filter(msg);
+        (void)msg.handle_.release();
+        return wanted;
       } catch (...) {
+        (void)msg.handle_.release();
+        throw;
       }
-      (void)msg.handle_.release();
-      return wanted;
     } else {
-      try {
-        T msg;
-        readCommon(msg, borrowed);
-        msg.fjageDecode(Reader(borrowed));
-        return filter(msg);
-      } catch (...) {
-        return false;
-      }
+      T msg;
+      readCommon(msg, borrowed);
+      msg.fjageDecode(Reader(borrowed));
+      return filter(msg);
     }
   }
 };
@@ -887,17 +971,20 @@ public:
     return receiveReply<T>(msg.messageID, timeout);
   }
 
-  /* The next message of class T that the filter accepts. The filter must not use the gateway. */
+  /* The next message of class T that the filter accepts. The filter must not use the gateway. An
+   * exception from the filter is thrown from here, and the message it was given is discarded. */
   template <class T = GenericMessage>
   std::optional<T>
   receiveIf(const std::function<bool(const typename detail::Same<T>::type &)> &filter,
             int32_t timeout = NON_BLOCKING) {
     int err = FJAGE_OK;
-    void *msg = fjage_Gateway_receiveIf_(open(), T::fjageType(), &Gateway::runFilter<T>,
-                                         const_cast<void *>(static_cast<const void *>(&filter)),
-                                         timeout, &err);
+    Filtering<T> filtering{filter, nullptr};
+    detail::MessageHandle msg(static_cast<fjage_MessageHeader *>(fjage_Gateway_receiveIf_(
+        open(), T::fjageType(), &Gateway::runFilter<T>, &filtering, timeout, &err)));
+    if (filtering.failure)
+      std::rethrow_exception(filtering.failure);
     detail::check(err, "receiveIf");
-    return detail::Access::take<T>(msg);
+    return detail::Access::take<T>(msg.release());
   }
 
 private:
@@ -919,9 +1006,21 @@ private:
     std::unique_ptr<fjage_AgentID, detail::FreeAgent> temp_;
   };
 
+  template <class T> struct Filtering {
+    const std::function<bool(const T &)> &filter;
+    std::exception_ptr failure;
+  };
+
+  /* An exception must not pass through the library, so it is kept for receiveIf() to throw.
+   * Accepting the message ends the wait. */
   template <class T> static bool runFilter(const fjage_MessageHeader *candidate, void *context) {
-    return detail::Access::offer<T>(candidate,
-                                    *static_cast<const std::function<bool(const T &)> *>(context));
+    auto *filtering = static_cast<Filtering<T> *>(context);
+    try {
+      return detail::Access::offer<T>(candidate, filtering->filter);
+    } catch (...) {
+      filtering->failure = std::current_exception();
+      return true;
+    }
   }
 
   fjage_Gateway *open() const {
@@ -1008,8 +1107,27 @@ private:
   (F, __VA_ARGS__)
 
 #define FJAGE_FIRST_(first, ...) first
-#define FJAGE_PUT_(field) writer.put(#field, this->field);
-#define FJAGE_GET_(field) reader.get(#field, this->field);
+#define FJAGE_SECOND_(first, second, ...) second
+#define FJAGE_JOIN_(a, b) a##b
+#define FJAGE_JOINED_(a, b) FJAGE_JOIN_(a, b)
+
+/* 1 for a field given with FJAGE_NAMED(), and 0 for a plain field name. */
+#define FJAGE_NAMED_PROBE_(...) unused, 1
+#define FJAGE_IS_NAMED_CHECK_(...) FJAGE_SECOND_(__VA_ARGS__)
+#define FJAGE_IS_NAMED_(field) FJAGE_IS_NAMED_CHECK_(FJAGE_NAMED_PROBE_ field, 0, unused)
+
+#define FJAGE_PUT_AS_(field, sent) writer.put(sent, this->field);
+#define FJAGE_GET_AS_(field, sent) reader.get(sent, this->field);
+#define FJAGE_PUT_0(field) FJAGE_PUT_AS_(field, #field)
+#define FJAGE_GET_0(field) FJAGE_GET_AS_(field, #field)
+#define FJAGE_PUT_1(named) FJAGE_PUT_AS_ named
+#define FJAGE_GET_1(named) FJAGE_GET_AS_ named
+#define FJAGE_PUT_(field) FJAGE_JOINED_(FJAGE_PUT_, FJAGE_IS_NAMED_(field))(field)
+#define FJAGE_GET_(field) FJAGE_JOINED_(FJAGE_GET_, FJAGE_IS_NAMED_(field))(field)
+
+/* In a field list, a field that is sent under another name than its own: FJAGE_NAMED(auto_, "auto")
+ */
+#define FJAGE_NAMED(field, sent) (field, sent)
 
 #define FJAGE_MESSAGE_(T, PARENT, CLAZZ, ...)                                                      \
 public:                                                                                            \

@@ -75,12 +75,26 @@ pub(crate) unsafe fn argument<'a>(ptr: *const c_char, what: &str) -> fjage::Resu
     unsafe { text(ptr) }.ok_or_else(|| invalid(&format!("{what} is NULL or not UTF-8")))
 }
 
-fn millis(ms: i32) -> Duration {
-    Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+/// A wait from C: milliseconds, or -1 for no limit.
+fn wait(ms: i32, what: &str) -> fjage::Result<Duration> {
+    match ms {
+        -1 => Ok(Duration::MAX),
+        ms => u64::try_from(ms)
+            .map(Duration::from_millis)
+            .map_err(|_| invalid(&format!("{ms} is not a {what}"))),
+    }
+}
+
+/// A delay from C, which must be more than zero milliseconds.
+fn delay(ms: i32, what: &str) -> fjage::Result<Duration> {
+    match u64::try_from(ms) {
+        Ok(ms) if ms > 0 => Ok(Duration::from_millis(ms)),
+        _ => Err(invalid(&format!("{ms} is not a {what}"))),
+    }
 }
 
 fn as_millis(duration: Duration) -> i32 {
-    i32::try_from(duration.as_millis()).unwrap_or(i32::MAX)
+    i32::try_from(duration.as_millis()).unwrap_or(-1)
 }
 
 fn defaults() -> COptions {
@@ -127,7 +141,7 @@ pub unsafe extern "C" fn fjage_Options_init_(options: *mut COptions, size: usize
     })
 }
 
-unsafe fn read_options(options: *const COptions) -> Options {
+unsafe fn read_options(options: *const COptions) -> fjage::Result<Options> {
     let mut values = defaults();
     if !options.is_null() {
         let size = unsafe { std::ptr::read_unaligned(options as *const usize) };
@@ -136,17 +150,17 @@ unsafe fn read_options(options: *const COptions) -> Options {
             std::ptr::copy_nonoverlapping(options as *const u8, &raw mut values as *mut u8, known)
         };
     }
-    Options {
+    Ok(Options {
         queue_size: values.queue_size,
         send_queue_size: values.send_queue_size,
         reconnect: values.reconnect,
-        reconnect_delay: millis(values.reconnect_delay),
-        connect_timeout: millis(values.connect_timeout),
-        timeout: millis(values.timeout),
-        directory_timeout: millis(values.directory_timeout),
+        reconnect_delay: delay(values.reconnect_delay, "reconnect delay")?,
+        connect_timeout: delay(values.connect_timeout, "connect timeout")?,
+        timeout: wait(values.timeout, "timeout")?,
+        directory_timeout: wait(values.directory_timeout, "directory timeout")?,
         credentials: unsafe { text(values.credentials) }.map(str::to_string),
         fail_fast: values.fail_fast,
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -161,7 +175,7 @@ pub unsafe extern "C" fn fjage_new_Gateway(
             let hostname = argument(hostname, "hostname")?;
             let port =
                 u16::try_from(port).map_err(|_| invalid(&format!("{port} is not a port")))?;
-            let gw = Gateway::with_options(hostname, port, read_options(options))?;
+            let gw = Gateway::with_options(hostname, port, read_options(options)?)?;
             let agent_id = CAgentID::new(gw.agent_id().clone());
             Ok(hand_out(
                 Box::into_raw(Box::new(CGateway { gw, agent_id })),
@@ -185,7 +199,10 @@ pub unsafe extern "C" fn fjage_Gateway_close(gw: *mut CGateway) {
 pub unsafe extern "C" fn fjage_Gateway_setTimeout(gw: *mut CGateway, ms: i32) {
     guarded!((), {
         if let Some(g) = unsafe { gw.as_ref() } {
-            g.gw.set_timeout(millis(ms));
+            match wait(ms, "timeout") {
+                Ok(timeout) => g.gw.set_timeout(timeout),
+                Err(e) => log::warn!("timeout not set: {e}"),
+            }
         }
     })
 }
@@ -194,7 +211,10 @@ pub unsafe extern "C" fn fjage_Gateway_setTimeout(gw: *mut CGateway, ms: i32) {
 pub unsafe extern "C" fn fjage_Gateway_setDirectoryTimeout(gw: *mut CGateway, ms: i32) {
     guarded!((), {
         if let Some(g) = unsafe { gw.as_ref() } {
-            g.gw.set_directory_timeout(millis(ms));
+            match wait(ms, "directory timeout") {
+                Ok(timeout) => g.gw.set_directory_timeout(timeout),
+                Err(e) => log::warn!("directory timeout not set: {e}"),
+            }
         }
     })
 }

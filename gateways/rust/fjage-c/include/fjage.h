@@ -93,6 +93,7 @@ const char *fjage_Performative_name(fjage_Performative perf);
 
 typedef struct fjage_Gateway fjage_Gateway;
 typedef struct fjage_AgentID fjage_AgentID;
+typedef struct fjage_Map fjage_Map;
 
 /* Text in UTF-8, or NULL for none. */
 typedef const char *fjage_String;
@@ -101,7 +102,8 @@ typedef const char *fjage_String;
  * Releases anything that the library returned: a gateway, an agent ID, a
  * message, text, an array, or a list of strings or of agent IDs together
  * with its items. NULL is accepted. A pointer that the library did not
- * return, or that has already been released, is left alone and logged.
+ * return, or that has already been released, is left alone and logged. A
+ * second release is only caught until the library reuses that memory.
  *
  * Releasing a gateway closes it. No thread may be using the gateway, or use
  * it afterwards.
@@ -115,10 +117,10 @@ typedef struct {
   size_t queueSize;
   size_t sendQueueSize;
   bool reconnect;
-  int32_t reconnectDelay;   /* ms */
-  int32_t connectTimeout;   /* ms */
-  int32_t timeout;          /* ms, for request() and parameter access */
-  int32_t directoryTimeout; /* ms */
+  int32_t reconnectDelay;   /* ms, more than 0 */
+  int32_t connectTimeout;   /* ms, more than 0 */
+  int32_t timeout;          /* ms, or -1 for no limit; for request() and parameter access */
+  int32_t directoryTimeout; /* ms, or -1 for no limit */
   const char *credentials;  /* NULL for none */
   bool
       failFast; /* a lost connection at once fails waiting request, parameter and directory calls */
@@ -138,6 +140,7 @@ fjage_Gateway *fjage_new_Gateway(const char *hostname, int32_t port, const fjage
  */
 void fjage_Gateway_close(fjage_Gateway *gw);
 
+/* Milliseconds, or -1 for no limit. Any other negative value is logged and ignored. */
 void fjage_Gateway_setTimeout(fjage_Gateway *gw, int32_t millis);
 void fjage_Gateway_setDirectoryTimeout(fjage_Gateway *gw, int32_t millis);
 
@@ -260,8 +263,65 @@ typedef enum {
   FJAGE_LONG_ARRAY,
   FJAGE_FLOAT_ARRAY,
   FJAGE_DOUBLE_ARRAY,
-  FJAGE_STRING_LIST
+  FJAGE_STRING_LIST,
+  FJAGE_MAP,
+  FJAGE_LIST /* a list of mixed values, which has no getter */
 } fjage_FieldType;
+
+/* ---- Maps -------------------------------------------------------------- */
+
+/*
+ * A map holds values by name. The fields of a message are a map, and so are
+ * all the parameters of an agent. fjage_new_Map(), fjage_Map_copy() and
+ * fjage_AgentID_getAll() return a map to release with fjage_free(). A map
+ * from fjage_Message_fields() or fjage_Map_getMap() is borrowed.
+ */
+fjage_Map *fjage_new_Map(void);
+fjage_Map *fjage_Map_copy(const fjage_Map *map);
+
+/* All parameters of an agent, or all its indexed parameters at an index. NULL on failure. */
+fjage_Map *fjage_AgentID_getAll(const fjage_AgentID *aid, int32_t index, int *err);
+
+/* Keys are borrowed, and valid until the map is changed or released. */
+size_t fjage_Map_size(const fjage_Map *map);
+const char *fjage_Map_key(const fjage_Map *map, size_t index);
+
+/* Stores the type of a value. Returns false if the map has no value of that name. */
+bool fjage_Map_getType(const fjage_Map *map, const char *key, fjage_FieldType *type);
+
+/*
+ * A getter returns false, or NULL, if the value is absent or of another
+ * type. Text, arrays and maps that a getter returns are borrowed, and valid
+ * until the map is changed or released. A setter copies what it is given.
+ * A map from fjage_Map_getMap() is a copy: changing it does not change the
+ * map it came from, until it is put back with fjage_Map_setMap().
+ */
+bool fjage_Map_getBool(const fjage_Map *map, const char *key, bool *value);
+bool fjage_Map_getInt(const fjage_Map *map, const char *key, int32_t *value);
+bool fjage_Map_getLong(const fjage_Map *map, const char *key, int64_t *value);
+bool fjage_Map_getDouble(const fjage_Map *map, const char *key, double *value);
+const char *fjage_Map_getString(const fjage_Map *map, const char *key);
+const uint8_t *fjage_Map_getBytes(const fjage_Map *map, const char *key, size_t *count);
+const int32_t *fjage_Map_getInts(const fjage_Map *map, const char *key, size_t *count);
+const int64_t *fjage_Map_getLongs(const fjage_Map *map, const char *key, size_t *count);
+const float *fjage_Map_getFloats(const fjage_Map *map, const char *key, size_t *count);
+const double *fjage_Map_getDoubles(const fjage_Map *map, const char *key, size_t *count);
+const fjage_String *fjage_Map_getStrings(const fjage_Map *map, const char *key, size_t *count);
+const fjage_Map *fjage_Map_getMap(const fjage_Map *map, const char *key);
+
+void fjage_Map_setBool(fjage_Map *map, const char *key, bool value);
+void fjage_Map_setInt(fjage_Map *map, const char *key, int32_t value);
+void fjage_Map_setLong(fjage_Map *map, const char *key, int64_t value);
+void fjage_Map_setDouble(fjage_Map *map, const char *key, double value);
+void fjage_Map_setString(fjage_Map *map, const char *key, const char *value);
+void fjage_Map_setBytes(fjage_Map *map, const char *key, const uint8_t *values, size_t count);
+void fjage_Map_setInts(fjage_Map *map, const char *key, const int32_t *values, size_t count);
+void fjage_Map_setLongs(fjage_Map *map, const char *key, const int64_t *values, size_t count);
+void fjage_Map_setFloats(fjage_Map *map, const char *key, const float *values, size_t count);
+void fjage_Map_setDoubles(fjage_Map *map, const char *key, const double *values, size_t count);
+void fjage_Map_setStrings(fjage_Map *map, const char *key, const fjage_String *values,
+                          size_t count);
+void fjage_Map_setMap(fjage_Map *map, const char *key, const fjage_Map *value);
 
 typedef struct {
   const char *name;
@@ -329,40 +389,7 @@ void *fjage_AgentID_parameter_(const fjage_AgentID *aid, const char *param, int3
                                const fjage_MessageHeader *holder, int *err);
 void *fjage_Message_as_(const fjage_MessageHeader *msg, const fjage_MessageType *type);
 const char *fjage_Message_getClassName_(const fjage_MessageHeader *msg);
-bool fjage_Message_getBool_(const fjage_MessageHeader *msg, const char *field, bool *value);
-bool fjage_Message_getInt_(const fjage_MessageHeader *msg, const char *field, int32_t *value);
-bool fjage_Message_getLong_(const fjage_MessageHeader *msg, const char *field, int64_t *value);
-bool fjage_Message_getDouble_(const fjage_MessageHeader *msg, const char *field, double *value);
-fjage_String fjage_Message_getString_(const fjage_MessageHeader *msg, const char *field);
-const uint8_t *fjage_Message_getBytes_(const fjage_MessageHeader *msg, const char *field,
-                                       size_t *count);
-const int32_t *fjage_Message_getInts_(const fjage_MessageHeader *msg, const char *field,
-                                      size_t *count);
-const int64_t *fjage_Message_getLongs_(const fjage_MessageHeader *msg, const char *field,
-                                       size_t *count);
-const float *fjage_Message_getFloats_(const fjage_MessageHeader *msg, const char *field,
-                                      size_t *count);
-const double *fjage_Message_getDoubles_(const fjage_MessageHeader *msg, const char *field,
-                                        size_t *count);
-const fjage_String *fjage_Message_getStrings_(const fjage_MessageHeader *msg, const char *field,
-                                              size_t *count);
-void fjage_Message_setBool_(fjage_MessageHeader *msg, const char *field, bool value);
-void fjage_Message_setInt_(fjage_MessageHeader *msg, const char *field, int32_t value);
-void fjage_Message_setLong_(fjage_MessageHeader *msg, const char *field, int64_t value);
-void fjage_Message_setDouble_(fjage_MessageHeader *msg, const char *field, double value);
-void fjage_Message_setString_(fjage_MessageHeader *msg, const char *field, const char *value);
-void fjage_Message_setBytes_(fjage_MessageHeader *msg, const char *field, const uint8_t *values,
-                             size_t count);
-void fjage_Message_setInts_(fjage_MessageHeader *msg, const char *field, const int32_t *values,
-                            size_t count);
-void fjage_Message_setLongs_(fjage_MessageHeader *msg, const char *field, const int64_t *values,
-                             size_t count);
-void fjage_Message_setFloats_(fjage_MessageHeader *msg, const char *field, const float *values,
-                              size_t count);
-void fjage_Message_setDoubles_(fjage_MessageHeader *msg, const char *field, const double *values,
-                               size_t count);
-void fjage_Message_setStrings_(fjage_MessageHeader *msg, const char *field,
-                               const fjage_String *values, size_t count);
+fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
 
 #ifdef __cplusplus
 }
@@ -373,19 +400,24 @@ void fjage_Message_setStrings_(fjage_MessageHeader *msg, const char *field,
 #ifndef __cplusplus
 
 /*
- * FJAGE_MESSAGE(T, clazz, perf, FIELDS) defines the struct T for the message
- * class `clazz`, from a field list:
+ * FJAGE_MESSAGE(T, clazz, perf) defines the struct T for the message class
+ * `clazz`, from the field list named T_FIELDS:
  *
  *   #define MyNtf_FIELDS(F)          \
  *     F(int32_t,     count,   0)     \
  *     F(String,      label,   NULL)  \
- *     F(array(float), samples, NULL)
- *   FJAGE_MESSAGE(MyNtf, "com.example.MyNtf", fjage_Performative_INFORM, MyNtf_FIELDS);
+ *     F(array(float), samples, NULL) \
+ *     F(bool,        auto_,   false, "auto")
+ *   FJAGE_MESSAGE(MyNtf, "com.example.MyNtf", fjage_Performative_INFORM);
  *
  * Each line gives a field's type, name and default. The types are int32_t,
  * int64_t, float, double, bool, String and array(E) where E is
- * uint8_t, int32_t, int64_t, float, double or String. An array `x` comes with
- * a length field `x_length`.
+ * uint8_t, int32_t, int64_t, float, double or String. String is written only
+ * in a field list, and makes a field of type const char *. An array `x` comes
+ * with a length field `x_length`.
+ *
+ * A field is sent under its own name. A fourth item on the line gives another
+ * name to send it under, for a name that C does not allow.
  *
  * A String or array that is NULL, or a float or double that is NaN, is not
  * sent. A field missing from a received message has its default.
@@ -393,8 +425,8 @@ void fjage_Message_setStrings_(fjage_MessageHeader *msg, const char *field,
  * Every message also has the fields messageID, perf, recipient, sender,
  * inReplyTo and sentAt.
  *
- * FJAGE_CHILD_MESSAGE(T, Parent, clazz, perf, FIELDS) does the same for a
- * child class. Its field list starts with Parent_FIELDS(F).
+ * FJAGE_CHILD_MESSAGE(T, Parent, clazz, perf) does the same for a child
+ * class. Its field list starts with Parent_FIELDS(F).
  */
 
 /* clang-format off */
@@ -412,25 +444,30 @@ void fjage_Message_setStrings_(fjage_MessageHeader *msg, const char *field,
 #define FJAGE_DECL_array(t) FJAGE_DECL_ARRAY_##t
 #define FJAGE_DECL_ARRAY_String(n) const fjage_String *n; size_t n##_length;
 
-#define FJAGE_ROW_SCALAR_(n, t) { #n, t, offsetof(fjage_T_, n), 0 },
-#define FJAGE_ROW_ARRAY_(n, t) { #n, t, offsetof(fjage_T_, n), offsetof(fjage_T_, n##_length) },
-#define FJAGE_ROW_int32_t(n) FJAGE_ROW_SCALAR_(n, FJAGE_INT32)
-#define FJAGE_ROW_int64_t(n) FJAGE_ROW_SCALAR_(n, FJAGE_INT64)
-#define FJAGE_ROW_float(n) FJAGE_ROW_SCALAR_(n, FJAGE_FLOAT)
-#define FJAGE_ROW_double(n) FJAGE_ROW_SCALAR_(n, FJAGE_DOUBLE)
-#define FJAGE_ROW_bool(n) FJAGE_ROW_SCALAR_(n, FJAGE_BOOL)
-#define FJAGE_ROW_String(n) FJAGE_ROW_SCALAR_(n, FJAGE_STRING)
-#define FJAGE_ROW_ARRAY_uint8_t(n) FJAGE_ROW_ARRAY_(n, FJAGE_BYTE_ARRAY)
-#define FJAGE_ROW_ARRAY_int32_t(n) FJAGE_ROW_ARRAY_(n, FJAGE_INT_ARRAY)
-#define FJAGE_ROW_ARRAY_int64_t(n) FJAGE_ROW_ARRAY_(n, FJAGE_LONG_ARRAY)
-#define FJAGE_ROW_ARRAY_float(n) FJAGE_ROW_ARRAY_(n, FJAGE_FLOAT_ARRAY)
-#define FJAGE_ROW_ARRAY_double(n) FJAGE_ROW_ARRAY_(n, FJAGE_DOUBLE_ARRAY)
+#define FJAGE_ROW_SCALAR_(n, sent, t) { sent, t, offsetof(fjage_T_, n), 0 },
+#define FJAGE_ROW_ARRAY_(n, sent, t) { sent, t, offsetof(fjage_T_, n), offsetof(fjage_T_, n##_length) },
+#define FJAGE_ROW_int32_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT32)
+#define FJAGE_ROW_int64_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT64)
+#define FJAGE_ROW_float(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_FLOAT)
+#define FJAGE_ROW_double(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_DOUBLE)
+#define FJAGE_ROW_bool(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_BOOL)
+#define FJAGE_ROW_String(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_STRING)
+#define FJAGE_ROW_ARRAY_uint8_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_BYTE_ARRAY)
+#define FJAGE_ROW_ARRAY_int32_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_INT_ARRAY)
+#define FJAGE_ROW_ARRAY_int64_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_LONG_ARRAY)
+#define FJAGE_ROW_ARRAY_float(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_FLOAT_ARRAY)
+#define FJAGE_ROW_ARRAY_double(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_DOUBLE_ARRAY)
 #define FJAGE_ROW_array(t) FJAGE_ROW_ARRAY_##t
-#define FJAGE_ROW_ARRAY_String(n) FJAGE_ROW_ARRAY_(n, FJAGE_STRING_LIST)
+#define FJAGE_ROW_ARRAY_String(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_STRING_LIST)
 
-#define FJAGE_FIELD_DECL_(type, name, def) FJAGE_DECL_##type(name)
-#define FJAGE_FIELD_ROW_(type, name, def) FJAGE_ROW_##type(name)
-#define FJAGE_FIELD_INIT_(type, name, def) .name = def,
+#define FJAGE_HEAD_(first, ...) first
+#define FJAGE_NEXT_(first, next, ...) next
+
+/* Each takes a field's type, name and default, and optionally the name it is sent under. */
+#define FJAGE_FIELD_DECL_(type, name, ...) FJAGE_DECL_##type(name)
+#define FJAGE_FIELD_ROW_(type, name, ...) \
+  FJAGE_ROW_##type(name, FJAGE_NEXT_(__VA_ARGS__, #name, unused))
+#define FJAGE_FIELD_INIT_(type, name, ...) .name = FJAGE_HEAD_(__VA_ARGS__, unused),
 
 #define FJAGE_MESSAGE_(T, CLAZZ, PERF, PARENT, FIELDS)                         \
   typedef struct T {                                                           \
@@ -459,8 +496,8 @@ void fjage_Message_setStrings_(fjage_MessageHeader *msg, const char *field,
   }                                                                            \
   struct T
 
-#define FJAGE_MESSAGE(T, CLAZZ, PERF, FIELDS) FJAGE_MESSAGE_(T, CLAZZ, PERF, NULL, FIELDS)
-#define FJAGE_CHILD_MESSAGE(T, P, CLAZZ, PERF, FIELDS) FJAGE_MESSAGE_(T, CLAZZ, PERF, P##_type, FIELDS)
+#define FJAGE_MESSAGE(T, CLAZZ, PERF) FJAGE_MESSAGE_(T, CLAZZ, PERF, NULL, T##_FIELDS)
+#define FJAGE_CHILD_MESSAGE(T, P, CLAZZ, PERF) FJAGE_MESSAGE_(T, CLAZZ, PERF, P##_type, T##_FIELDS)
 
 #define FJAGE_NEW_INIT_(T, ...)                                                \
   { ._hdr = { T##_type(), NULL, "" }, .perf = (fjage_Performative)T##_PERF,    \
@@ -496,8 +533,7 @@ void fjage_Message_setStrings_(fjage_MessageHeader *msg, const char *field,
  * a struct of its own class with fjage_Message_as().
  */
 #define fjage_Message_FIELDS(F)
-FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE,
-              fjage_Message_FIELDS);
+FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE);
 
 /* A message of a class with no struct, such as org.arl.fjage.GenericMessage. Released with
  * fjage_free(). */
@@ -507,56 +543,48 @@ FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE,
 #define fjage_Message_getClassName(msg) fjage_Message_getClassName_(&(msg)->_hdr)
 
 /*
- * Fields by name, for a message of a class with no struct and for fields that
- * a struct does not list. A getter returns false, or NULL, if the field is
- * absent or of another type. Text and arrays that a getter returns are
- * borrowed, and valid until the message is changed or released. A setter
- * copies what it is given, and works only on a message that came from the
- * library, not on one built with fjage_new().
+ * The fields of a message as a map, for a message of a class with no struct
+ * and for fields that a struct does not list. The map is borrowed, and valid
+ * until the message is released. Only a message that came from the library
+ * has one: for a message built with fjage_new() the result is NULL.
  */
-#define fjage_Message_getBool(msg, field, value)                                                   \
-  fjage_Message_getBool_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_getInt(msg, field, value)                                                    \
-  fjage_Message_getInt_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_getLong(msg, field, value)                                                   \
-  fjage_Message_getLong_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_getDouble(msg, field, value)                                                 \
-  fjage_Message_getDouble_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_getString(msg, field) fjage_Message_getString_(&(msg)->_hdr, (field))
-#define fjage_Message_getBytes(msg, field, count)                                                  \
-  fjage_Message_getBytes_(&(msg)->_hdr, (field), (count))
-#define fjage_Message_getInts(msg, field, count)                                                   \
-  fjage_Message_getInts_(&(msg)->_hdr, (field), (count))
-#define fjage_Message_getLongs(msg, field, count)                                                  \
-  fjage_Message_getLongs_(&(msg)->_hdr, (field), (count))
-#define fjage_Message_getFloats(msg, field, count)                                                 \
-  fjage_Message_getFloats_(&(msg)->_hdr, (field), (count))
-#define fjage_Message_getDoubles(msg, field, count)                                                \
-  fjage_Message_getDoubles_(&(msg)->_hdr, (field), (count))
-#define fjage_Message_getStrings(msg, field, count)                                                \
-  fjage_Message_getStrings_(&(msg)->_hdr, (field), (count))
-#define fjage_Message_setBool(msg, field, value)                                                   \
-  fjage_Message_setBool_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_setInt(msg, field, value)                                                    \
-  fjage_Message_setInt_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_setLong(msg, field, value)                                                   \
-  fjage_Message_setLong_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_setDouble(msg, field, value)                                                 \
-  fjage_Message_setDouble_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_setString(msg, field, value)                                                 \
-  fjage_Message_setString_(&(msg)->_hdr, (field), (value))
-#define fjage_Message_setBytes(msg, field, ...)                                                    \
-  fjage_Message_setBytes_(&(msg)->_hdr, (field), __VA_ARGS__)
-#define fjage_Message_setInts(msg, field, ...)                                                     \
-  fjage_Message_setInts_(&(msg)->_hdr, (field), __VA_ARGS__)
-#define fjage_Message_setLongs(msg, field, ...)                                                    \
-  fjage_Message_setLongs_(&(msg)->_hdr, (field), __VA_ARGS__)
-#define fjage_Message_setFloats(msg, field, ...)                                                   \
-  fjage_Message_setFloats_(&(msg)->_hdr, (field), __VA_ARGS__)
-#define fjage_Message_setDoubles(msg, field, ...)                                                  \
-  fjage_Message_setDoubles_(&(msg)->_hdr, (field), __VA_ARGS__)
-#define fjage_Message_setStrings(msg, field, ...)                                                  \
-  fjage_Message_setStrings_(&(msg)->_hdr, (field), __VA_ARGS__)
+#define fjage_Message_fields(msg) fjage_Message_fields_(&(msg)->_hdr)
+
+/* Short forms of the map getters and setters, for one field of a message. */
+#define fjage_Message_getBool(msg, ...) fjage_Map_getBool(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getInt(msg, ...) fjage_Map_getInt(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getLong(msg, ...) fjage_Map_getLong(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getDouble(msg, ...)                                                          \
+  fjage_Map_getDouble(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getString(msg, ...)                                                          \
+  fjage_Map_getString(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getBytes(msg, ...) fjage_Map_getBytes(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getInts(msg, ...) fjage_Map_getInts(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getLongs(msg, ...) fjage_Map_getLongs(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getFloats(msg, ...)                                                          \
+  fjage_Map_getFloats(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getDoubles(msg, ...)                                                         \
+  fjage_Map_getDoubles(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getStrings(msg, ...)                                                         \
+  fjage_Map_getStrings(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getMap(msg, ...) fjage_Map_getMap(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setBool(msg, ...) fjage_Map_setBool(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setInt(msg, ...) fjage_Map_setInt(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setLong(msg, ...) fjage_Map_setLong(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setDouble(msg, ...)                                                          \
+  fjage_Map_setDouble(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setString(msg, ...)                                                          \
+  fjage_Map_setString(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setBytes(msg, ...) fjage_Map_setBytes(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setInts(msg, ...) fjage_Map_setInts(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setLongs(msg, ...) fjage_Map_setLongs(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setFloats(msg, ...)                                                          \
+  fjage_Map_setFloats(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setDoubles(msg, ...)                                                         \
+  fjage_Map_setDoubles(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setStrings(msg, ...)                                                         \
+  fjage_Map_setStrings(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setMap(msg, ...) fjage_Map_setMap(fjage_Message_fields(msg), __VA_ARGS__)
 
 /*
  * The same message as a T *, or NULL if its class is neither T nor a child
@@ -602,10 +630,8 @@ FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE,
 
 typedef fjage_Gateway Gateway;
 typedef fjage_AgentID AgentID;
-typedef fjage_String String;
-typedef fjage_Options Options;
+typedef fjage_Map Map;
 typedef fjage_Performative Performative;
-typedef fjage_LogLevel LogLevel;
 typedef fjage_Message Message;
 
 #define Message_type fjage_Message_type
@@ -632,8 +658,6 @@ typedef fjage_Message Message;
 #define Gateway_BLOCKING fjage_Gateway_BLOCKING
 #define DEFAULT_TIMEOUT fjage_DEFAULT_TIMEOUT
 
-#define setLogLevel fjage_setLogLevel
-#define Options_init fjage_Options_init
 #define new_Gateway fjage_new_Gateway
 #define Gateway_close fjage_Gateway_close
 #define Gateway_setTimeout fjage_Gateway_setTimeout
@@ -685,10 +709,43 @@ typedef fjage_Message Message;
 #define AgentID_setFloats fjage_AgentID_setFloats
 #define AgentID_setDoubles fjage_AgentID_setDoubles
 #define AgentID_setStrings fjage_AgentID_setStrings
+#define new_Map fjage_new_Map
+#define Map_copy fjage_Map_copy
+#define AgentID_getAll fjage_AgentID_getAll
+#define Map_size fjage_Map_size
+#define Map_key fjage_Map_key
+#define Map_getType fjage_Map_getType
+#define Map_getBool fjage_Map_getBool
+#define Map_getInt fjage_Map_getInt
+#define Map_getLong fjage_Map_getLong
+#define Map_getDouble fjage_Map_getDouble
+#define Map_getString fjage_Map_getString
+#define Map_getBytes fjage_Map_getBytes
+#define Map_getInts fjage_Map_getInts
+#define Map_getLongs fjage_Map_getLongs
+#define Map_getFloats fjage_Map_getFloats
+#define Map_getDoubles fjage_Map_getDoubles
+#define Map_getStrings fjage_Map_getStrings
+#define Map_getMap fjage_Map_getMap
+#define Map_setBool fjage_Map_setBool
+#define Map_setInt fjage_Map_setInt
+#define Map_setLong fjage_Map_setLong
+#define Map_setDouble fjage_Map_setDouble
+#define Map_setString fjage_Map_setString
+#define Map_setBytes fjage_Map_setBytes
+#define Map_setInts fjage_Map_setInts
+#define Map_setLongs fjage_Map_setLongs
+#define Map_setFloats fjage_Map_setFloats
+#define Map_setDoubles fjage_Map_setDoubles
+#define Map_setStrings fjage_Map_setStrings
+#define Map_setMap fjage_Map_setMap
 
 #define new_Message fjage_new_Message
 #define Message_getClassName fjage_Message_getClassName
 #define Message_as fjage_Message_as
+#define Message_fields fjage_Message_fields
+#define Message_getMap fjage_Message_getMap
+#define Message_setMap fjage_Message_setMap
 #define Message_getBool fjage_Message_getBool
 #define Message_getInt fjage_Message_getInt
 #define Message_getLong fjage_Message_getLong

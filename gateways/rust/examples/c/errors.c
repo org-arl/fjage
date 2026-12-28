@@ -35,15 +35,15 @@ int main(int argc, char **argv) {
   int err = FJAGE_OK;
 
   /* The library also logs each failure to standard error. This turns that off. */
-  setLogLevel(FJAGE_LOG_OFF);
+  fjage_setLogLevel(FJAGE_LOG_OFF);
 
   /* The first connection is tried once. */
   Gateway *nowhere = new_Gateway("localhost", 1, NULL, &err);
   printf("port 1: %s\n", nowhere == NULL ? name(err) : "connected");
   fjage_free(nowhere);
 
-  Options options;
-  Options_init(&options);
+  fjage_Options options;
+  fjage_Options_init(&options);
   options.timeout = 500;
 
   Gateway *gw = new_Gateway("localhost", port, &options, &err);
