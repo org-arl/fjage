@@ -12,7 +12,7 @@ Gateways report failures with the following error types. Languages with exceptio
 |---|---|
 | `FjageTimeoutError` | A parameter or directory operation gets no response within its timeout. |
 | `ParameterUnavailableError` | The agent's `ParameterRsp` does not contain a requested parameter, because the agent does not have it, the index is not valid, or the agent could not get or set it. |
-| `GatewayClosedError` | An operation is called on a closed gateway, an operation is pending when the gateway closes, or `request()` cannot send its request because the gateway is closed. |
+| `GatewayClosedError` | An operation is called on a closed gateway, an operation is pending when `close()` is called, or `request()` cannot send its request because the gateway is closed. |
 | `ConnectionFailedError` | The first connection attempt to the master container fails. |
 | `ConnectionLostError` | An established connection fails and the operation cannot complete, either because the gateway will not reconnect or because fail-fast on disconnect is enabled. |
 | `ProtocolError` | A response arrives but is not of the expected type, for example a `ParameterReq` answered by something other than a `ParameterRsp`. |
@@ -129,7 +129,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Sends a _Message_ to the recipient indicated in the message.
 - Must not block.
 - Must return `true` if the message was accepted for transmission: written to the transport, buffered by it, or queued while connecting or reconnecting.
-- Must return `false` only if the gateway is closed.
+- Must return `false` if the gateway is closed, or if the message has no recipient and so cannot be delivered.
 - `true` does not guarantee delivery.
 
 ### `receive()` :: (Object filter), (Int timeout) -> Message
@@ -144,7 +144,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must **block** for timeout milliseconds otherwise.
 - Must default timeout to 0 milliseconds if not specified.
 - Must return `null` if no message arrives within the timeout.
-- Must throw `GatewayClosedError` if the gateway is closed, or closes while waiting.
+- Must throw `GatewayClosedError` if the gateway is closed. If the gateway closes while waiting, must throw the error for the cause of the close, as described in [Connection state](#connection-state).
 
 ### `request()` :: Message, (Int timeout) -> Message
 
@@ -155,7 +155,8 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must default timeout to 1000 milliseconds if not specified.
 - The default timeout may be configurable at the gateway level.
 - Must return `null` if no response arrives within the timeout.
-- Must throw `GatewayClosedError` if `send()` returns `false`, or if the gateway closes while waiting.
+- Must throw the language's invalid-argument error, without sending a request, if the message has no recipient.
+- Must throw `GatewayClosedError` if the gateway is closed. If the gateway closes while waiting, must throw the error for the cause of the close, as described in [Connection state](#connection-state).
 - May throw `ConnectionLostError` if the connection is lost while waiting and fail-fast on disconnect is enabled.
 
 ### `agents()` :: (Int timeout) -> [AgentID]
@@ -266,7 +267,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Sends a message to the agent represented by this ID.
 - Convenience method that sends a _Message_ to the agent represented by this ID.
-- Must return the result of the gateway's `send()`, so it returns `false` only if the gateway is closed.
+- Must return the result of the gateway's `send()`.
 - Optional if the language doesn't support self-referencing.
 
 ### `request()` :: Message, (Int timeout) -> Message

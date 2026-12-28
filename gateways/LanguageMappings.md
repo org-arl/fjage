@@ -31,12 +31,23 @@ This file records language-specific decisions for implementing the timeout and e
 - `null` is `nothing`.
 - Error types are exception types with the same names.
 - Invalid arguments throw `ArgumentError`.
+- Function names are lowercase, without camel case: `agentforservice()`, `canlocateagent()`.
+- `set()` is `set!()`, following the Julia convention for functions that change their argument.
+- `index` and `timeout` in `get()` and `set!()` are keyword arguments.
+- Indexed property access is written `aid[index].param`.
+- No property names are reserved. Only the fields of `AgentID` (`name`, `istopic`, `owner`) are read without sending a request.
+- The `Gateway` constructor throws `ConnectionFailedError` if the first connection attempt fails.
 
 ## C
 
-- Functions return an `int` status and deliver results through pointer arguments.
-- The status is `FJAGE_OK` (`0`) on success, or one of the negative codes `FJAGE_ERR_TIMEOUT`, `FJAGE_ERR_CLOSED`, `FJAGE_ERR_CONNECTION_FAILED`, `FJAGE_ERR_CONNECTION_LOST`, `FJAGE_ERR_PARAM_UNAVAILABLE`, `FJAGE_ERR_PROTOCOL` or `FJAGE_ERR_INVALID_ARGUMENT`.
-- Where another language returns `null` on timeout, the C function returns `FJAGE_OK` and sets the result to `NULL`. For example, `int fjage_request(fjage_gw_t gw, const fjage_msg_t request, long timeout, fjage_msg_t* response)`.
-- The typed parameter getters (`fjage_param_get_int()` and others) replace their `defval` argument with a pointer for the result. They return `FJAGE_ERR_PARAM_UNAVAILABLE` if the parameter is unavailable, and leave the result unchanged. A scalar result cannot be `NULL`, so how they report a parameter whose value is `null` is not yet decided.
+- Functions return their result directly and take an `int* err` as their last argument for the error. A caller that does not need the error passes `NULL`.
+- The error is `FJAGE_OK` (`0`) on success, or one of the negative codes `FJAGE_ERR_TIMEOUT`, `FJAGE_ERR_CLOSED`, `FJAGE_ERR_CONNECTION_FAILED`, `FJAGE_ERR_CONNECTION_LOST`, `FJAGE_ERR_PARAM_UNAVAILABLE`, `FJAGE_ERR_PROTOCOL` or `FJAGE_ERR_INVALID_ARGUMENT`.
+- Where another language returns `null`, the C function returns `NULL` and sets the error to `FJAGE_OK`. For example, `fjage_msg_t fjage_request(fjage_gw_t gw, const fjage_msg_t request, long timeout, int* err)` returns `NULL` with `FJAGE_OK` on timeout.
+- The typed parameter getters (`fjage_param_get_int()` and others) replace their `defval` argument with a pointer for the result, and return `true` when they write a value to it. They return `false` with `FJAGE_ERR_PARAM_UNAVAILABLE` if the parameter is unavailable, and `false` with `FJAGE_OK` if its value is `null`. The result is left unchanged whenever they return `false`.
+- `fjage_param_get_string()` keeps its buffer and length arguments and its return value: the number of bytes copied, or the full value length if the buffer is `NULL`. It returns -1 when it has no value to give, with `FJAGE_OK` if the value is `null` and the error code otherwise.
+- The parameter getters do not accept a `NULL` parameter name, and report `FJAGE_ERR_INVALID_ARGUMENT`. To get all parameters, send a `ParameterReq`.
+- The typed parameter setters (`fjage_param_set_int()` and others) return `true` if the agent's response contains the parameter, and `false` with the error otherwise. They do not return the value the agent reports. To read it, use a getter.
+- `fjage_agents_for_service()` returns the number of agents found, or -1 with the error.
+- `send()`, `subscribe()` and `unsubscribe()` return a `bool` and take no error argument.
 - `fjage_close()` closes the gateway and wakes pending calls with `FJAGE_ERR_CLOSED`, but does not release it. A new `fjage_free()` releases the gateway and must be called only after no other thread is using it.
 - The open functions return `NULL` if the first connection attempt fails.
