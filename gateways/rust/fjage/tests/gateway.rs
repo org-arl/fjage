@@ -899,6 +899,53 @@ fn messages_sent_just_before_closing_still_go_out() {
     assert!(peer.is_closed());
 }
 
+fn large_message(gw: &Gateway) -> GenericMessage {
+    let mut msg = GenericMessage::default();
+    msg.recipient = Some(gw.agent("bob"));
+    msg.set("data", vec![0u8; 200_000]);
+    msg
+}
+
+#[test]
+fn close_waits_until_the_last_messages_are_written() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    let mut msg = large_message(&gw);
+    for n in 0..20 {
+        msg.set("n", n);
+        assert!(gw.send(&msg));
+    }
+    let reading = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        for n in 0..20 {
+            assert_eq!(peer.read()["message"]["data"]["n"], n);
+        }
+        assert_eq!(peer.read(), json!({"alive": false}));
+    });
+    let start = Instant::now();
+    gw.close();
+    assert!(start.elapsed() >= Duration::from_millis(250));
+    reading.join().unwrap();
+}
+
+#[test]
+fn close_gives_up_on_a_master_that_stops_reading() {
+    let master = Master::new();
+    let options = Options {
+        connect_timeout: Duration::from_millis(300),
+        reconnect: false,
+        ..Default::default()
+    };
+    let (gw, _peer, _) = master.connect(options);
+    let msg = large_message(&gw);
+    for _ in 0..20 {
+        gw.send(&msg);
+    }
+    let start = Instant::now();
+    gw.close();
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
 #[test]
 fn a_timeout_too_long_to_count_means_no_limit() {
     let master = Master::new();

@@ -48,5 +48,5 @@ pub mod services {
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::message::{field_mismatch, is_class_or_child, register_class};
+    pub use crate::message::{Origin, field_mismatch, is_class_or_child, register_class};
 }

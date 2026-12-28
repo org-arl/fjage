@@ -111,6 +111,7 @@ struct Outbox {
     outgoing: VecDeque<Outgoing>,
     // topics in their JSON form
     subscriptions: BTreeSet<String>,
+    writer_running: bool,
 }
 
 struct State {
@@ -187,6 +188,7 @@ impl Gateway {
                 sign_on: VecDeque::new(),
                 outgoing: VecDeque::new(),
                 subscriptions: BTreeSet::new(),
+                writer_running: true,
             }),
             outgoing_changed: Condvar::new(),
             state: Mutex::new(State {
@@ -199,11 +201,18 @@ impl Gateway {
             options,
         });
         let auth_id = inner.connected(stream);
+        if let Some(id) = &auth_id {
+            inner.lock_state().answers.insert(id.clone(), None);
+        }
         let reading = inner.clone();
         let writing = inner.clone();
         let started = spawn("fjage-reader", move || reading.run(reader))
             .and_then(|_| spawn("fjage-writer", move || writing.write_lines()));
         if let Err(e) = started {
+            let mut outbox = inner.lock_outbox();
+            outbox.writer_running = false;
+            outbox.disconnect();
+            drop(outbox);
             inner.close();
             return Err(FjageError::ConnectionFailed(e));
         }
@@ -225,6 +234,8 @@ impl Gateway {
     }
 
     /// Closes the gateway. Calls that are waiting on it fail with [`FjageError::GatewayClosed`].
+    /// Returns once the messages already handed to a live connection are
+    /// written, or after the connect timeout if that comes first.
     pub fn close(&self) {
         self.inner.close();
     }
@@ -486,6 +497,23 @@ impl Inner {
 
     fn close(&self) {
         self.close_as(CLOSED);
+        let deadline = Self::after(self.options.connect_timeout);
+        let mut outbox = self.lock_outbox();
+        while outbox.writer_running {
+            let remaining = match deadline {
+                Deadline::At(at) => at.saturating_duration_since(Instant::now()),
+                _ => Duration::MAX,
+            };
+            if remaining.is_zero() {
+                log::warn!("closed before everything was written");
+                break;
+            }
+            outbox = self
+                .outgoing_changed
+                .wait_timeout(outbox, remaining)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     fn close_as(&self, how: u8) {
@@ -537,7 +565,6 @@ impl Inner {
         };
         let deadline = Self::after(self.options.connect_timeout);
         let mut state = self.lock_state();
-        state.answers.insert(id.to_string(), None);
         let result = loop {
             if self.is_closed() {
                 break Err(refused(
@@ -643,6 +670,8 @@ impl Inner {
                 lines.iter().all(|line| write_line(&stream, line)) && write_line(&stream, SIGN_OFF);
             let _ = stream.shutdown(Shutdown::Both);
         }
+        self.lock_outbox().writer_running = false;
+        self.outgoing_changed.notify_all();
     }
 
     fn agent_from_json(self: &Arc<Self>, name: &str) -> AgentID {

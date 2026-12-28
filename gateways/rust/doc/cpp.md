@@ -90,10 +90,10 @@ void flush();
 ```
 
 - The constructor connects to the master container. The first connection is tried once, and the constructor throws `ConnectionFailedError` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
-- `close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. Those calls, and later ones, throw `GatewayClosedError`. A closed gateway cannot be opened again.
+- `close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It returns once the messages already handed to a live connection are written, or after the connect timeout if the master container stops reading; messages still waiting for a lost connection are dropped. Those calls, and later ones, throw `GatewayClosedError`. A closed gateway cannot be opened again.
 - The destructor closes the gateway and releases it. No other thread may be using the gateway then.
 - `getAgentID()` is the agent ID of the gateway itself.
-- `setTimeout()` sets the default wait for `request()` and the wait for parameter access. `setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit.
+- `setTimeout()` sets the default wait for `request()` and the wait for parameter access. `setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit; any other negative value throws `std::invalid_argument`.
 - If `credentials` are given and the master container refuses them, the constructor throws `ConnectionFailedError`. A lookup that the master container refuses for lack of authentication throws `ProtocolError`.
 - `flush()` discards the messages that are waiting to be received.
 
@@ -263,6 +263,8 @@ struct DetailedForecastReq : WeatherForecastReq {
 ```
 
 A caller who asks to receive the parent class then also receives the child class, as a parent. No registration call is needed.
+
+A child class received as its parent is still the child: `getClassName()` gives the child's class name, and sending the message on sends the child's class and all of its fields. The parent class only shows the parent's fields; receive the child class, or a `GenericMessage`, to read the others.
 
 ### Generic messages
 

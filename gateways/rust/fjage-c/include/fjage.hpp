@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -117,6 +118,7 @@ public:
 namespace detail {
 
 struct Access;
+class Outgoing;
 
 /* Throws the error for a code that the library reported. */
 inline void check(int err, const std::string &what) {
@@ -182,6 +184,11 @@ template <class T> struct Same {
 template <class T> struct IsOptional : std::false_type {};
 template <class T> struct IsOptional<std::optional<T>> : std::true_type {};
 
+template <class T> constexpr bool IsWhole = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+template <class T>
+constexpr bool FitsInt =
+    sizeof(T) < sizeof(int32_t) || (sizeof(T) == sizeof(int32_t) && std::is_signed_v<T>);
+
 /* Sets the fields of a library message by name. */
 class Writer {
 public:
@@ -189,8 +196,13 @@ public:
   explicit Writer(fjage_Map *map) : map_(map) {}
 
   void put(const char *name, bool value) const { fjage_Map_setBool(map_, name, value); }
-  void put(const char *name, int32_t value) const { fjage_Map_setInt(map_, name, value); }
-  void put(const char *name, int64_t value) const { fjage_Map_setLong(map_, name, value); }
+  template <class T, std::enable_if_t<IsWhole<T>, int> = 0>
+  void put(const char *name, T value) const {
+    if constexpr (FitsInt<T>)
+      fjage_Map_setInt(map_, name, static_cast<int32_t>(value));
+    else
+      fjage_Map_setLong(map_, name, static_cast<int64_t>(value));
+  }
   void put(const char *name, float value) const { fjage_Map_setDouble(map_, name, value); }
   void put(const char *name, double value) const { fjage_Map_setDouble(map_, name, value); }
   void put(const char *name, const char *value) const { fjage_Map_setString(map_, name, value); }
@@ -237,8 +249,21 @@ public:
   explicit Reader(const fjage_Map *map) : map_(map) {}
 
   bool get(const char *name, bool &value) const { return fjage_Map_getBool(map_, name, &value); }
-  bool get(const char *name, int32_t &value) const { return fjage_Map_getInt(map_, name, &value); }
-  bool get(const char *name, int64_t &value) const { return fjage_Map_getLong(map_, name, &value); }
+  template <class T, std::enable_if_t<IsWhole<T>, int> = 0>
+  bool get(const char *name, T &value) const {
+    int32_t narrow = 0;
+    int64_t wide = 0;
+    if constexpr (FitsInt<T>) {
+      if (!fjage_Map_getInt(map_, name, &narrow))
+        return false;
+      value = static_cast<T>(narrow);
+    } else {
+      if (!fjage_Map_getLong(map_, name, &wide))
+        return false;
+      value = static_cast<T>(wide);
+    }
+    return true;
+  }
   bool get(const char *name, double &value) const {
     return fjage_Map_getDouble(map_, name, &value);
   }
@@ -537,8 +562,9 @@ public:
   Message &operator=(Message &&) = default;
   virtual ~Message() = default;
 
-  /* The fully qualified fjåge class name. */
-  virtual const char *getClassName() const { return "org.arl.fjage.Message"; }
+  /* The fully qualified fjåge class name. For a message received as its parent class, this is the
+   * class it arrived as. */
+  virtual const char *getClassName() const { return fjageClassName("org.arl.fjage.Message"); }
 
   /* Used by the gateway and written by FJAGE_MESSAGE; not for callers. */
   static const fjage_MessageType *fjageType() {
@@ -555,6 +581,30 @@ public:
   virtual void fjageEncode(const detail::Writer &) const {}
   virtual void fjageDecode(const detail::Reader &) {}
   virtual fjage_MessageHeader *fjageHandle() const { return nullptr; }
+
+protected:
+  const char *fjageClassName(const char *declared) const {
+    return received_ ? fjage_Message_getClassName_(received_.get()) : declared;
+  }
+
+  static bool fjageIsChild(const Message &msg, const fjage_MessageHeader *arrived) {
+    const char *name = fjage_Message_getClassName_(arrived);
+    return name != nullptr && std::strcmp(name, msg.getClassName()) != 0;
+  }
+
+  static void fjageKeepChild(Message &msg, const fjage_MessageHeader *arrived) {
+    if (fjageIsChild(msg, arrived))
+      msg.received_ = std::shared_ptr<const fjage_MessageHeader>(
+          static_cast<fjage_MessageHeader *>(fjage_Message_copy_(arrived)), detail::FreeMessage());
+  }
+
+private:
+  friend struct detail::Access;
+  friend class detail::Outgoing;
+
+  /* The message as it arrived, kept when it is of a child class, so that sending it on keeps that
+   * class and the fields this class does not have. */
+  std::shared_ptr<const fjage_MessageHeader> received_;
 };
 
 /*
@@ -607,6 +657,7 @@ public:
     T typed;
     static_cast<Message &>(typed) = static_cast<const Message &>(*this);
     typed.fjageDecode(detail::Reader(handle_.get()));
+    fjageKeepChild(typed, handle_.get());
     return typed;
   }
 
@@ -674,6 +725,8 @@ struct Access {
       T msg;
       readCommon(msg, handle.get());
       msg.fjageDecode(Reader(handle.get()));
+      if (Message::fjageIsChild(msg, handle.get()))
+        msg.received_ = std::shared_ptr<const fjage_MessageHeader>(handle.release(), FreeMessage());
       return std::optional<T>(std::move(msg));
     }
   }
@@ -697,6 +750,7 @@ struct Access {
       T msg;
       readCommon(msg, borrowed);
       msg.fjageDecode(Reader(borrowed));
+      Message::fjageKeepChild(msg, borrowed);
       return filter(msg);
     }
   }
@@ -710,7 +764,9 @@ public:
       : hdr_(msg.fjageHandle()) {
     if (hdr_ == nullptr) {
       own_.reset(static_cast<fjage_MessageHeader *>(
-          fjage_new_Message_(msg.getClassName(), static_cast<fjage_Performative>(msg.perf))));
+          msg.received_
+              ? fjage_Message_copy_(msg.received_.get())
+              : fjage_new_Message_(msg.getClassName(), static_cast<fjage_Performative>(msg.perf))));
       hdr_ = own_.get();
       if (hdr_ == nullptr)
         return;
@@ -849,8 +905,17 @@ public:
    */
   void close() { fjage_Gateway_close(gw_); }
 
-  void setTimeout(int32_t millis) { fjage_Gateway_setTimeout(gw_, millis); }
-  void setDirectoryTimeout(int32_t millis) { fjage_Gateway_setDirectoryTimeout(gw_, millis); }
+  void setTimeout(int32_t millis) {
+    if (millis < -1)
+      throw std::invalid_argument("setTimeout: " + std::to_string(millis) + " is not a timeout");
+    fjage_Gateway_setTimeout(gw_, millis);
+  }
+  void setDirectoryTimeout(int32_t millis) {
+    if (millis < -1)
+      throw std::invalid_argument("setDirectoryTimeout: " + std::to_string(millis) +
+                                  " is not a timeout");
+    fjage_Gateway_setDirectoryTimeout(gw_, millis);
+  }
 
   AgentID getAgentID() const {
     auto aid = detail::Access::copy(fjage_Gateway_getAgentID(open()));
@@ -1135,7 +1200,7 @@ public:                                                                         
     this->perf = FJAGE_FIRST_(__VA_ARGS__, unused);                                                \
   }                                                                                                \
   const char *getClassName() const override {                                                      \
-    return CLAZZ;                                                                                  \
+    return this->fjageClassName(CLAZZ);                                                            \
   }                                                                                                \
   static const fjage_MessageType *fjageType() {                                                    \
     static const fjage_MessageType type = {                                                        \

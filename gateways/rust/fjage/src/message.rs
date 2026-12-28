@@ -237,6 +237,42 @@ impl Message for GenericMessage {
 static PARENTS: RwLock<Option<HashMap<&'static str, &'static str>>> = RwLock::new(None);
 
 #[doc(hidden)]
+/// What a typed message keeps of a message that arrived as a child of its
+/// class: the child's class name and the fields the type does not declare.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Origin(Option<Box<GenericMessage>>);
+
+impl Origin {
+    pub fn of(msg: &GenericMessage, class_name: &str, declared: &[&str]) -> Origin {
+        if msg.class_name == class_name {
+            return Origin(None);
+        }
+        let mut kept = GenericMessage::new(&msg.class_name, Performative::Inform);
+        kept.fields = msg
+            .fields
+            .iter()
+            .filter(|(name, _)| !declared.contains(&name.as_str()))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        Origin(Some(Box::new(kept)))
+    }
+
+    pub fn class_name<'a>(&'a self, declared: &'a str) -> &'a str {
+        match &self.0 {
+            Some(kept) => &kept.class_name,
+            None => declared,
+        }
+    }
+
+    pub fn message(&self, class_name: &str, perf: Performative) -> GenericMessage {
+        match &self.0 {
+            Some(kept) => (**kept).clone(),
+            None => GenericMessage::new(class_name, perf),
+        }
+    }
+}
+
 pub fn register_class(class_name: &'static str, parent: Option<&'static str>) {
     if let Some(parent) = parent {
         PARENTS

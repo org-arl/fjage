@@ -77,7 +77,7 @@ gw.set_directory_timeout(timeout: Duration)
 gw.flush()
 ```
 
-- `close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. A closed gateway cannot be opened again. Dropping the gateway also closes it.
+- `close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It returns once the messages already handed to a live connection are written, or after the connect timeout if the master container stops reading; messages still waiting for a lost connection are dropped. A closed gateway cannot be opened again. Dropping the gateway also closes it.
 - `agent_id()` is the agent ID of the gateway itself, which the container sees as an agent named `gateway-...`.
 - `set_timeout()` sets the default wait for `request()` and the wait for parameter access. `set_directory_timeout()` sets the wait for the lookup calls. `Duration::MAX` means no limit.
 - If `Options::credentials` are given and the master container refuses them, the call fails with `FjageError::ConnectionFailed`. A lookup that the master container refuses for lack of authentication fails with `FjageError::Protocol`.
@@ -223,6 +223,8 @@ Gateway::register_message::<DetailedForecastReq>();
 ```
 
 After `register_message()`, a caller who asks to receive the parent class also receives the child class. A class with no parent does not need to be registered.
+
+A child class received as its parent is still the child: `class_name()` gives the child's class name, and sending the message on sends the child's class and all of its fields. The parent struct only shows the parent's fields; receive the child type, or a `GenericMessage`, to read the others.
 
 ### Generic messages
 

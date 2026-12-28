@@ -688,6 +688,18 @@ pub unsafe extern "C" fn fjage_AgentID_parameter_(
     })
 }
 
+/// A copy of a message, with its own class and all of its fields, that the
+/// caller releases.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Message_copy_(msg: *const CHeader) -> *mut c_void {
+    guarded!(std::ptr::null_mut(), {
+        match unsafe { from_struct(msg as *mut CHeader) } {
+            Some(generic) => unsafe { handed_struct(generic, &MESSAGE_TYPE.0) },
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
 /// Releases a message struct made by `to_struct()`.
 pub(crate) unsafe fn release(msg: *mut c_void) {
     if let Some(owned) = unsafe { owner(msg as *mut CHeader) } {

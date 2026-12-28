@@ -102,8 +102,16 @@ fn parent_filter_matches_a_registered_child() {
         detail_level: 2,
         ..Default::default()
     };
-    let as_parent: StatusNtf = child.encode().to().unwrap();
+    let mut as_parent: StatusNtf = child.encode().to().unwrap();
     assert_eq!(as_parent.count, 4);
+    assert_eq!(as_parent.class_name(), "com.example.DetailedStatusNtf");
+    assert_eq!(StatusNtf::default().class_name(), "com.example.StatusNtf");
+
+    as_parent.count = 5;
+    let sent_on = as_parent.encode();
+    assert_eq!(sent_on.class_name(), "com.example.DetailedStatusNtf");
+    let child: DetailedStatusNtf = sent_on.to().unwrap();
+    assert_eq!((child.count, child.detail_level), (5, 2));
 }
 
 #[test]

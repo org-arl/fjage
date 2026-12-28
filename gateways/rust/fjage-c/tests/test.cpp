@@ -300,6 +300,9 @@ static void testParameters(Gateway &gw) {
   Map copy = outer;
   CHECK(copy.size() == 2 &&
         copy.get<std::vector<double>>("fix") == std::vector<double>({1.5, 2.5}));
+  outer.set("wide", 5000000000L).set("small", static_cast<unsigned short>(7));
+  CHECK(outer.get<long>("wide") == 5000000000L && outer.get<long long>("wide") == 5000000000LL);
+  CHECK(outer.get<unsigned short>("small") == 7 && outer.get<long>("small") == 7);
   GenericMessage carrier;
   carrier.set("where", inner).set("count", 7);
   CHECK(carrier.get<Map>("where")->get<int32_t>("depth") == 31);
@@ -323,6 +326,8 @@ static void testParameters(Gateway &gw) {
   THROWS(std::invalid_argument, AgentID("S").get<int32_t>("x"));
   THROWS(std::invalid_argument, AgentID("S").set("a", 1));
   THROWS(std::invalid_argument, AgentID("S").request(Message(Performative::REQUEST)));
+  THROWS(std::invalid_argument, gw.setTimeout(-5));
+  THROWS(std::invalid_argument, gw.setDirectoryTimeout(-5));
   gw.setTimeout(200);
   THROWS(FjageTimeoutError, gw.agent("nobody").get<int32_t>("x"));
   gw.setTimeout(1000);
@@ -448,6 +453,15 @@ static void testBetweenGateways(Gateway &gw) {
   ntf = other.receive<StatusNtf>(5000);
   REQUIRE(ntf);
   CHECK(ntf->count == 5);
+
+  /* received as its parent, it keeps its own class and fields when sent on */
+  CHECK(std::string(ntf->getClassName()) == "org.arl.fjage.test.DetailedStatusNtf");
+  ntf->count = 6;
+  CHECK(toOther.send(*ntf));
+  child = other.receive<DetailedStatusNtf>(5000);
+  CHECK(child && child->count == 6 && child->detail == 8);
+  CHECK(std::string(StatusNtf().getClassName()) == "org.arl.fjage.test.StatusNtf");
+
   CHECK(toOther.send(bare));
   CHECK(!other.receive<DetailedStatusNtf>(500));
   CHECK(toOther.send(detailed));

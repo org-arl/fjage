@@ -95,7 +95,7 @@ A program is compiled with the include folder and linked with the library:
 cc -std=c99 -Ipath/to/fjage-c/include myprog.c path/to/fjage-c/build/libfjage.a -lm -o myprog
 ```
 
-Linux needs `-lpthread -ldl` as well. With GCC, a program built with `-Wextra` also needs `-Wno-override-init`: GCC otherwise warns each time a message is written with fields, as in `new_ShellExecReq(.command = "ps")`, because each field is first set to its default. `examples/c/Makefile` is a small, complete Makefile that can be copied.
+Linux needs `-lpthread -ldl` as well. A program built with `-Wextra` also needs `-Wno-override-init`: GCC otherwise warns each time a message is written with fields, as in `new_ShellExecReq(.command = "ps")`, because each field is first set to its default. `examples/c/Makefile` is a small, complete Makefile that can be copied.
 
 ### First program
 

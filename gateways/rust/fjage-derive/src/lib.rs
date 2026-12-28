@@ -119,11 +119,12 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
     let mut defaults = Vec::new();
     let mut encoders = Vec::new();
     let mut decoders = Vec::new();
+    let mut json_names = Vec::new();
     for field in &named.named {
         let ident = field.ident.as_ref().unwrap();
         let rust_name = ident.to_string();
         let rust_name = rust_name.trim_start_matches("r#");
-        if COMMON.contains(&rust_name) {
+        if COMMON.contains(&rust_name) || rust_name == "received_as" {
             return Err(syn::Error::new(
                 ident.span(),
                 "every message already has this field",
@@ -147,6 +148,7 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
             Some(expr) => quote! { #ident: ::core::convert::Into::into(#expr) },
             None => quote! { #ident: ::core::default::Default::default() },
         });
+        json_names.push(json_name.clone());
         encoders.push(quote! { msg.set(#json_name, ::core::clone::Clone::clone(&self.#ident)); });
         decoders.push(quote! {
             if let ::core::option::Option::Some(value) = msg.get(#json_name) {
@@ -176,6 +178,8 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
             pub sender: ::core::option::Option<::fjage::AgentID>,
             pub in_reply_to: ::core::option::Option<::std::string::String>,
             pub sent_at: ::core::option::Option<i64>,
+            #[doc(hidden)]
+            pub received_as: ::fjage::__private::Origin,
             #(#declarations,)*
         }
 
@@ -193,6 +197,7 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
                     sender: ::core::option::Option::None,
                     in_reply_to: ::core::option::Option::None,
                     sent_at: ::core::option::Option::None,
+                    received_as: ::core::default::Default::default(),
                     #(#defaults,)*
                 }
             }
@@ -200,11 +205,11 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
 
         impl ::fjage::Message for #name {
             fn class_name(&self) -> &str {
-                Self::CLASS
+                self.received_as.class_name(Self::CLASS)
             }
 
             fn encode(&self) -> ::fjage::GenericMessage {
-                let mut msg = ::fjage::GenericMessage::new(Self::CLASS, ::fjage::Performative::#perf);
+                let mut msg = self.received_as.message(Self::CLASS, ::fjage::Performative::#perf);
                 #(msg.#common = ::core::clone::Clone::clone(&self.#common);)*
                 #(#encoders)*
                 msg
@@ -217,6 +222,7 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
                 let mut out = <Self as ::core::default::Default>::default();
                 #(out.#common = ::core::clone::Clone::clone(&msg.#common);)*
                 #(#decoders)*
+                out.received_as = ::fjage::__private::Origin::of(msg, Self::CLASS, &[#(#json_names),*]);
                 ::core::option::Option::Some(out)
             }
 

@@ -389,6 +389,7 @@ void *fjage_AgentID_parameter_(const fjage_AgentID *aid, const char *param, int3
                                const fjage_MessageHeader *holder, int *err);
 void *fjage_Message_as_(const fjage_MessageHeader *msg, const fjage_MessageType *type);
 const char *fjage_Message_getClassName_(const fjage_MessageHeader *msg);
+void *fjage_Message_copy_(const fjage_MessageHeader *msg);
 fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
 
 #ifdef __cplusplus
@@ -512,8 +513,8 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
  *
  * A field that is given is initialized twice, first to its default, and
  * compilers warn about that. Clang lets the warning be turned off for the
- * message alone. GCC does not, so there a program built with -Wextra also
- * needs -Wno-override-init.
+ * message alone, except inside the arguments of another macro. GCC does not,
+ * so a program built with -Wextra also needs -Wno-override-init.
  */
 #if defined(__clang__)
 #define FJAGE_QUIET_BEGIN_ \

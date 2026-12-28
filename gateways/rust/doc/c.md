@@ -23,7 +23,7 @@ This builds `fjage-c/build/libfjage.a` and a shared library next to it. A progra
 cc -std=c99 -Ipath/to/fjage-c/include myprog.c path/to/fjage-c/build/libfjage.a -lm -o myprog
 ```
 
-Linux needs `-lpthread -ldl` as well. With GCC, a program built with `-Wextra` also needs `-Wno-override-init`, because a message written with fields sets each given field twice.
+Linux needs `-lpthread -ldl` as well. A program built with `-Wextra` also needs `-Wno-override-init`, because a message written with fields sets each given field twice. Clang needs it only where such a message is written inside the arguments of another macro.
 
 ## Example
 
@@ -127,7 +127,7 @@ void Gateway_flush(Gateway *gw);
 ```
 
 - `new_Gateway()` connects to the master container. `options` may be `NULL` for the defaults. The first connection is tried once, and the function returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
-- `Gateway_close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It does not release the gateway, so other threads that still use it get `FJAGE_ERR_CLOSED` and not a crash. A closed gateway cannot be opened again.
+- `Gateway_close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It returns once the messages already handed to a live connection are written, or after the connect timeout if the master container stops reading; messages still waiting for a lost connection are dropped. It does not release the gateway, so other threads that still use it get `FJAGE_ERR_CLOSED` and not a crash. A closed gateway cannot be opened again.
 - `fjage_free(gw)` closes and releases the gateway. No thread may be using the gateway then, or use it afterwards.
 - `Gateway_getAgentID()` is the agent ID of the gateway itself. It is borrowed, and valid until the gateway is released.
 - `Gateway_setTimeout()` sets the default wait for a request and the wait for parameter access. `Gateway_setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit.
@@ -308,7 +308,7 @@ T *Message_as(T, msg);
 - `Message_getClassName()` gives the fully qualified class name of any message. The text is borrowed.
 - `Message_as(T, msg)` gives the same message as a `T *`, or `NULL` if its class is neither `T` nor a child of `T`. The result belongs to `msg` and goes with it.
 
-The other fields of a message are a map, described in the next section. `Message_fields(msg)` gives that map. It belongs to the message, and is valid until the message is released. Only a message that came from the library has one; for a message written in place the result is `NULL`.
+The other fields of a message are a map, described in the next section. `Message_fields(msg)` gives that map. It belongs to the message, and is valid until the message is released. Only a message that came from the library has one; for a message written in place the result is `NULL`. Change a message either through its struct or through its map, not both: text and arrays that the map has already returned are not read again from the struct.
 
 Each map getter and setter also has a short form that takes the message, for reading or setting one field:
 

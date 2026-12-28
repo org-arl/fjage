@@ -118,14 +118,7 @@ impl AgentID {
         let mut req = GenericMessage::new(PARAMETER_REQ, Performative::Request);
         req.set("index", index);
         let rsp = self.parameter_rsp(&req)?;
-        let mut all = match rsp.get("values") {
-            Some(Value::Map(values)) => values.clone(),
-            _ => BTreeMap::new(),
-        };
-        if let Some(Value::String(name)) = rsp.get("param") {
-            all.insert(name.clone(), rsp.get("value").cloned().unwrap_or_default());
-        }
-        Ok(all.into())
+        Ok(reported(&rsp))
     }
 
     /// Changes a parameter of this agent, and returns the value the agent
@@ -165,25 +158,22 @@ impl AgentID {
     }
 }
 
-fn short_name(param: &str) -> &str {
-    param.rsplit('.').next().unwrap_or(param)
-}
-
 // An agent may report a parameter under its fully qualified name, such as
 // `org.arl.fjage.test.Params.x` for `x`. A parameter with no value arrives
 // with its name but without a value.
 pub(crate) fn parameter_value(rsp: &GenericMessage, param: &str) -> Option<Value> {
-    let named = |name: &str| name == param || short_name(name) == short_name(param);
-    if matches!(rsp.get("param"), Some(Value::String(name)) if named(name)) {
-        return Some(rsp.get("value").cloned().unwrap_or_default());
+    reported(rsp).get(param).cloned()
+}
+
+fn reported(rsp: &GenericMessage) -> Parameters {
+    let mut all = match rsp.get("values") {
+        Some(Value::Map(values)) => values.clone(),
+        _ => BTreeMap::new(),
+    };
+    if let Some(Value::String(name)) = rsp.get("param") {
+        all.insert(name.clone(), rsp.get("value").cloned().unwrap_or_default());
     }
-    if let Some(Value::Map(values)) = rsp.get("values") {
-        return values
-            .iter()
-            .find(|(name, _)| named(name))
-            .map(|(_, value)| value.clone());
-    }
-    None
+    all.into()
 }
 
 impl PartialEq for AgentID {
