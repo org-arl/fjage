@@ -32,12 +32,12 @@ static bool check(bool passed, const char *what, const char *file, int line) {
 }
 
 #define CHECK(cond) check(static_cast<bool>(cond), #cond, __FILE__, __LINE__)
-#define REQUIRE(cond)                                                \
-  do {                                                               \
-    if (!check(static_cast<bool>(cond), #cond, __FILE__, __LINE__)) { \
-      std::cerr << "cannot continue\n";                              \
-      std::exit(1);                                                  \
-    }                                                                \
+#define REQUIRE(cond)                                                                              \
+  do {                                                                                             \
+    if (!check(static_cast<bool>(cond), #cond, __FILE__, __LINE__)) {                              \
+      std::cerr << "cannot continue\n";                                                            \
+      std::exit(1);                                                                                \
+    }                                                                                              \
   } while (0)
 
 template <class E, class F> static bool throws(F call) {
@@ -77,14 +77,14 @@ struct StatusNtf : Message {
   std::vector<float> samples;
   std::vector<double> levels;
   std::optional<std::vector<std::string>> names;
-  FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative::INFORM, count, when, rssi, level, ok, label,
-                data, counts, times, samples, levels, names)
+  FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative::INFORM, count, when, rssi,
+                level, ok, label, data, counts, times, samples, levels, names)
 };
 
 struct DetailedStatusNtf : StatusNtf {
   int32_t detail = 0;
-  FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedStatusNtf", Performative::INFORM,
-                      detail)
+  FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedStatusNtf",
+                      Performative::INFORM, detail)
 };
 
 struct EmptyNtf : Message {
@@ -123,7 +123,8 @@ static void testOptions() {
   Gateway gw("localhost", port(), options);
   auto start = std::chrono::steady_clock::now();
   CHECK(!gw.receive(DEFAULT_TIMEOUT));
-  auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+  auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start);
   CHECK(waited.count() >= 90 && waited.count() < 900);
 
   Gateway moved(std::move(gw));
@@ -212,7 +213,8 @@ static void testShell(Gateway &gw) {
 
   std::string filename = "/tmp/fjage-cpp-test-" + std::to_string(getpid()) + ".bin";
   std::vector<uint8_t> contents(256);
-  for (size_t i = 0; i < contents.size(); i++) contents[i] = static_cast<uint8_t>(i);
+  for (size_t i = 0; i < contents.size(); i++)
+    contents[i] = static_cast<uint8_t>(i);
 
   PutFileReq put;
   put.filename = filename;
@@ -326,11 +328,13 @@ static void testCustomMessages(Gateway &gw) {
   CHECK(!gw.receiveReply(second));
 
   CHECK(echo.send(second));
-  auto generic = gw.receiveIf([](const GenericMessage &msg) { return msg.get<int32_t>("id") == 2; }, 5000);
+  auto generic =
+      gw.receiveIf([](const GenericMessage &msg) { return msg.get<int32_t>("id") == 2; }, 5000);
   REQUIRE(generic);
   CHECK(std::string(generic->getClassName()) == "org.arl.fjage.test.SendMsgRsp");
   CHECK(generic->sender && generic->sender->getName() == "echo");
-  CHECK(!gw.receiveIf<SendMsgRsp>([](const SendMsgRsp &) -> bool { throw std::runtime_error("filter"); }, 300));
+  CHECK(!gw.receiveIf<SendMsgRsp>(
+      [](const SendMsgRsp &) -> bool { throw std::runtime_error("filter"); }, 300));
   gw.flush();
 
   /* the sender of a received message can be asked directly */
@@ -370,7 +374,8 @@ static void testBetweenGateways(Gateway &gw) {
   CHECK(toOther.send(sent));
   auto ntf = other.receive<StatusNtf>(5000);
   REQUIRE(ntf);
-  CHECK(ntf->count == 3 && ntf->when == 1234567890123 && ntf->rssi == -4.5f && ntf->level == 2.5 && !ntf->ok);
+  CHECK(ntf->count == 3 && ntf->when == 1234567890123 && ntf->rssi == -4.5f && ntf->level == 2.5 &&
+        !ntf->ok);
   CHECK(ntf->label == std::string("hello"));
   CHECK(ntf->data == sent.data);
   CHECK(ntf->counts == sent.counts);
@@ -416,7 +421,11 @@ static void testBetweenGateways(Gateway &gw) {
 
   /* a message of a class with no C++ class */
   GenericMessage msg(toOther, Performative::INFORM);
-  msg.set("flag", true).set("count", 7).set("when", int64_t(1234567890123)).set("ratio", 0.25).set("text", "hello");
+  msg.set("flag", true)
+      .set("count", 7)
+      .set("when", int64_t(1234567890123))
+      .set("ratio", 0.25)
+      .set("text", "hello");
   msg.set("bytes", std::vector<uint8_t>{9, 8});
   msg.set("ints", std::vector<int32_t>{1, 2, 3});
   msg.set("longs", std::vector<int64_t>{5});
@@ -503,7 +512,8 @@ static void testTopics(Gateway &gw) {
 static void testCloseWakesBlockedCalls() {
   Gateway gw("localhost", port());
   bool closed = false;
-  std::thread waiter([&] { closed = throws<GatewayClosedError>([&] { gw.receive(Gateway::BLOCKING); }); });
+  std::thread waiter(
+      [&] { closed = throws<GatewayClosedError>([&] { gw.receive(Gateway::BLOCKING); }); });
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   setLogLevel(FJAGE_LOG_ERROR);
   gw.close();

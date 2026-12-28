@@ -9,17 +9,22 @@
 
 int main(int argc, char **argv) {
   int port = argc > 1 ? atoi(argv[1]) : 5081;
+
   Gateway *listener = new_Gateway("localhost", port, NULL, NULL);
-  if (listener == NULL) return 1;
+  if (listener == NULL)
+    return 1;
   AgentID *news = Gateway_topic(listener, "news");
   Gateway_subscribe(listener, news);
 
   Gateway *publisher = new_Gateway("localhost", port, NULL, NULL);
-  if (publisher == NULL) return 1;
+  if (publisher == NULL)
+    return 1;
   AgentID *to_news = Gateway_topic(publisher, "news");
+
   for (int n = 1; n <= 3; n++) {
     char headline[32];
     snprintf(headline, sizeof(headline), "story %d", n);
+
     Message *msg = new_Message("org.arl.fjage.GenericMessage", Performative_INFORM);
     Message_setString(msg, "headline", headline);
     AgentID_send(to_news, msg);

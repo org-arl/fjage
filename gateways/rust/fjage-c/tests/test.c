@@ -3,38 +3,46 @@
  * the Gradle test `fjagersTest`. The port comes from FJAGE_TEST_PORT.
  */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "fjage.h"
 #include "fjage/messages.h"
+
+static void sleep_ms(long millis) {
+  struct timespec duration = {millis / 1000, (millis % 1000) * 1000000L};
+  nanosleep(&duration, NULL);
+}
 
 #define TEST_SERVICE "org.arl.fjage.test.Services.TEST"
 
 static int checks = 0;
 static int failures = 0;
 
-#define CHECK(cond)                                                    \
-  do {                                                                 \
-    checks++;                                                          \
-    if (!(cond)) {                                                     \
-      failures++;                                                      \
-      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #cond); \
-    }                                                                  \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    checks++;                                                                                      \
+    if (!(cond)) {                                                                                 \
+      failures++;                                                                                  \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #cond);                           \
+    }                                                                                              \
   } while (0)
 
-#define REQUIRE(cond)                                                  \
-  do {                                                                 \
-    int before = failures;                                             \
-    CHECK(cond);                                                       \
-    if (failures != before) {                                          \
-      fprintf(stderr, "cannot continue\n");                            \
-      exit(1);                                                         \
-    }                                                                  \
+#define REQUIRE(cond)                                                                              \
+  do {                                                                                             \
+    int before = failures;                                                                         \
+    CHECK(cond);                                                                                   \
+    if (failures != before) {                                                                      \
+      fprintf(stderr, "cannot continue\n");                                                        \
+      exit(1);                                                                                     \
+    }                                                                                              \
   } while (0)
 
 #define SendMsgReq_FIELDS(F) F(int32_t, num, 0) F(int32_t, type, 0)
@@ -44,25 +52,25 @@ FJAGE_MESSAGE(SendMsgReq, "org.arl.fjage.test.SendMsgReq", Performative_REQUEST,
 #define SendMsgRsp_FIELDS(F) F(int32_t, id, 0) F(int32_t, type, 0)
 FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative_INFORM, SendMsgRsp_FIELDS);
 
-#define StatusNtf_FIELDS(F)        \
-  F(int32_t,        count,   -1)   \
-  F(int64_t,        when,    0)    \
-  F(float,          rssi,    NAN)  \
-  F(double,         level,   1.5)  \
-  F(bool,           ok,      true) \
-  F(String,         label,   NULL) \
-  F(array(uint8_t), data,    NULL) \
-  F(array(int32_t), counts,  NULL) \
-  F(array(int64_t), times,   NULL) \
-  F(array(float),   samples, NULL) \
-  F(array(double),  levels,  NULL) \
-  F(array(String),  names,   NULL)
+#define StatusNtf_FIELDS(F)                                                                        \
+  F(int32_t, count, -1)                                                                            \
+  F(int64_t, when, 0)                                                                              \
+  F(float, rssi, NAN)                                                                              \
+  F(double, level, 1.5)                                                                            \
+  F(bool, ok, true)                                                                                \
+  F(String, label, NULL)                                                                           \
+  F(array(uint8_t), data, NULL)                                                                    \
+  F(array(int32_t), counts, NULL)                                                                  \
+  F(array(int64_t), times, NULL)                                                                   \
+  F(array(float), samples, NULL)                                                                   \
+  F(array(double), levels, NULL)                                                                   \
+  F(array(String), names, NULL)
 FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative_INFORM, StatusNtf_FIELDS);
 #define new_StatusNtf(...) FJAGE_NEW_(StatusNtf, __VA_ARGS__)
 
 #define DetailedStatusNtf_FIELDS(F) StatusNtf_FIELDS(F) F(int32_t, detail, 0)
-FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedStatusNtf", Performative_INFORM,
-                    DetailedStatusNtf_FIELDS);
+FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedStatusNtf",
+                    Performative_INFORM, DetailedStatusNtf_FIELDS);
 #define new_DetailedStatusNtf(...) FJAGE_NEW_(DetailedStatusNtf, __VA_ARGS__)
 
 static int port(void) {
@@ -72,7 +80,8 @@ static int port(void) {
 
 static bool contains(char **items, size_t count, const char *wanted) {
   for (size_t i = 0; i < count; i++)
-    if (strcmp(items[i], wanted) == 0) return true;
+    if (strcmp(items[i], wanted) == 0)
+      return true;
   return false;
 }
 
@@ -119,8 +128,10 @@ static void test_directory(Gateway *gw) {
   REQUIRE(agents != NULL);
   bool found_shell = false, found_me = false;
   for (size_t i = 0; i < count; i++) {
-    if (strcmp(AgentID_getName(agents[i]), "shell") == 0) found_shell = true;
-    if (strcmp(AgentID_getName(agents[i]), AgentID_getName(me)) == 0) found_me = true;
+    if (strcmp(AgentID_getName(agents[i]), "shell") == 0)
+      found_shell = true;
+    if (strcmp(AgentID_getName(agents[i]), AgentID_getName(me)) == 0)
+      found_me = true;
   }
   CHECK(found_shell);
   CHECK(found_me);
@@ -142,7 +153,8 @@ static void test_directory(Gateway *gw) {
   CHECK(Gateway_agentForService(gw, "no.such.Service", &err) == NULL && err == FJAGE_OK);
   setLogLevel(FJAGE_LOG_OFF);
   CHECK(Gateway_agentForService(gw, NULL, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
-  CHECK(Gateway_agents(NULL, &count, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT && count == 0);
+  CHECK(Gateway_agents(NULL, &count, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT &&
+        count == 0);
   setLogLevel(FJAGE_LOG_WARN);
   AgentID *nobody = Gateway_agent(gw, "nobody");
   CHECK(!Gateway_canLocateAgent(gw, nobody, &err) && err == FJAGE_OK);
@@ -174,7 +186,8 @@ static void test_shell(Gateway *gw) {
   AgentID *shell = Gateway_agentForService(gw, Services_SHELL, NULL);
   REQUIRE(shell != NULL);
 
-  Message *rsp = Gateway_request(gw, Message, new_ShellExecReq(.recipient = shell, .command = "ps"), 5000, NULL);
+  Message *rsp = Gateway_request(gw, Message, new_ShellExecReq(.recipient = shell, .command = "ps"),
+                                 5000, NULL);
   REQUIRE(rsp != NULL);
   CHECK(rsp->perf == Performative_AGREE);
   CHECK(strcmp(Message_getClassName(rsp), "org.arl.fjage.Message") == 0);
@@ -186,9 +199,11 @@ static void test_shell(Gateway *gw) {
   char filename[256];
   snprintf(filename, sizeof(filename), "/tmp/fjage-c-test-%d.bin", (int)getpid());
   uint8_t contents[256];
-  for (int i = 0; i < 256; i++) contents[i] = (uint8_t)i;
+  for (int i = 0; i < 256; i++)
+    contents[i] = (uint8_t)i;
 
-  PutFileReq *put = new_PutFileReq(.filename = filename, .contents = contents, .contents_length = sizeof(contents));
+  PutFileReq *put = new_PutFileReq(.filename = filename, .contents = contents,
+                                   .contents_length = sizeof(contents));
   CHECK(put->messageID == NULL);
   rsp = AgentID_request(shell, Message, put, 5000, NULL);
   CHECK(put->messageID != NULL && strlen(put->messageID) == 36);
@@ -197,7 +212,8 @@ static void test_shell(Gateway *gw) {
   CHECK(strcmp(rsp->inReplyTo, put->messageID) == 0);
   Message_free(rsp);
 
-  GetFileRsp *file = AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename), DEFAULT_TIMEOUT, NULL);
+  GetFileRsp *file = AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename),
+                                     DEFAULT_TIMEOUT, NULL);
   REQUIRE(file != NULL);
   CHECK(file->contents_length == sizeof(contents));
   CHECK(memcmp(file->contents, contents, sizeof(contents)) == 0);
@@ -210,7 +226,9 @@ static void test_shell(Gateway *gw) {
   CHECK(Message_getString(file, "filename") == file->filename);
   Message_free(file);
 
-  file = AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename, .offset = 5, .length = 4), 5000, NULL);
+  file =
+      AgentID_request(shell, GetFileRsp,
+                      new_GetFileReq(.filename = filename, .offset = 5, .length = 4), 5000, NULL);
   REQUIRE(file != NULL);
   CHECK(file->offset == 5 && file->contents_length == 4 && file->contents[0] == 5);
   Message_free(file);
@@ -234,7 +252,8 @@ static void test_shell(Gateway *gw) {
   /* the file is gone, so the reply is not a GetFileRsp */
   setLogLevel(FJAGE_LOG_ERROR);
   int err = 0;
-  CHECK(AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename), 5000, &err) == NULL);
+  CHECK(AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename), 5000, &err) ==
+        NULL);
   CHECK(err == FJAGE_ERR_PROTOCOL);
   CHECK(AgentID_request(shell, Message, new_GetFileReq(.filename = filename), -5, &err) == NULL);
   CHECK(err == FJAGE_ERR_INVALID_ARGUMENT);
@@ -268,7 +287,8 @@ static void test_parameters(Gateway *gw) {
   CHECK(AgentID_getInt(server, "z", 1, &i, NULL) && i == 42);
   CHECK(AgentID_setInt(server, "z", 1, 4, NULL, NULL));
   double actual_d = 0;
-  CHECK(AgentID_setDouble(server, "b", FJAGE_NO_INDEX, -32.876, &actual_d, NULL) && actual_d == -32.876);
+  CHECK(AgentID_setDouble(server, "b", FJAGE_NO_INDEX, -32.876, &actual_d, NULL) &&
+        actual_d == -32.876);
   CHECK(AgentID_setDouble(server, "b", FJAGE_NO_INDEX, 42.0, NULL, NULL));
 
   AgentID *publisher = Gateway_agent(gw, "pub");
@@ -280,13 +300,17 @@ static void test_parameters(Gateway *gw) {
   setLogLevel(FJAGE_LOG_ERROR);
   int err = 0;
   i = 77;
-  CHECK(!AgentID_getInt(server, "k", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_PARAM_UNAVAILABLE && i == 77);
+  CHECK(!AgentID_getInt(server, "k", FJAGE_NO_INDEX, &i, &err) &&
+        err == FJAGE_ERR_PARAM_UNAVAILABLE && i == 77);
   CHECK(!AgentID_getInt(server, "s", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_PROTOCOL);
   CHECK(AgentID_getString(server, "y", FJAGE_NO_INDEX, &err) == NULL && err == FJAGE_ERR_PROTOCOL);
-  CHECK(!AgentID_setInt(server, "k", FJAGE_NO_INDEX, 1, NULL, &err) && err == FJAGE_ERR_PARAM_UNAVAILABLE);
+  CHECK(!AgentID_setInt(server, "k", FJAGE_NO_INDEX, 1, NULL, &err) &&
+        err == FJAGE_ERR_PARAM_UNAVAILABLE);
   size_t count = 7;
-  CHECK(AgentID_getInts(server, "s", FJAGE_NO_INDEX, &count, &err) == NULL && count == 0 && err == FJAGE_ERR_PROTOCOL);
-  CHECK(!AgentID_getInt(server, NULL, FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_INVALID_ARGUMENT);
+  CHECK(AgentID_getInts(server, "s", FJAGE_NO_INDEX, &count, &err) == NULL && count == 0 &&
+        err == FJAGE_ERR_PROTOCOL);
+  CHECK(!AgentID_getInt(server, NULL, FJAGE_NO_INDEX, &i, &err) &&
+        err == FJAGE_ERR_INVALID_ARGUMENT);
   CHECK(!AgentID_getInt(NULL, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_INVALID_ARGUMENT);
   AgentID *nobody = Gateway_agent(gw, "nobody");
   Gateway_setTimeout(gw, 200);
@@ -360,17 +384,18 @@ static void test_between_gateways(Gateway *gw) {
 
   /* a struct with every field type, sent with most fields set */
   const char *names[] = {"a", "bc"};
-  CHECK(AgentID_send(to_other, new_StatusNtf(.count = 3, .when = 1234567890123, .rssi = -4.5f, .level = 2.5,
-                                               .ok = false, .label = "hello",
-                                               .data = (uint8_t[]){1, 2, 255}, .data_length = 3,
-                                               .counts = (int32_t[]){-1, 2}, .counts_length = 2,
-                                               .times = (int64_t[]){1234567890123}, .times_length = 1,
-                                               .samples = (float[]){1.5f, -2.5f}, .samples_length = 2,
-                                               .levels = (double[]){0.1}, .levels_length = 1,
-                                               .names = names, .names_length = 2)));
+  CHECK(AgentID_send(to_other,
+                     new_StatusNtf(.count = 3, .when = 1234567890123, .rssi = -4.5f, .level = 2.5,
+                                   .ok = false, .label = "hello", .data = (uint8_t[]){1, 2, 255},
+                                   .data_length = 3, .counts = (int32_t[]){-1, 2},
+                                   .counts_length = 2, .times = (int64_t[]){1234567890123},
+                                   .times_length = 1, .samples = (float[]){1.5f, -2.5f},
+                                   .samples_length = 2, .levels = (double[]){0.1},
+                                   .levels_length = 1, .names = names, .names_length = 2)));
   StatusNtf *ntf = Gateway_receiveByType(other, StatusNtf, 5000, NULL);
   REQUIRE(ntf != NULL);
-  CHECK(ntf->count == 3 && ntf->when == 1234567890123 && ntf->rssi == -4.5f && ntf->level == 2.5 && !ntf->ok);
+  CHECK(ntf->count == 3 && ntf->when == 1234567890123 && ntf->rssi == -4.5f && ntf->level == 2.5 &&
+        !ntf->ok);
   CHECK(strcmp(ntf->label, "hello") == 0);
   CHECK(ntf->data_length == 3 && ntf->data[2] == 255);
   CHECK(ntf->counts_length == 2 && ntf->counts[0] == -1);
@@ -494,11 +519,12 @@ static void test_topics(Gateway *gw) {
   CHECK(AgentID_isTopic(ntf->recipient));
   CHECK(strcmp(AgentID_getName(ntf->recipient), "test-topic") == 0);
   double temperature = -1;
-  CHECK(Message_getDouble(ntf, "temperature", &temperature) && temperature >= 0 && temperature <= 100);
+  CHECK(Message_getDouble(ntf, "temperature", &temperature) && temperature >= 0 &&
+        temperature <= 100);
   Message_free(ntf);
 
   CHECK(Gateway_unsubscribe(gw, topic));
-  usleep(700000);
+  sleep_ms(700);
   Gateway_flush(gw);
   CHECK(Gateway_receive(gw, 1200, NULL) == NULL);
   CHECK(AgentID_setBool(publisher, "tick", FJAGE_NO_INDEX, false, NULL, NULL));
@@ -519,7 +545,7 @@ static void test_close(void) {
   AgentID *topic = Gateway_topic(gw, "t");
   pthread_t waiter;
   REQUIRE(pthread_create(&waiter, NULL, blocked_receive, gw) == 0);
-  usleep(200000);
+  sleep_ms(200);
   setLogLevel(FJAGE_LOG_ERROR);
   Gateway_close(gw);
   void *result = (void *)1;

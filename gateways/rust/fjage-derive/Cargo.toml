@@ -3,6 +3,7 @@ name = "fjage-derive"
 description = "Message attribute for the fjage crate"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

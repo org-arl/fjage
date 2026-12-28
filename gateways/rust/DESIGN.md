@@ -56,6 +56,8 @@ On `action: shutdown` from the master, the gateway stops and does not reconnect.
 
 `subscribe()` and `unsubscribe()` update a list of topics kept in the gateway. The gateway tells the master about the list with the `wantsMessagesFor` action, and sends the list again after every reconnect.
 
+The master sends a connection every message until it has read that connection's list, so a gateway that has just connected can be sent messages meant for others. The gateway therefore keeps an incoming message only if it is addressed to the gateway's own agent or to a topic in the list, as fjagepy does, and ignores the rest.
+
 ### Reconnection
 
 When an established connection is lost, the gateway tries to connect again after a fixed delay, and keeps trying until it succeeds or is closed. There is no retry limit.

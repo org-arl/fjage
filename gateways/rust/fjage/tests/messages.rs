@@ -31,7 +31,11 @@ fn defaults() {
 
 #[test]
 fn encodes_fields_with_json_names() {
-    let req = ShellExecReq { command: Some("ps".into()), script_args: Some(vec!["a".into()]), ..Default::default() };
+    let req = ShellExecReq {
+        command: Some("ps".into()),
+        script_args: Some(vec!["a".into()]),
+        ..Default::default()
+    };
     let msg = req.encode();
     assert_eq!(msg.class_name(), "org.arl.fjage.shell.ShellExecReq");
     assert_eq!(msg.get("command"), Some(&Value::String("ps".into())));
@@ -39,14 +43,24 @@ fn encodes_fields_with_json_names() {
     assert!(msg.get("script_args").is_none());
     assert_eq!(msg.message_id, req.message_id);
 
-    let ntf = StatusNtf { kind: 3, r#loop: true, ..Default::default() }.encode();
+    let ntf = StatusNtf {
+        kind: 3,
+        r#loop: true,
+        ..Default::default()
+    }
+    .encode();
     assert_eq!(ntf.get("type"), Some(&Value::Int(3)));
     assert_eq!(ntf.get("loop"), Some(&Value::Bool(true)));
 }
 
 #[test]
 fn round_trips_through_a_generic_message() {
-    let mut rsp = GetFileRsp { filename: Some("log.txt".into()), offset: 5, contents: Some(vec![1, 2, 255]), ..Default::default() };
+    let mut rsp = GetFileRsp {
+        filename: Some("log.txt".into()),
+        offset: 5,
+        contents: Some(vec![1, 2, 255]),
+        ..Default::default()
+    };
     rsp.recipient = Some(AgentID::new("shell"));
     rsp.in_reply_to = Some("abc".into());
     let back: GetFileRsp = rsp.encode().to().unwrap();
@@ -83,7 +97,11 @@ fn parent_filter_matches_a_registered_child() {
     assert!(StatusNtf::accepts("com.example.DetailedStatusNtf"));
     assert!(!DetailedStatusNtf::accepts("com.example.StatusNtf"));
 
-    let child = DetailedStatusNtf { count: 4, detail_level: 2, ..Default::default() };
+    let child = DetailedStatusNtf {
+        count: 4,
+        detail_level: 2,
+        ..Default::default()
+    };
     let as_parent: StatusNtf = child.encode().to().unwrap();
     assert_eq!(as_parent.count, 4);
 }

@@ -11,10 +11,14 @@
 
 int main(int argc, char **argv) {
   int port = argc > 1 ? atoi(argv[1]) : 5081;
+
   Gateway *station = new_Gateway("localhost", port, NULL, NULL);
   Gateway *user = new_Gateway("localhost", port, NULL, NULL);
-  if (station == NULL || user == NULL) return 1;
-  AgentID *to_station = Gateway_agent(user, AgentID_getName(Gateway_getAgentID(station)));
+  if (station == NULL || user == NULL)
+    return 1;
+
+  const char *station_name = AgentID_getName(Gateway_getAgentID(station));
+  AgentID *to_station = Gateway_agent(user, station_name);
 
   /* A message of a class with no struct is made by the library, and its fields are set by name. */
   Message *req = new_Message(GENERIC, Performative_REQUEST);
@@ -29,9 +33,12 @@ int main(int argc, char **argv) {
     printf("the request did not arrive\n");
     return 1;
   }
+
   size_t count = 0;
   const int32_t *days = Message_getInts(msg, "days", &count);
-  printf("station: forecast asked for %s, %zu days starting with day %d\n", Message_getString(msg, "city"), count,
+  printf("station: forecast asked for %s, %zu days starting with day %d\n",
+         Message_getString(msg, "city"),
+         count,
          count > 0 ? days[0] : 0);
 
   Message *rsp = new_Message(GENERIC, Performative_INFORM);

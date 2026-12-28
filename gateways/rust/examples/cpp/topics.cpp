@@ -11,6 +11,7 @@ using namespace fjage;
 
 int main(int argc, char **argv) {
   int port = argc > 1 ? std::atoi(argv[1]) : 5081;
+
   try {
     Gateway listener("localhost", port);
     AgentID news = listener.topic("news");
@@ -24,16 +25,20 @@ int main(int argc, char **argv) {
     }
 
     while (auto msg = listener.receive(1000)) {
-      std::cout << "received: " << msg->get<std::string>("headline").value_or("?") << "\n";
+      auto headline = msg->get<std::string>("headline");
+      std::cout << "received: " << headline.value_or("?") << "\n";
     }
 
     listener.unsubscribe(news);
 
     /* Agents publish their notifications on a topic of their own. */
-    std::cout << "the shell agent publishes on " << listener.topicForAgent(listener.agent("shell")).toString() << "\n";
+    AgentID shell = listener.agent("shell");
+    AgentID shellTopic = listener.topicForAgent(shell);
+    std::cout << "the shell agent publishes on " << shellTopic.toString() << "\n";
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;
   }
+
   return 0;
 }

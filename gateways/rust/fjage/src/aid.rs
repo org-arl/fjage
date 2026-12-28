@@ -21,15 +21,27 @@ pub struct AgentID {
 
 impl AgentID {
     pub fn new(name: &str) -> AgentID {
-        AgentID { name: name.to_string(), topic: false, owner: Weak::new() }
+        AgentID {
+            name: name.to_string(),
+            topic: false,
+            owner: Weak::new(),
+        }
     }
 
     pub fn new_topic(name: &str) -> AgentID {
-        AgentID { name: name.to_string(), topic: true, owner: Weak::new() }
+        AgentID {
+            name: name.to_string(),
+            topic: true,
+            owner: Weak::new(),
+        }
     }
 
     pub(crate) fn owned(name: &str, topic: bool, owner: &Arc<Inner>) -> AgentID {
-        AgentID { name: name.to_string(), topic, owner: Arc::downgrade(owner) }
+        AgentID {
+            name: name.to_string(),
+            topic,
+            owner: Arc::downgrade(owner),
+        }
     }
 
     pub(crate) fn with_owner(mut self, owner: &Arc<Inner>) -> AgentID {
@@ -46,7 +58,11 @@ impl AgentID {
     }
 
     pub(crate) fn to_json(&self) -> String {
-        if self.topic { format!("#{}", self.name) } else { self.name.clone() }
+        if self.topic {
+            format!("#{}", self.name)
+        } else {
+            self.name.clone()
+        }
     }
 
     pub(crate) fn from_json(text: &str) -> AgentID {
@@ -69,7 +85,11 @@ impl AgentID {
     }
 
     /// Sends a request to this agent and waits for the reply.
-    pub fn request<T: Message>(&self, msg: &impl Message, timeout: impl Into<Timeout>) -> Result<Option<T>> {
+    pub fn request<T: Message>(
+        &self,
+        msg: &impl Message,
+        timeout: impl Into<Timeout>,
+    ) -> Result<Option<T>> {
         let mut msg = msg.encode();
         msg.recipient = Some(self.clone());
         self.gateway()?.request(msg, timeout.into())
@@ -84,7 +104,8 @@ impl AgentID {
     /// Reads an indexed parameter of this agent, such as `agent[1].param`.
     pub fn get_indexed<T: FromValue>(&self, param: &str, index: i32) -> Result<T> {
         let value = self.parameter(param, index, None)?;
-        T::from_value(&value).ok_or_else(|| FjageError::Protocol(format!("parameter {param} is {value:?}")))
+        T::from_value(&value)
+            .ok_or_else(|| FjageError::Protocol(format!("parameter {param} is {value:?}")))
     }
 
     /// Reads all parameters of this agent, by the names the agent reports.
@@ -126,13 +147,19 @@ impl AgentID {
             req.set("value", value);
         }
         let rsp = self.parameter_rsp(&req)?;
-        parameter_value(&rsp, param).ok_or_else(|| FjageError::ParameterUnavailable(format!("parameter {param} of {self}")))
+        parameter_value(&rsp, param)
+            .ok_or_else(|| FjageError::ParameterUnavailable(format!("parameter {param} of {self}")))
     }
 
     fn parameter_rsp(&self, req: &GenericMessage) -> Result<GenericMessage> {
-        let rsp: GenericMessage = self.request(req, Timeout::Default)?.ok_or(FjageError::Timeout)?;
+        let rsp: GenericMessage = self
+            .request(req, Timeout::Default)?
+            .ok_or(FjageError::Timeout)?;
         if rsp.class_name() != PARAMETER_RSP {
-            return Err(FjageError::Protocol(format!("answer to a parameter request is a {}", rsp.class_name())));
+            return Err(FjageError::Protocol(format!(
+                "answer to a parameter request is a {}",
+                rsp.class_name()
+            )));
         }
         Ok(rsp)
     }
@@ -147,13 +174,14 @@ fn short_name(param: &str) -> &str {
 // with its name but without a value.
 pub(crate) fn parameter_value(rsp: &GenericMessage, param: &str) -> Option<Value> {
     let named = |name: &str| name == param || short_name(name) == short_name(param);
-    if let Some(Value::String(name)) = rsp.get("param")
-        && named(name)
-    {
+    if matches!(rsp.get("param"), Some(Value::String(name)) if named(name)) {
         return Some(rsp.get("value").cloned().unwrap_or_default());
     }
     if let Some(Value::Map(values)) = rsp.get("values") {
-        return values.iter().find(|(name, _)| named(name)).map(|(_, value)| value.clone());
+        return values
+            .iter()
+            .find(|(name, _)| named(name))
+            .map(|(_, value)| value.clone());
     }
     None
 }

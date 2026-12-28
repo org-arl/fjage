@@ -75,7 +75,11 @@ pub enum Timeout {
 
 impl From<u64> for Timeout {
     fn from(millis: u64) -> Timeout {
-        if millis == 0 { Timeout::NonBlocking } else { Timeout::Millis(millis) }
+        if millis == 0 {
+            Timeout::NonBlocking
+        } else {
+            Timeout::Millis(millis)
+        }
     }
 }
 
@@ -131,7 +135,10 @@ pub struct Gateway {
 }
 
 fn connect(hostname: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
-    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("no address for {hostname}"));
+    let mut last = std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("no address for {hostname}"),
+    );
     for address in (hostname, port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&address, timeout) {
             Ok(stream) => {
@@ -153,7 +160,8 @@ impl Gateway {
 
     /// Connects to a master container over TCP.
     pub fn with_options(hostname: &str, port: u16, options: Options) -> Result<Gateway> {
-        let stream = connect(hostname, port, options.connect_timeout).map_err(FjageError::ConnectionFailed)?;
+        let stream = connect(hostname, port, options.connect_timeout)
+            .map_err(FjageError::ConnectionFailed)?;
         let reader = stream.try_clone().map_err(FjageError::ConnectionFailed)?;
         let inner = Arc::new(Inner {
             name: format!("gateway-{}", random_hex()),
@@ -161,7 +169,11 @@ impl Gateway {
             port,
             closed: AtomicU8::new(OPEN),
             losses: AtomicU64::new(0),
-            writer: Mutex::new(Writer { stream: None, outgoing: VecDeque::new(), subscriptions: BTreeSet::new() }),
+            writer: Mutex::new(Writer {
+                stream: None,
+                outgoing: VecDeque::new(),
+                subscriptions: BTreeSet::new(),
+            }),
             state: Mutex::new(State {
                 queue: VecDeque::new(),
                 answers: HashMap::new(),
@@ -230,28 +242,41 @@ impl Gateway {
     /// Returns false only if the gateway is closed.
     pub fn subscribe(&self, topic: &AgentID) -> bool {
         let topic = self.as_topic(topic);
-        self.inner.watch(|subscriptions| subscriptions.insert(topic.to_json()))
+        self.inner
+            .watch(|subscriptions| subscriptions.insert(topic.to_json()))
     }
 
     /// Unsubscribes from a topic. Returns false only if the gateway is closed.
     pub fn unsubscribe(&self, topic: &AgentID) -> bool {
         let topic = self.as_topic(topic);
-        self.inner.watch(|subscriptions| subscriptions.remove(&topic.to_json()))
+        self.inner
+            .watch(|subscriptions| subscriptions.remove(&topic.to_json()))
     }
 
     fn as_topic(&self, topic: &AgentID) -> AgentID {
-        if topic.is_topic() { topic.clone() } else { self.topic_for_agent(topic, None) }
+        if topic.is_topic() {
+            topic.clone()
+        } else {
+            self.topic_for_agent(topic, None)
+        }
     }
 
     /// Finds an agent that provides a service. Returns `Ok(None)` if no agent does.
     pub fn agent_for_service(&self, service: &str) -> Result<Option<AgentID>> {
-        let answer = self.inner.query("agentForService", [("service", json!(service))])?;
-        Ok(answer.get("agentID").and_then(Json::as_str).map(|name| self.inner.agent_from_json(name)))
+        let answer = self
+            .inner
+            .query("agentForService", [("service", json!(service))])?;
+        Ok(answer
+            .get("agentID")
+            .and_then(Json::as_str)
+            .map(|name| self.inner.agent_from_json(name)))
     }
 
     /// Finds all agents that provide a service.
     pub fn agents_for_service(&self, service: &str) -> Result<Vec<AgentID>> {
-        let answer = self.inner.query("agentsForService", [("service", json!(service))])?;
+        let answer = self
+            .inner
+            .query("agentsForService", [("service", json!(service))])?;
         Ok(self.inner.agents_in(&answer))
     }
 
@@ -285,7 +310,11 @@ impl Gateway {
 
     /// Sends a request and waits for the reply. Returns `Ok(None)` if no
     /// reply arrives in time.
-    pub fn request<T: Message>(&self, msg: &impl Message, timeout: impl Into<Timeout>) -> Result<Option<T>> {
+    pub fn request<T: Message>(
+        &self,
+        msg: &impl Message,
+        timeout: impl Into<Timeout>,
+    ) -> Result<Option<T>> {
         self.inner.request(msg.encode(), timeout.into())
     }
 
@@ -296,20 +325,32 @@ impl Gateway {
 
     /// Takes the oldest received message of a class, or of a registered child of it.
     pub fn receive_by_type<T: Message>(&self, timeout: impl Into<Timeout>) -> Result<Option<T>> {
-        let msg = self.inner.receive(|m| T::accepts(m.class_name()), timeout.into(), false)?;
+        let msg = self
+            .inner
+            .receive(|m| T::accepts(m.class_name()), timeout.into(), false)?;
         Ok(msg.and_then(|m| T::decode(&m)))
     }
 
     /// Takes the oldest received message of a class that is a reply to the
     /// message with the given ID.
-    pub fn receive_reply<T: Message>(&self, message_id: &str, timeout: impl Into<Timeout>) -> Result<Option<T>> {
+    pub fn receive_reply<T: Message>(
+        &self,
+        message_id: &str,
+        timeout: impl Into<Timeout>,
+    ) -> Result<Option<T>> {
         self.inner.receive_reply(message_id, timeout.into())
     }
 
     /// Takes the oldest received message of a class for which the filter
     /// returns true. The filter must not call the gateway.
-    pub fn receive_if<T: Message>(&self, filter: impl Fn(&T) -> bool, timeout: impl Into<Timeout>) -> Result<Option<T>> {
-        let matches = |m: &GenericMessage| T::accepts(m.class_name()) && T::decode(m).is_some_and(|t| filter(&t));
+    pub fn receive_if<T: Message>(
+        &self,
+        filter: impl Fn(&T) -> bool,
+        timeout: impl Into<Timeout>,
+    ) -> Result<Option<T>> {
+        let matches = |m: &GenericMessage| {
+            T::accepts(m.class_name()) && T::decode(m).is_some_and(|t| filter(&t))
+        };
         let msg = self.inner.receive(matches, timeout.into(), false)?;
         Ok(msg.and_then(|m| T::decode(&m)))
     }
@@ -323,20 +364,34 @@ impl Drop for Gateway {
 
 impl std::fmt::Debug for Gateway {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Gateway({} at {}:{})", self.inner.name, self.inner.hostname, self.inner.port)
+        write!(
+            f,
+            "Gateway({} at {}:{})",
+            self.inner.name, self.inner.hostname, self.inner.port
+        )
     }
 }
 
 fn strings_in(answer: &serde_json::Map<String, Json>, key: &str) -> Vec<String> {
-    let Some(Json::Array(items)) = answer.get(key) else { return Vec::new() };
-    items.iter().filter_map(Json::as_str).map(str::to_string).collect()
+    let Some(Json::Array(items)) = answer.get(key) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Json::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 impl Writer {
     fn write(&mut self, line: &str) -> bool {
-        let Some(stream) = self.stream.as_mut() else { return false };
+        let Some(stream) = self.stream.as_mut() else {
+            return false;
+        };
         log::debug!(">>> {line}");
-        let written = stream.write_all(line.as_bytes()).and_then(|_| stream.write_all(b"\n"));
+        let written = stream
+            .write_all(line.as_bytes())
+            .and_then(|_| stream.write_all(b"\n"));
         if let Err(e) = written {
             log::info!("connection lost while writing: {e}");
             // wakes the reader thread, which then reconnects or closes
@@ -369,7 +424,11 @@ impl Inner {
 
     /// The error for a call that was waiting when the gateway closed.
     fn closed_error(&self) -> FjageError {
-        if self.closed.load(Ordering::SeqCst) == CLOSED_BY_LOSS { FjageError::ConnectionLost } else { FjageError::GatewayClosed }
+        if self.closed.load(Ordering::SeqCst) == CLOSED_BY_LOSS {
+            FjageError::ConnectionLost
+        } else {
+            FjageError::GatewayClosed
+        }
     }
 
     fn close(&self) {
@@ -377,7 +436,11 @@ impl Inner {
     }
 
     fn close_as(&self, how: u8) {
-        if self.closed.compare_exchange(OPEN, how, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        if self
+            .closed
+            .compare_exchange(OPEN, how, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
             return;
         }
         let mut writer = self.lock_writer();
@@ -444,7 +507,10 @@ impl Inner {
     }
 
     fn agents_in(self: &Arc<Self>, answer: &serde_json::Map<String, Json>) -> Vec<AgentID> {
-        strings_in(answer, "agentIDs").iter().map(|name| self.agent_from_json(name)).collect()
+        strings_in(answer, "agentIDs")
+            .iter()
+            .map(|name| self.agent_from_json(name))
+            .collect()
     }
 
     fn deadline(&self, timeout: Timeout) -> Deadline {
@@ -452,28 +518,47 @@ impl Inner {
             Timeout::NonBlocking => Deadline::Now,
             Timeout::Blocking => Deadline::Never,
             Timeout::Default => Deadline::At(Instant::now() + self.lock_state().timeout),
-            Timeout::Millis(ms) => Instant::now().checked_add(Duration::from_millis(ms)).map_or(Deadline::Never, Deadline::At),
+            Timeout::Millis(ms) => Instant::now()
+                .checked_add(Duration::from_millis(ms))
+                .map_or(Deadline::Never, Deadline::At),
         }
     }
 
     /// Waits for a change to the state. Returns `None` once the deadline has passed.
-    fn wait<'a>(&self, state: MutexGuard<'a, State>, deadline: &Deadline) -> Option<MutexGuard<'a, State>> {
+    fn wait<'a>(
+        &self,
+        state: MutexGuard<'a, State>,
+        deadline: &Deadline,
+    ) -> Option<MutexGuard<'a, State>> {
         match deadline {
             Deadline::Now => None,
             Deadline::Never => Some(self.changed.wait(state).unwrap_or_else(|e| e.into_inner())),
             Deadline::At(at) => {
-                let remaining = at.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
-                Some(self.changed.wait_timeout(state, remaining).unwrap_or_else(|e| e.into_inner()).0)
+                let remaining = at
+                    .checked_duration_since(Instant::now())
+                    .filter(|d| !d.is_zero())?;
+                Some(
+                    self.changed
+                        .wait_timeout(state, remaining)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0,
+                )
             }
         }
     }
 
     pub(crate) fn send(self: &Arc<Self>, mut msg: GenericMessage) -> Result<()> {
         if msg.recipient.is_none() {
-            return Err(FjageError::InvalidArgument(format!("message {} has no recipient", msg.class_name())));
+            return Err(FjageError::InvalidArgument(format!(
+                "message {} has no recipient",
+                msg.class_name()
+            )));
         }
         msg.sender = Some(AgentID::owned(&self.name, false, self));
-        self.write_or_queue(format!(r#"{{"action":"send","relay":true,"message":{}}}"#, msg.to_json_text()))
+        self.write_or_queue(format!(
+            r#"{{"action":"send","relay":true,"message":{}}}"#,
+            msg.to_json_text()
+        ))
     }
 
     pub(crate) fn send_or_log(self: &Arc<Self>, msg: GenericMessage) -> bool {
@@ -487,22 +572,39 @@ impl Inner {
         }
     }
 
-    pub(crate) fn request<T: Message>(self: &Arc<Self>, msg: GenericMessage, timeout: Timeout) -> Result<Option<T>> {
+    pub(crate) fn request<T: Message>(
+        self: &Arc<Self>,
+        msg: GenericMessage,
+        timeout: Timeout,
+    ) -> Result<Option<T>> {
         let message_id = msg.message_id.clone();
         self.send(msg)?;
         let fail_fast = self.options.fail_fast;
-        let Some(reply) = self.receive(|m| m.in_reply_to.as_deref() == Some(message_id.as_str()), timeout, fail_fast)? else {
+        let Some(reply) = self.receive(
+            |m| m.in_reply_to.as_deref() == Some(message_id.as_str()),
+            timeout,
+            fail_fast,
+        )?
+        else {
             return Ok(None);
         };
         match T::decode(&reply) {
             Some(typed) => Ok(Some(typed)),
-            None => Err(FjageError::Protocol(format!("reply is a {} ({})", reply.class_name(), reply.perf.map_or("no performative", |p| p.name())))),
+            None => Err(FjageError::Protocol(format!(
+                "reply is a {} ({})",
+                reply.class_name(),
+                reply.perf.map_or("no performative", |p| p.name())
+            ))),
         }
     }
 
     fn receive_reply<T: Message>(&self, message_id: &str, timeout: Timeout) -> Result<Option<T>> {
-        let matches = |m: &GenericMessage| m.in_reply_to.as_deref() == Some(message_id) && T::accepts(m.class_name());
-        Ok(self.receive(matches, timeout, false)?.and_then(|m| T::decode(&m)))
+        let matches = |m: &GenericMessage| {
+            m.in_reply_to.as_deref() == Some(message_id) && T::accepts(m.class_name())
+        };
+        Ok(self
+            .receive(matches, timeout, false)?
+            .and_then(|m| T::decode(&m)))
     }
 
     /// Fails a waiting call if the gateway closed, or if the connection was
@@ -517,7 +619,12 @@ impl Inner {
         Ok(())
     }
 
-    fn receive(&self, matches: impl Fn(&GenericMessage) -> bool, timeout: Timeout, fail_fast: bool) -> Result<Option<GenericMessage>> {
+    fn receive(
+        &self,
+        matches: impl Fn(&GenericMessage) -> bool,
+        timeout: Timeout,
+        fail_fast: bool,
+    ) -> Result<Option<GenericMessage>> {
         if self.is_closed() {
             return Err(FjageError::GatewayClosed);
         }
@@ -536,13 +643,20 @@ impl Inner {
         }
     }
 
-    fn query<const N: usize>(&self, action: &str, fields: [(&str, Json); N]) -> Result<serde_json::Map<String, Json>> {
+    fn query<const N: usize>(
+        &self,
+        action: &str,
+        fields: [(&str, Json); N],
+    ) -> Result<serde_json::Map<String, Json>> {
         let id = new_message_id();
         let mut request = json!({"action": action, "id": id});
         for (key, value) in fields {
             request[key] = value;
         }
-        let losses = self.options.fail_fast.then(|| self.losses.load(Ordering::SeqCst));
+        let losses = self
+            .options
+            .fail_fast
+            .then(|| self.losses.load(Ordering::SeqCst));
         let mut state = self.lock_state();
         let deadline = Deadline::At(Instant::now() + state.directory_timeout);
         state.answers.insert(id.clone(), None);
@@ -591,7 +705,11 @@ impl Inner {
             self.losses.fetch_add(1, Ordering::SeqCst);
             drop(self.lock_state());
             self.changed.notify_all();
-            log::info!("connection to {}:{} lost, reconnecting", self.hostname, self.port);
+            log::info!(
+                "connection to {}:{} lost, reconnecting",
+                self.hostname,
+                self.port
+            );
             stream = self.reconnect();
         }
     }
@@ -609,7 +727,8 @@ impl Inner {
             if self.is_closed() {
                 return None;
             }
-            let attempt = connect(&self.hostname, self.port, self.options.connect_timeout).and_then(|s| Ok((s.try_clone()?, s)));
+            let attempt = connect(&self.hostname, self.port, self.options.connect_timeout)
+                .and_then(|s| Ok((s.try_clone()?, s)));
             match attempt {
                 Ok((reader, stream)) => {
                     if self.is_closed() {
@@ -660,7 +779,10 @@ impl Inner {
             return true;
         }
         let id = object.get("id").cloned().unwrap_or(Json::Null);
-        let action = object.get("action").and_then(Json::as_str).map(str::to_string);
+        let action = object
+            .get("action")
+            .and_then(Json::as_str)
+            .map(str::to_string);
         let answer = |body: Json| {
             let mut rsp = body;
             rsp["id"] = id.clone();
@@ -668,17 +790,17 @@ impl Inner {
             self.lock_writer().write(&rsp.to_string());
         };
         match action.as_deref() {
-            Some("send") => {
-                match object.remove("message").and_then(GenericMessage::from_json) {
-                    Some(msg) => self.deliver(msg),
-                    None => log::warn!("ignored a message that could not be read"),
-                }
-            }
+            Some("send") => match object.remove("message").and_then(GenericMessage::from_json) {
+                Some(msg) => self.deliver(msg),
+                None => log::warn!("ignored a message that could not be read"),
+            },
             Some("agents") => answer(json!({"agentIDs": [self.name], "agentTypes": [AGENT_TYPE]})),
             Some("agentForService") => answer(json!({})),
             Some("agentsForService") => answer(json!({"agentIDs": []})),
             Some("services") => answer(json!({"services": []})),
-            Some("containsAgent") => answer(json!({"answer": object.get("agentID").and_then(Json::as_str) == Some(self.name.as_str())})),
+            Some("containsAgent") => answer(
+                json!({"answer": object.get("agentID").and_then(Json::as_str) == Some(self.name.as_str())}),
+            ),
             Some("shutdown") => {
                 log::error!("the master container asked the gateway to shut down");
                 return false;
@@ -686,7 +808,9 @@ impl Inner {
             Some(_) => {}
             None => {
                 if object.get("auth") == Some(&Json::Bool(false)) {
-                    log::error!("the master container refused a request for lack of authentication");
+                    log::error!(
+                        "the master container refused a request for lack of authentication"
+                    );
                 }
                 if let Json::String(id) = &id {
                     let mut state = self.lock_state();
@@ -700,7 +824,24 @@ impl Inner {
         true
     }
 
+    // The master sends a gateway every message until it has read the gateway's
+    // watch list, so messages meant for others can arrive just after connecting.
+    fn wants(&self, msg: &GenericMessage) -> bool {
+        match &msg.recipient {
+            Some(recipient) if recipient.is_topic() => self
+                .lock_writer()
+                .subscriptions
+                .contains(&recipient.to_json()),
+            Some(recipient) => recipient.name() == self.name,
+            None => false,
+        }
+    }
+
     fn deliver(self: &Arc<Self>, mut msg: GenericMessage) {
+        if !self.wants(&msg) {
+            log::debug!("ignored message {} meant for another", msg.message_id);
+            return;
+        }
         msg.sender = msg.sender.map(|a| a.with_owner(self));
         msg.recipient = msg.recipient.map(|a| a.with_owner(self));
         let mut state = self.lock_state();

@@ -5,7 +5,8 @@
 
 FJAGE = ../../fjage-c
 CC ?= cc
-CFLAGS = -std=c99 -Wall -Wextra -I$(FJAGE)/include
+# GCC warns about each field given to fjage_new(), since the field is also set to its default.
+CFLAGS = -std=c99 -Wall -Wextra -Wno-override-init -I$(FJAGE)/include
 LIBS = $(FJAGE)/build/libfjage.a -lm
 
 # Linux needs a few more system libraries than macOS.

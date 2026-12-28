@@ -13,53 +13,55 @@
 
 #ifndef __cplusplus
 
-#define fjage_ShellExecReq_FIELDS(F)   \
-  F(String,      command,    NULL)     \
-  F(String,      script,     NULL)     \
-  F(array(String), scriptArgs, NULL)     \
-  F(bool,        ans,        false)
+/* clang-format off */
+#define fjage_ShellExecReq_FIELDS(F)  \
+  F(String,        command,    NULL)  \
+  F(String,        script,     NULL)  \
+  F(array(String), scriptArgs, NULL)  \
+  F(bool,          ans,        false)
 FJAGE_MESSAGE(fjage_ShellExecReq, "org.arl.fjage.shell.ShellExecReq", fjage_Performative_REQUEST,
               fjage_ShellExecReq_FIELDS);
 
-#define fjage_GetFileReq_FIELDS(F)   \
-  F(String,  filename, NULL)         \
-  F(int64_t, offset,   0)            \
+#define fjage_GetFileReq_FIELDS(F) \
+  F(String,  filename, NULL)       \
+  F(int64_t, offset,   0)          \
   F(int64_t, length,   0)
 FJAGE_MESSAGE(fjage_GetFileReq, "org.arl.fjage.shell.GetFileReq", fjage_Performative_REQUEST,
               fjage_GetFileReq_FIELDS);
 
-#define fjage_PutFileReq_FIELDS(F)     \
-  F(String,     filename, NULL)        \
-  F(array(uint8_t), contents, NULL)        \
-  F(int64_t,    offset,   0)
+#define fjage_PutFileReq_FIELDS(F)  \
+  F(String,         filename, NULL) \
+  F(array(uint8_t), contents, NULL) \
+  F(int64_t,        offset,   0)
 FJAGE_MESSAGE(fjage_PutFileReq, "org.arl.fjage.shell.PutFileReq", fjage_Performative_REQUEST,
               fjage_PutFileReq_FIELDS);
 
-#define fjage_DeleteFileReq_FIELDS(F)  \
+#define fjage_DeleteFileReq_FIELDS(F) \
   F(String, filename, NULL)
 FJAGE_MESSAGE(fjage_DeleteFileReq, "org.arl.fjage.shell.DeleteFileReq", fjage_Performative_REQUEST,
               fjage_DeleteFileReq_FIELDS);
 
-#define fjage_GetFileRsp_FIELDS(F)     \
-  F(String,     filename,  NULL)       \
-  F(int64_t,    offset,    0)          \
-  F(array(uint8_t), contents,  NULL)       \
-  F(bool,       directory, false)
+#define fjage_GetFileRsp_FIELDS(F)    \
+  F(String,         filename,  NULL)  \
+  F(int64_t,        offset,    0)     \
+  F(array(uint8_t), contents,  NULL)  \
+  F(bool,           directory, false)
 FJAGE_MESSAGE(fjage_GetFileRsp, "org.arl.fjage.shell.GetFileRsp", fjage_Performative_INFORM,
               fjage_GetFileRsp_FIELDS);
 
-#define fjage_ParameterReq_FIELDS(F)   \
-  F(int32_t, index,    -1)             \
-  F(String,  param,    NULL)
+#define fjage_ParameterReq_FIELDS(F) \
+  F(int32_t, index, -1)              \
+  F(String,  param, NULL)
 FJAGE_MESSAGE(fjage_ParameterReq, "org.arl.fjage.param.ParameterReq", fjage_Performative_REQUEST,
               fjage_ParameterReq_FIELDS);
 
-#define fjage_ParameterRsp_FIELDS(F)     \
-  F(int32_t,     index,    -1)           \
-  F(String,      param,    NULL)         \
+#define fjage_ParameterRsp_FIELDS(F) \
+  F(int32_t,       index,    -1)     \
+  F(String,        param,    NULL)   \
   F(array(String), readonly, NULL)
 FJAGE_MESSAGE(fjage_ParameterRsp, "org.arl.fjage.param.ParameterRsp", fjage_Performative_INFORM,
               fjage_ParameterRsp_FIELDS);
+/* clang-format on */
 
 #define fjage_new_ShellExecReq(...) FJAGE_NEW_(fjage_ShellExecReq, __VA_ARGS__)
 #define fjage_new_GetFileReq(...) FJAGE_NEW_(fjage_GetFileReq, __VA_ARGS__)

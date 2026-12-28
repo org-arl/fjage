@@ -1,6 +1,6 @@
 use crate::gateway::{agent, argument, finish, invalid};
-use crate::memory::{c_array, c_string, c_strings};
 use crate::guarded;
+use crate::memory::{c_array, c_string, c_strings};
 use fjage::{AgentID, FromValue, Value};
 use std::ffi::{CString, c_char, c_int, c_void};
 
@@ -57,27 +57,50 @@ pub unsafe extern "C" fn fjage_AgentID_freeAll(aids: *mut *mut CAgentID, count: 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_AgentID_getName(aid: *const CAgentID) -> *const c_char {
-    guarded!(std::ptr::null(), { unsafe { aid.as_ref() }.map_or(std::ptr::null(), |a| a.name.as_ptr()) })
+    guarded!(std::ptr::null(), {
+        unsafe { aid.as_ref() }.map_or(std::ptr::null(), |a| a.name.as_ptr())
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_AgentID_isTopic(aid: *const CAgentID) -> bool {
-    guarded!(false, { unsafe { aid.as_ref() }.is_some_and(|a| a.aid.is_topic()) })
+    guarded!(false, {
+        unsafe { aid.as_ref() }.is_some_and(|a| a.aid.is_topic())
+    })
 }
 
 // A parameter with no value gives `None`, which the caller sees as a call
 // that returns nothing and reports no error.
-unsafe fn get<T: FromValue>(aid: *const CAgentID, param: *const c_char, index: i32, err: *mut c_int) -> Option<T> {
-    let value = (|| unsafe { agent(aid)?.aid.get_indexed::<Option<T>>(argument(param, "parameter name")?, index) })();
+unsafe fn get<T: FromValue>(
+    aid: *const CAgentID,
+    param: *const c_char,
+    index: i32,
+    err: *mut c_int,
+) -> Option<T> {
+    let value = (|| unsafe {
+        agent(aid)?
+            .aid
+            .get_indexed::<Option<T>>(argument(param, "parameter name")?, index)
+    })();
     unsafe { finish(err, "reading a parameter", None, value) }
 }
 
 // `Some` if the agent's answer contains the parameter, holding the value it
 // reports, which is `None` if the parameter now has no value.
-unsafe fn set<T: FromValue>(aid: *const CAgentID, param: *const c_char, index: i32, value: fjage::Result<Value>, err: *mut c_int) -> Option<Option<T>> {
+unsafe fn set<T: FromValue>(
+    aid: *const CAgentID,
+    param: *const c_char,
+    index: i32,
+    value: fjage::Result<Value>,
+    err: *mut c_int,
+) -> Option<Option<T>> {
     let actual = (|| unsafe {
-        let actual = agent(aid)?.aid.set_indexed(argument(param, "parameter name")?, index, value?)?;
-        let reported = Option::<T>::from_value(&actual).ok_or_else(|| fjage::FjageError::Protocol(format!("the agent reports {actual:?}")))?;
+        let actual =
+            agent(aid)?
+                .aid
+                .set_indexed(argument(param, "parameter name")?, index, value?)?;
+        let reported = Option::<T>::from_value(&actual)
+            .ok_or_else(|| fjage::FjageError::Protocol(format!("the agent reports {actual:?}")))?;
         Ok(Some(reported))
     })();
     unsafe { finish(err, "setting a parameter", None, actual) }
@@ -86,9 +109,17 @@ unsafe fn set<T: FromValue>(aid: *const CAgentID, param: *const c_char, index: i
 macro_rules! scalar_parameter {
     ($get:ident, $set:ident, $t:ty) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $get(aid: *const CAgentID, param: *const c_char, index: i32, value: *mut $t, err: *mut c_int) -> bool {
+        pub unsafe extern "C" fn $get(
+            aid: *const CAgentID,
+            param: *const c_char,
+            index: i32,
+            value: *mut $t,
+            err: *mut c_int,
+        ) -> bool {
             guarded!(false, {
-                let Some(v) = (unsafe { get::<$t>(aid, param, index, err) }) else { return false };
+                let Some(v) = (unsafe { get::<$t>(aid, param, index, err) }) else {
+                    return false;
+                };
                 if !value.is_null() {
                     unsafe { *value = v };
                 }
@@ -97,9 +128,20 @@ macro_rules! scalar_parameter {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $set(aid: *const CAgentID, param: *const c_char, index: i32, value: $t, actual: *mut $t, err: *mut c_int) -> bool {
+        pub unsafe extern "C" fn $set(
+            aid: *const CAgentID,
+            param: *const c_char,
+            index: i32,
+            value: $t,
+            actual: *mut $t,
+            err: *mut c_int,
+        ) -> bool {
             guarded!(false, {
-                let Some(reported) = (unsafe { set::<$t>(aid, param, index, Ok(Value::from(value)), err) }) else { return false };
+                let Some(reported) =
+                    (unsafe { set::<$t>(aid, param, index, Ok(Value::from(value)), err) })
+                else {
+                    return false;
+                };
                 if let (Some(v), false) = (reported, actual.is_null()) {
                     unsafe { *actual = v };
                 }
@@ -117,12 +159,20 @@ scalar_parameter!(fjage_AgentID_getDouble, fjage_AgentID_setDouble, f64);
 macro_rules! array_parameter {
     ($get:ident, $set:ident, $t:ty) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $get(aid: *const CAgentID, param: *const c_char, index: i32, count: *mut usize, err: *mut c_int) -> *mut $t {
+        pub unsafe extern "C" fn $get(
+            aid: *const CAgentID,
+            param: *const c_char,
+            index: i32,
+            count: *mut usize,
+            err: *mut c_int,
+        ) -> *mut $t {
             guarded!(std::ptr::null_mut(), {
                 if !count.is_null() {
                     unsafe { *count = 0 };
                 }
-                let Some(values) = (unsafe { get::<Vec<$t>>(aid, param, index, err) }) else { return std::ptr::null_mut() };
+                let Some(values) = (unsafe { get::<Vec<$t>>(aid, param, index, err) }) else {
+                    return std::ptr::null_mut();
+                };
                 if !count.is_null() {
                     unsafe { *count = values.len() };
                 }
@@ -131,12 +181,21 @@ macro_rules! array_parameter {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $set(aid: *const CAgentID, param: *const c_char, index: i32, values: *const $t, count: usize, err: *mut c_int) -> bool {
+        pub unsafe extern "C" fn $set(
+            aid: *const CAgentID,
+            param: *const c_char,
+            index: i32,
+            values: *const $t,
+            count: usize,
+            err: *mut c_int,
+        ) -> bool {
             guarded!(false, {
                 let value = if values.is_null() {
                     Err(invalid("values is NULL"))
                 } else {
-                    Ok(Value::from(unsafe { std::slice::from_raw_parts(values, count) }.to_vec()))
+                    Ok(Value::from(
+                        unsafe { std::slice::from_raw_parts(values, count) }.to_vec(),
+                    ))
                 };
                 unsafe { set::<Value>(aid, param, index, value, err) }.is_some()
             })
@@ -151,7 +210,12 @@ array_parameter!(fjage_AgentID_getFloats, fjage_AgentID_setFloats, f32);
 array_parameter!(fjage_AgentID_getDoubles, fjage_AgentID_setDoubles, f64);
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_getString(aid: *const CAgentID, param: *const c_char, index: i32, err: *mut c_int) -> *mut c_char {
+pub unsafe extern "C" fn fjage_AgentID_getString(
+    aid: *const CAgentID,
+    param: *const c_char,
+    index: i32,
+    err: *mut c_int,
+) -> *mut c_char {
     guarded!(std::ptr::null_mut(), {
         match unsafe { get::<String>(aid, param, index, err) } {
             Some(value) => c_string(&value),
@@ -161,7 +225,13 @@ pub unsafe extern "C" fn fjage_AgentID_getString(aid: *const CAgentID, param: *c
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_setString(aid: *const CAgentID, param: *const c_char, index: i32, value: *const c_char, err: *mut c_int) -> bool {
+pub unsafe extern "C" fn fjage_AgentID_setString(
+    aid: *const CAgentID,
+    param: *const c_char,
+    index: i32,
+    value: *const c_char,
+    err: *mut c_int,
+) -> bool {
     guarded!(false, {
         let value = unsafe { argument(value, "value") }.map(Value::from);
         unsafe { set::<Value>(aid, param, index, value, err) }.is_some()
@@ -169,12 +239,20 @@ pub unsafe extern "C" fn fjage_AgentID_setString(aid: *const CAgentID, param: *c
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_getStrings(aid: *const CAgentID, param: *const c_char, index: i32, count: *mut usize, err: *mut c_int) -> *mut *mut c_char {
+pub unsafe extern "C" fn fjage_AgentID_getStrings(
+    aid: *const CAgentID,
+    param: *const c_char,
+    index: i32,
+    count: *mut usize,
+    err: *mut c_int,
+) -> *mut *mut c_char {
     guarded!(std::ptr::null_mut(), {
         if !count.is_null() {
             unsafe { *count = 0 };
         }
-        let Some(values) = (unsafe { get::<Vec<String>>(aid, param, index, err) }) else { return std::ptr::null_mut() };
+        let Some(values) = (unsafe { get::<Vec<String>>(aid, param, index, err) }) else {
+            return std::ptr::null_mut();
+        };
         if !count.is_null() {
             unsafe { *count = values.len() };
         }
@@ -183,13 +261,24 @@ pub unsafe extern "C" fn fjage_AgentID_getStrings(aid: *const CAgentID, param: *
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_setStrings(aid: *const CAgentID, param: *const c_char, index: i32, values: *const *const c_char, count: usize, err: *mut c_int) -> bool {
+pub unsafe extern "C" fn fjage_AgentID_setStrings(
+    aid: *const CAgentID,
+    param: *const c_char,
+    index: i32,
+    values: *const *const c_char,
+    count: usize,
+    err: *mut c_int,
+) -> bool {
     guarded!(false, {
         let value = if values.is_null() {
             Err(invalid("values is NULL"))
         } else {
             let pointers = unsafe { std::slice::from_raw_parts(values, count) };
-            pointers.iter().map(|&p| unsafe { argument(p, "a value") }.map(str::to_string)).collect::<fjage::Result<Vec<String>>>().map(Value::from)
+            pointers
+                .iter()
+                .map(|&p| unsafe { argument(p, "a value") }.map(str::to_string))
+                .collect::<fjage::Result<Vec<String>>>()
+                .map(Value::from)
         };
         unsafe { set::<Value>(aid, param, index, value, err) }.is_some()
     })

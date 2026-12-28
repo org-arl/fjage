@@ -18,14 +18,16 @@ struct ShellExecReq : Message {
   std::optional<std::string> script;
   std::optional<std::vector<std::string>> scriptArgs;
   bool ans = false;
-  FJAGE_MESSAGE(ShellExecReq, "org.arl.fjage.shell.ShellExecReq", Performative::REQUEST, command, script, scriptArgs, ans)
+  FJAGE_MESSAGE(ShellExecReq, "org.arl.fjage.shell.ShellExecReq", Performative::REQUEST, command,
+                script, scriptArgs, ans)
 };
 
 struct GetFileReq : Message {
   std::optional<std::string> filename;
   int64_t offset = 0;
   int64_t length = 0;
-  FJAGE_MESSAGE(GetFileReq, "org.arl.fjage.shell.GetFileReq", Performative::REQUEST, filename, offset, length)
+  FJAGE_MESSAGE(GetFileReq, "org.arl.fjage.shell.GetFileReq", Performative::REQUEST, filename,
+                offset, length)
 };
 
 struct GetFileRsp : Message {
@@ -33,14 +35,16 @@ struct GetFileRsp : Message {
   int64_t offset = 0;
   std::optional<std::vector<uint8_t>> contents;
   bool directory = false;
-  FJAGE_MESSAGE(GetFileRsp, "org.arl.fjage.shell.GetFileRsp", Performative::INFORM, filename, offset, contents, directory)
+  FJAGE_MESSAGE(GetFileRsp, "org.arl.fjage.shell.GetFileRsp", Performative::INFORM, filename,
+                offset, contents, directory)
 };
 
 struct PutFileReq : Message {
   std::optional<std::string> filename;
   std::optional<std::vector<uint8_t>> contents;
   int64_t offset = 0;
-  FJAGE_MESSAGE(PutFileReq, "org.arl.fjage.shell.PutFileReq", Performative::REQUEST, filename, contents, offset)
+  FJAGE_MESSAGE(PutFileReq, "org.arl.fjage.shell.PutFileReq", Performative::REQUEST, filename,
+                contents, offset)
 };
 
 struct DeleteFileReq : Message {
@@ -51,14 +55,16 @@ struct DeleteFileReq : Message {
 struct ParameterReq : Message {
   int32_t index = -1;
   std::optional<std::string> param;
-  FJAGE_MESSAGE(ParameterReq, "org.arl.fjage.param.ParameterReq", Performative::REQUEST, index, param)
+  FJAGE_MESSAGE(ParameterReq, "org.arl.fjage.param.ParameterReq", Performative::REQUEST, index,
+                param)
 };
 
 struct ParameterRsp : Message {
   int32_t index = -1;
   std::optional<std::string> param;
   std::optional<std::vector<std::string>> readonly;
-  FJAGE_MESSAGE(ParameterRsp, "org.arl.fjage.param.ParameterRsp", Performative::INFORM, index, param, readonly)
+  FJAGE_MESSAGE(ParameterRsp, "org.arl.fjage.param.ParameterRsp", Performative::INFORM, index,
+                param, readonly)
 };
 
 } // namespace fjage

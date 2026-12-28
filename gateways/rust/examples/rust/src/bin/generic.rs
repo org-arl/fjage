@@ -4,7 +4,8 @@
 use fjage::{Gateway, GenericMessage, Performative};
 
 fn main() -> fjage::Result<()> {
-    let port = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(5081);
+    let port = port_argument();
+
     let station = Gateway::new("localhost", port)?;
     let user = Gateway::new("localhost", port)?;
 
@@ -24,7 +25,8 @@ fn main() -> fjage::Result<()> {
     let days: Vec<i32> = msg.get_as("days").unwrap_or_default();
     println!("station: forecast asked for {city}, days {days:?}");
 
-    let mut rsp = GenericMessage::reply_to(&msg, "org.arl.fjage.GenericMessage", Performative::Inform);
+    let mut rsp =
+        GenericMessage::reply_to(&msg, "org.arl.fjage.GenericMessage", Performative::Inform);
     rsp.set("minTemp", 10);
     rsp.set("maxTemp", 25.5);
     station.send(&rsp);
@@ -34,5 +36,13 @@ fn main() -> fjage::Result<()> {
         let high: f64 = rsp.get_as("maxTemp").unwrap_or_default();
         println!("user: between {low} and {high} degrees");
     }
+
     Ok(())
+}
+
+fn port_argument() -> u16 {
+    std::env::args()
+        .nth(1)
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(5081)
 }

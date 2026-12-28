@@ -13,8 +13,10 @@ using namespace fjage;
 
 int main(int argc, char **argv) {
   int port = argc > 1 ? std::atoi(argv[1]) : 5081;
+
   try {
     Gateway gw("localhost", port);
+
     auto shell = gw.agentForService(Services::SHELL);
     if (!shell) {
       std::cout << "no agent provides the shell service\n";
@@ -24,31 +26,44 @@ int main(int argc, char **argv) {
     /* `<<` is a request with the default timeout, as in Groovy. The reply may be of any class. */
     ShellExecReq exec;
     exec.command = "ps";
-    if (auto rsp = *shell << exec) std::cout << "command: " << toString(rsp->perf) << "\n";
-    else std::cout << "command: no reply in time\n";
+
+    auto done = *shell << exec;
+    if (done)
+      std::cout << "command: " << toString(done->perf) << "\n";
+    else
+      std::cout << "command: no reply in time\n";
 
     std::string filename = "/tmp/fjage-example.txt";
     std::string text = "hello from C++\n";
+
     PutFileReq put;
     put.filename = filename;
     put.contents = std::vector<uint8_t>(text.begin(), text.end());
-    if (auto rsp = shell->request(put)) std::cout << "write " << filename << ": " << toString(rsp->perf) << "\n";
+
+    auto written = shell->request(put);
+    if (written)
+      std::cout << "write " << filename << ": " << toString(written->perf) << "\n";
 
     /* Here the reply wanted is a GetFileRsp, so its fields are members. */
     GetFileReq get;
     get.filename = filename;
-    if (auto file = shell->request<GetFileRsp>(get)) {
-      if (file->contents)
-        std::cout << "read " << file->contents->size() << " bytes: "
-                  << std::string(file->contents->begin(), file->contents->end());
+
+    auto file = shell->request<GetFileRsp>(get);
+    if (file && file->contents) {
+      std::string contents(file->contents->begin(), file->contents->end());
+      std::cout << "read " << contents.size() << " bytes: " << contents;
     }
 
     DeleteFileReq del;
     del.filename = filename;
-    if (auto rsp = shell->request(del, 1000)) std::cout << "delete: " << toString(rsp->perf) << "\n";
+
+    auto deleted = shell->request(del, 1000);
+    if (deleted)
+      std::cout << "delete: " << toString(deleted->perf) << "\n";
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;
   }
+
   return 0;
 }

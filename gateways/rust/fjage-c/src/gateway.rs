@@ -44,7 +44,12 @@ pub(crate) fn invalid(what: &str) -> FjageError {
 
 /// Ends a call that reports an error: stores the error code where the caller
 /// asked for it, and gives `default` in place of a result on failure.
-pub(crate) unsafe fn finish<R>(err: *mut c_int, what: &str, default: R, result: fjage::Result<R>) -> R {
+pub(crate) unsafe fn finish<R>(
+    err: *mut c_int,
+    what: &str,
+    default: R,
+    result: fjage::Result<R>,
+) -> R {
     let (status, value) = match result {
         Ok(value) => (0, value),
         Err(e) => {
@@ -116,7 +121,9 @@ pub unsafe extern "C" fn fjage_Options_init_(options: *mut COptions, size: usize
         let mut values = defaults();
         values.size = size;
         let known = size.min(size_of::<COptions>());
-        unsafe { std::ptr::copy_nonoverlapping(&raw const values as *const u8, options as *mut u8, known) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(&raw const values as *const u8, options as *mut u8, known)
+        };
     })
 }
 
@@ -125,7 +132,9 @@ unsafe fn read_options(options: *const COptions) -> Options {
     if !options.is_null() {
         let size = unsafe { std::ptr::read_unaligned(options as *const usize) };
         let known = size.min(size_of::<COptions>());
-        unsafe { std::ptr::copy_nonoverlapping(options as *const u8, &raw mut values as *mut u8, known) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(options as *const u8, &raw mut values as *mut u8, known)
+        };
     }
     Options {
         queue_size: values.queue_size,
@@ -141,11 +150,17 @@ unsafe fn read_options(options: *const COptions) -> Options {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_new_Gateway(hostname: *const c_char, port: i32, options: *const COptions, err: *mut c_int) -> *mut CGateway {
+pub unsafe extern "C" fn fjage_new_Gateway(
+    hostname: *const c_char,
+    port: i32,
+    options: *const COptions,
+    err: *mut c_int,
+) -> *mut CGateway {
     guarded!(std::ptr::null_mut(), {
         let opened = (|| unsafe {
             let hostname = argument(hostname, "hostname")?;
-            let port = u16::try_from(port).map_err(|_| invalid(&format!("{port} is not a port")))?;
+            let port =
+                u16::try_from(port).map_err(|_| invalid(&format!("{port} is not a port")))?;
             let gw = Gateway::with_options(hostname, port, read_options(options))?;
             let agent_id = CAgentID::new(gw.agent_id().clone());
             Ok(Box::into_raw(Box::new(CGateway { gw, agent_id })))
@@ -192,11 +207,16 @@ pub unsafe extern "C" fn fjage_Gateway_setDirectoryTimeout(gw: *mut CGateway, ms
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_Gateway_getAgentID(gw: *const CGateway) -> *const CAgentID {
-    guarded!(std::ptr::null(), { unsafe { gw.as_ref() }.map_or(std::ptr::null(), |g| &raw const g.agent_id) })
+    guarded!(std::ptr::null(), {
+        unsafe { gw.as_ref() }.map_or(std::ptr::null(), |g| &raw const g.agent_id)
+    })
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_agent(gw: *mut CGateway, name: *const c_char) -> *mut CAgentID {
+pub unsafe extern "C" fn fjage_Gateway_agent(
+    gw: *mut CGateway,
+    name: *const c_char,
+) -> *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
         match (unsafe { gw.as_ref() }, unsafe { text(name) }) {
             (Some(g), Some(name)) => CAgentID::boxed(g.gw.agent(name)),
@@ -206,7 +226,10 @@ pub unsafe extern "C" fn fjage_Gateway_agent(gw: *mut CGateway, name: *const c_c
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_topic(gw: *mut CGateway, name: *const c_char) -> *mut CAgentID {
+pub unsafe extern "C" fn fjage_Gateway_topic(
+    gw: *mut CGateway,
+    name: *const c_char,
+) -> *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
         match (unsafe { gw.as_ref() }, unsafe { text(name) }) {
             (Some(g), Some(name)) => CAgentID::boxed(g.gw.topic(name)),
@@ -216,17 +239,26 @@ pub unsafe extern "C" fn fjage_Gateway_topic(gw: *mut CGateway, name: *const c_c
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_topicForAgent(gw: *mut CGateway, agent: *const CAgentID, name: *const c_char) -> *mut CAgentID {
+pub unsafe extern "C" fn fjage_Gateway_topicForAgent(
+    gw: *mut CGateway,
+    agent: *const CAgentID,
+    name: *const c_char,
+) -> *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
         match (unsafe { gw.as_ref() }, unsafe { agent.as_ref() }) {
-            (Some(g), Some(agent)) => CAgentID::boxed(g.gw.topic_for_agent(&agent.aid, unsafe { text(name) })),
+            (Some(g), Some(agent)) => {
+                CAgentID::boxed(g.gw.topic_for_agent(&agent.aid, unsafe { text(name) }))
+            }
             _ => std::ptr::null_mut(),
         }
     })
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_subscribe(gw: *mut CGateway, topic: *const CAgentID) -> bool {
+pub unsafe extern "C" fn fjage_Gateway_subscribe(
+    gw: *mut CGateway,
+    topic: *const CAgentID,
+) -> bool {
     guarded!(false, {
         match (unsafe { gw.as_ref() }, unsafe { topic.as_ref() }) {
             (Some(g), Some(topic)) => g.gw.subscribe(&topic.aid),
@@ -236,7 +268,10 @@ pub unsafe extern "C" fn fjage_Gateway_subscribe(gw: *mut CGateway, topic: *cons
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_unsubscribe(gw: *mut CGateway, topic: *const CAgentID) -> bool {
+pub unsafe extern "C" fn fjage_Gateway_unsubscribe(
+    gw: *mut CGateway,
+    topic: *const CAgentID,
+) -> bool {
     guarded!(false, {
         match (unsafe { gw.as_ref() }, unsafe { topic.as_ref() }) {
             (Some(g), Some(topic)) => g.gw.unsubscribe(&topic.aid),
@@ -246,21 +281,34 @@ pub unsafe extern "C" fn fjage_Gateway_unsubscribe(gw: *mut CGateway, topic: *co
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_agentForService(gw: *mut CGateway, service: *const c_char, err: *mut c_int) -> *mut CAgentID {
+pub unsafe extern "C" fn fjage_Gateway_agentForService(
+    gw: *mut CGateway,
+    service: *const c_char,
+    err: *mut c_int,
+) -> *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
         let found = (|| unsafe {
-            let agent = gateway(gw)?.gw.agent_for_service(argument(service, "service")?)?;
+            let agent = gateway(gw)?
+                .gw
+                .agent_for_service(argument(service, "service")?)?;
             Ok(agent.map_or(std::ptr::null_mut(), CAgentID::boxed))
         })();
         unsafe { finish(err, "agentForService", std::ptr::null_mut(), found) }
     })
 }
 
-unsafe fn agent_list(err: *mut c_int, what: &str, agents: fjage::Result<Vec<AgentID>>, count: *mut usize) -> *mut *mut CAgentID {
+unsafe fn agent_list(
+    err: *mut c_int,
+    what: &str,
+    agents: fjage::Result<Vec<AgentID>>,
+    count: *mut usize,
+) -> *mut *mut CAgentID {
     if !count.is_null() {
         unsafe { *count = 0 };
     }
-    let Some(agents) = (unsafe { finish(err, what, None, agents.map(Some)) }) else { return std::ptr::null_mut() };
+    let Some(agents) = (unsafe { finish(err, what, None, agents.map(Some)) }) else {
+        return std::ptr::null_mut();
+    };
     if !count.is_null() {
         unsafe { *count = agents.len() };
     }
@@ -269,15 +317,28 @@ unsafe fn agent_list(err: *mut c_int, what: &str, agents: fjage::Result<Vec<Agen
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_agentsForService(gw: *mut CGateway, service: *const c_char, count: *mut usize, err: *mut c_int) -> *mut *mut CAgentID {
+pub unsafe extern "C" fn fjage_Gateway_agentsForService(
+    gw: *mut CGateway,
+    service: *const c_char,
+    count: *mut usize,
+    err: *mut c_int,
+) -> *mut *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
-        let agents = (|| unsafe { gateway(gw)?.gw.agents_for_service(argument(service, "service")?) })();
+        let agents = (|| unsafe {
+            gateway(gw)?
+                .gw
+                .agents_for_service(argument(service, "service")?)
+        })();
         unsafe { agent_list(err, "agentsForService", agents, count) }
     })
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_agents(gw: *mut CGateway, count: *mut usize, err: *mut c_int) -> *mut *mut CAgentID {
+pub unsafe extern "C" fn fjage_Gateway_agents(
+    gw: *mut CGateway,
+    count: *mut usize,
+    err: *mut c_int,
+) -> *mut *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
         let agents = (|| unsafe { gateway(gw)?.gw.agents() })();
         unsafe { agent_list(err, "agents", agents, count) }
@@ -285,13 +346,19 @@ pub unsafe extern "C" fn fjage_Gateway_agents(gw: *mut CGateway, count: *mut usi
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_services(gw: *mut CGateway, count: *mut usize, err: *mut c_int) -> *mut *mut c_char {
+pub unsafe extern "C" fn fjage_Gateway_services(
+    gw: *mut CGateway,
+    count: *mut usize,
+    err: *mut c_int,
+) -> *mut *mut c_char {
     guarded!(std::ptr::null_mut(), {
         if !count.is_null() {
             unsafe { *count = 0 };
         }
         let services = (|| unsafe { gateway(gw)?.gw.services() })();
-        let Some(services) = (unsafe { finish(err, "services", None, services.map(Some)) }) else { return std::ptr::null_mut() };
+        let Some(services) = (unsafe { finish(err, "services", None, services.map(Some)) }) else {
+            return std::ptr::null_mut();
+        };
         if !count.is_null() {
             unsafe { *count = services.len() };
         }
@@ -300,7 +367,11 @@ pub unsafe extern "C" fn fjage_Gateway_services(gw: *mut CGateway, count: *mut u
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_Gateway_canLocateAgent(gw: *mut CGateway, aid: *const CAgentID, err: *mut c_int) -> bool {
+pub unsafe extern "C" fn fjage_Gateway_canLocateAgent(
+    gw: *mut CGateway,
+    aid: *const CAgentID,
+    err: *mut c_int,
+) -> bool {
     guarded!(false, {
         let found = (|| unsafe { gateway(gw)?.gw.can_locate_agent(&agent(aid)?.aid) })();
         unsafe { finish(err, "canLocateAgent", false, found) }

@@ -4,7 +4,8 @@
 use fjage::{Gateway, GenericMessage};
 
 fn main() -> fjage::Result<()> {
-    let port = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(5081);
+    let port = port_argument();
+
     let listener = Gateway::new("localhost", port)?;
     let news = listener.topic("news");
     listener.subscribe(&news);
@@ -25,6 +26,15 @@ fn main() -> fjage::Result<()> {
 
     // Agents publish their notifications on a topic of their own.
     let shell = listener.agent("shell");
-    println!("the shell agent publishes on {}", listener.topic_for_agent(&shell, None));
+    let shell_topic = listener.topic_for_agent(&shell, None);
+    println!("the shell agent publishes on {shell_topic}");
+
     Ok(())
+}
+
+fn port_argument() -> u16 {
+    std::env::args()
+        .nth(1)
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(5081)
 }

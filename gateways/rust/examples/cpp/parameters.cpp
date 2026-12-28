@@ -11,6 +11,7 @@ using namespace fjage;
 
 int main(int argc, char **argv) {
   int port = argc > 1 ? std::atoi(argv[1]) : 5081;
+
   try {
     Gateway gw("localhost", port);
     AgentID shell = gw.agent("shell");
@@ -19,7 +20,9 @@ int main(int argc, char **argv) {
     setLogLevel(FJAGE_LOG_ERROR);
 
     /* get() names the type wanted. The result is empty only if the parameter has no value. */
-    if (auto language = shell.get<std::string>("language")) std::cout << "language: " << *language << "\n";
+    auto language = shell.get<std::string>("language");
+    if (language)
+      std::cout << "language: " << *language << "\n";
 
     /* set() returns the value the agent reports afterwards. */
     try {
@@ -37,7 +40,8 @@ int main(int argc, char **argv) {
 
     /* An indexed parameter, such as agent[1].gain, takes the index as a last argument. */
     try {
-      std::cout << "gain 1: " << shell.get<double>("gain", 1).value_or(0) << "\n";
+      auto gain = shell.get<double>("gain", 1);
+      std::cout << "gain 1: " << gain.value_or(0) << "\n";
     } catch (const FjageError &ex) {
       std::cout << ex.what() << "\n";
     }
@@ -45,5 +49,6 @@ int main(int argc, char **argv) {
     std::cerr << ex.what() << "\n";
     return 1;
   }
+
   return 0;
 }

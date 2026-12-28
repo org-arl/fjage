@@ -4,7 +4,9 @@
 //! port of a container started by the Gradle test `fjagersTest`, which holds
 //! the agents these tests talk to.
 
-use fjage::messages::{DeleteFileReq, GetFileReq, GetFileRsp, ParameterReq, ParameterRsp, PutFileReq, ShellExecReq};
+use fjage::messages::{
+    DeleteFileReq, GetFileReq, GetFileRsp, ParameterReq, ParameterRsp, PutFileReq, ShellExecReq,
+};
 use fjage::{AgentID, FjageError, Gateway, GenericMessage, Message, Performative, Timeout, Value};
 use std::time::Duration;
 
@@ -30,7 +32,10 @@ struct TestCompleteNtf {
 }
 
 fn gateway() -> Option<Gateway> {
-    let port = std::env::var("FJAGE_TEST_PORT").ok()?.parse().expect("FJAGE_TEST_PORT must be a port number");
+    let port = std::env::var("FJAGE_TEST_PORT")
+        .ok()?
+        .parse()
+        .expect("FJAGE_TEST_PORT must be a port number");
     Some(Gateway::new("localhost", port).expect("could not connect to the test container"))
 }
 
@@ -55,16 +60,28 @@ fn directory() {
     let gw = gateway_or_skip!();
     let agents = gw.agents().unwrap();
     for name in ["shell", "echo", "S", "pub", "test", gw.agent_id().name()] {
-        assert!(names(&agents).contains(&name), "{name} is not in {agents:?}");
+        assert!(
+            names(&agents).contains(&name),
+            "{name} is not in {agents:?}"
+        );
     }
     assert!(gw.can_locate_agent(&gw.agent("shell")).unwrap());
     assert!(!gw.can_locate_agent(&gw.agent("nobody")).unwrap());
 
     let services = gw.services().unwrap();
     assert!(services.iter().any(|s| s == TEST_SERVICE), "{services:?}");
-    assert!(services.iter().any(|s| s == fjage::services::SHELL), "{services:?}");
+    assert!(
+        services.iter().any(|s| s == fjage::services::SHELL),
+        "{services:?}"
+    );
 
-    assert_eq!(gw.agent_for_service(fjage::services::SHELL).unwrap().unwrap().name(), "shell");
+    assert_eq!(
+        gw.agent_for_service(fjage::services::SHELL)
+            .unwrap()
+            .unwrap()
+            .name(),
+        "shell"
+    );
     assert!(gw.agent_for_service("no.such.Service").unwrap().is_none());
     let mut providers = gw.agents_for_service(TEST_SERVICE).unwrap();
     providers.sort_by(|a, b| a.name().cmp(b.name()));
@@ -85,7 +102,10 @@ fn two_gateways_see_each_other() {
     msg.set("samples", vec![1.5f32, -2.5]);
     msg.set("counts", vec![1i64, 2, 3]);
     assert!(first.agent(second.agent_id().name()).send(&msg));
-    let got = second.receive(5000).unwrap().expect("no message from the other gateway");
+    let got = second
+        .receive(5000)
+        .unwrap()
+        .expect("no message from the other gateway");
     assert_eq!(got.sender.as_ref(), Some(first.agent_id()));
     assert_eq!(got.get_as::<String>("text").as_deref(), Some("hello"));
     assert_eq!(got.get_as::<Vec<f32>>("samples"), Some(vec![1.5, -2.5]));
@@ -95,10 +115,19 @@ fn two_gateways_see_each_other() {
 #[test]
 fn shell_commands_and_files() {
     let gw = gateway_or_skip!();
-    let shell = gw.agent_for_service(fjage::services::SHELL).unwrap().unwrap();
+    let shell = gw
+        .agent_for_service(fjage::services::SHELL)
+        .unwrap()
+        .unwrap();
 
-    let exec = ShellExecReq { command: Some("ps".into()), ..Default::default() };
-    let rsp: GenericMessage = shell.request(&exec, 5000).unwrap().expect("no reply to ShellExecReq");
+    let exec = ShellExecReq {
+        command: Some("ps".into()),
+        ..Default::default()
+    };
+    let rsp: GenericMessage = shell
+        .request(&exec, 5000)
+        .unwrap()
+        .expect("no reply to ShellExecReq");
     assert_eq!(rsp.perf, Some(Performative::Agree));
     assert_eq!(rsp.in_reply_to.as_deref(), Some(exec.message_id.as_str()));
 
@@ -107,36 +136,63 @@ fn shell_commands_and_files() {
     let filename = path.to_str().unwrap().to_string();
     let contents: Vec<u8> = (0..=255).collect();
 
-    let put = PutFileReq { filename: Some(filename.clone()), contents: Some(contents.clone()), ..Default::default() };
-    let rsp: GenericMessage = shell.request(&put, 5000).unwrap().expect("no reply to PutFileReq");
+    let put = PutFileReq {
+        filename: Some(filename.clone()),
+        contents: Some(contents.clone()),
+        ..Default::default()
+    };
+    let rsp: GenericMessage = shell
+        .request(&put, 5000)
+        .unwrap()
+        .expect("no reply to PutFileReq");
     assert_eq!(rsp.perf, Some(Performative::Agree));
     assert_eq!(std::fs::read(&path).unwrap(), contents);
 
-    let get = GetFileReq { filename: Some(filename.clone()), ..Default::default() };
-    let rsp: GetFileRsp = shell.request(&get, 5000).unwrap().expect("no reply to GetFileReq");
+    let get = GetFileReq {
+        filename: Some(filename.clone()),
+        ..Default::default()
+    };
+    let rsp: GetFileRsp = shell
+        .request(&get, 5000)
+        .unwrap()
+        .expect("no reply to GetFileReq");
     assert_eq!(rsp.contents.as_deref(), Some(contents.as_slice()));
     assert_eq!(rsp.filename.as_deref(), Some(filename.as_str()));
     assert!(!rsp.directory);
     assert_eq!(rsp.perf, Some(Performative::Inform));
 
-    let part = GetFileReq { filename: Some(filename.clone()), offset: 5, length: 4, ..Default::default() };
+    let part = GetFileReq {
+        filename: Some(filename.clone()),
+        offset: 5,
+        length: 4,
+        ..Default::default()
+    };
     let rsp: GetFileRsp = shell.request(&part, 5000).unwrap().unwrap();
     assert_eq!(rsp.offset, 5);
     assert_eq!(rsp.contents, Some(vec![5, 6, 7, 8]));
 
-    let listing = GetFileReq { filename: Some(dir.to_str().unwrap().to_string()), ..Default::default() };
+    let listing = GetFileReq {
+        filename: Some(dir.to_str().unwrap().to_string()),
+        ..Default::default()
+    };
     let rsp: GetFileRsp = shell.request(&listing, 5000).unwrap().unwrap();
     assert!(rsp.directory);
     let text = String::from_utf8(rsp.contents.unwrap()).unwrap();
     assert!(text.contains(path.file_name().unwrap().to_str().unwrap()));
 
-    let delete = DeleteFileReq { filename: Some(filename.clone()), ..Default::default() };
+    let delete = DeleteFileReq {
+        filename: Some(filename.clone()),
+        ..Default::default()
+    };
     let rsp: GenericMessage = shell.request(&delete, 5000).unwrap().unwrap();
     assert_eq!(rsp.perf, Some(Performative::Agree));
     assert!(!path.exists());
 
     let missing = shell.request::<GetFileRsp>(&get, 5000);
-    assert!(matches!(missing, Err(FjageError::Protocol(_))), "{missing:?}");
+    assert!(
+        matches!(missing, Err(FjageError::Protocol(_))),
+        "{missing:?}"
+    );
 }
 
 #[test]
@@ -147,8 +203,14 @@ fn parameters() {
     assert_eq!(server.get::<i32>("y").unwrap(), 2);
     assert_eq!(server.get::<f64>("y").unwrap(), 2.0);
     assert_eq!(server.get::<String>("s").unwrap(), "xxx");
-    assert!(matches!(server.get::<i32>("s"), Err(FjageError::Protocol(_))));
-    assert!(matches!(server.get::<i32>("k"), Err(FjageError::ParameterUnavailable(_))));
+    assert!(matches!(
+        server.get::<i32>("s"),
+        Err(FjageError::Protocol(_))
+    ));
+    assert!(matches!(
+        server.get::<i32>("k"),
+        Err(FjageError::ParameterUnavailable(_))
+    ));
 
     assert_eq!(server.get_indexed::<i32>("z", 1).unwrap(), 4);
     assert_eq!(server.get_indexed::<f32>("y", 1).unwrap(), 3.0);
@@ -156,20 +218,32 @@ fn parameters() {
     assert_eq!(server.set_indexed("z", 1, 42).unwrap(), Value::Int(42));
     assert_eq!(server.get_indexed::<i32>("z", 1).unwrap(), 42);
     assert_eq!(server.set_indexed("z", 1, 4).unwrap(), Value::Int(4));
-    assert!(matches!(server.get_indexed::<i32>("k", 1), Err(FjageError::ParameterUnavailable(_))));
+    assert!(matches!(
+        server.get_indexed::<i32>("k", 1),
+        Err(FjageError::ParameterUnavailable(_))
+    ));
 
     assert_eq!(server.get::<f32>("b").unwrap(), 42.0);
     assert_eq!(server.set("b", -32.876).unwrap(), Value::Float(-32.876));
     assert_eq!(server.set("b", 42.0).unwrap(), Value::Float(42.0));
-    assert!(matches!(server.set("k", 1), Err(FjageError::ParameterUnavailable(_))));
+    assert!(matches!(
+        server.set("k", 1),
+        Err(FjageError::ParameterUnavailable(_))
+    ));
 
     let all = ParameterReq::default();
-    let rsp: ParameterRsp = server.request(&all, Timeout::Default).unwrap().expect("no reply to ParameterReq");
+    let rsp: ParameterRsp = server
+        .request(&all, Timeout::Default)
+        .unwrap()
+        .expect("no reply to ParameterReq");
     let mut values = rsp.values.unwrap_or_default();
     if let Some(param) = rsp.param {
         values.insert(param, rsp.value);
     }
-    let short: Vec<&str> = values.keys().map(|k| k.rsplit('.').next().unwrap()).collect();
+    let short: Vec<&str> = values
+        .keys()
+        .map(|k| k.rsplit('.').next().unwrap())
+        .collect();
     for name in ["a", "b", "s", "y", "z"] {
         assert!(short.contains(&name), "{name} is not in {short:?}");
     }
@@ -179,14 +253,24 @@ fn parameters() {
 fn custom_messages_and_replies() {
     let gw = gateway_or_skip!();
     let echo = gw.agent("echo");
-    let req = SendMsgReq { num: 3, r#type: 7, ..Default::default() };
-    let agree: GenericMessage = echo.request(&req, 5000).unwrap().expect("no reply to SendMsgReq");
+    let req = SendMsgReq {
+        num: 3,
+        r#type: 7,
+        ..Default::default()
+    };
+    let agree: GenericMessage = echo
+        .request(&req, 5000)
+        .unwrap()
+        .expect("no reply to SendMsgReq");
     assert_eq!(agree.perf, Some(Performative::Agree));
     assert_eq!(agree.class_name(), "org.arl.fjage.Message");
 
     let mut ids = Vec::new();
     for _ in 0..3 {
-        let rsp: SendMsgRsp = gw.receive_by_type(5000).unwrap().expect("missing SendMsgRsp");
+        let rsp: SendMsgRsp = gw
+            .receive_by_type(5000)
+            .unwrap()
+            .expect("missing SendMsgRsp");
         assert_eq!(rsp.r#type, 7);
         assert_eq!(rsp.in_reply_to.as_deref(), Some(req.message_id.as_str()));
         assert_eq!(rsp.sender.as_ref().map(AgentID::name), Some("echo"));
@@ -195,11 +279,20 @@ fn custom_messages_and_replies() {
     assert_eq!(ids, [1, 2, 3]);
     assert!(gw.receive(200).unwrap().is_none());
 
-    let req = SendMsgReq { num: 2, ..Default::default() };
+    let req = SendMsgReq {
+        num: 2,
+        ..Default::default()
+    };
     assert!(echo.send(&req));
-    let second: SendMsgRsp = gw.receive_if(|m: &SendMsgRsp| m.id == 2, 5000).unwrap().expect("missing second reply");
+    let second: SendMsgRsp = gw
+        .receive_if(|m: &SendMsgRsp| m.id == 2, 5000)
+        .unwrap()
+        .expect("missing second reply");
     assert_eq!(second.id, 2);
-    let first: SendMsgRsp = gw.receive_reply(&req.message_id, 5000).unwrap().unwrap_or_else(|| panic!("missing first reply"));
+    let first: SendMsgRsp = gw
+        .receive_reply(&req.message_id, 5000)
+        .unwrap()
+        .unwrap_or_else(|| panic!("missing first reply"));
     assert_eq!(first.id, 1);
 }
 
@@ -211,27 +304,40 @@ fn topics() {
     assert!(topic.is_topic());
 
     assert_eq!(publisher.set("tick", true).unwrap(), Value::Bool(true));
-    assert!(gw.receive(1200).unwrap().is_none(), "received a message without subscribing");
+    if let Some(msg) = gw.receive(1200).unwrap() {
+        panic!("received a message without subscribing: {msg:?}");
+    }
 
     assert!(gw.subscribe(&topic));
-    let ntf = gw.receive(3000).unwrap().expect("nothing published on the topic");
+    let ntf = gw
+        .receive(3000)
+        .unwrap()
+        .expect("nothing published on the topic");
     assert_eq!(ntf.class_name(), "org.arl.fjage.GenericMessage");
     assert_eq!(ntf.recipient.as_ref(), Some(&topic));
     assert_eq!(ntf.perf, Some(Performative::Inform));
-    let temperature: f64 = ntf.get_as("temperature").expect("no temperature in the notification");
+    let temperature: f64 = ntf
+        .get_as("temperature")
+        .expect("no temperature in the notification");
     assert!((0.0..=100.0).contains(&temperature));
 
     assert!(gw.unsubscribe(&topic));
     std::thread::sleep(Duration::from_millis(700));
     gw.flush();
-    assert!(gw.receive(1200).unwrap().is_none(), "received a message after unsubscribing");
+    if let Some(msg) = gw.receive(1200).unwrap() {
+        panic!("received a message after unsubscribing: {msg:?}");
+    }
     assert_eq!(publisher.set("tick", false).unwrap(), Value::Bool(false));
 }
 
 #[test]
 fn reports_completion() {
     let gw = gateway_or_skip!();
-    let ntf = TestCompleteNtf { status: true, r#type: Some("rust".into()), ..Default::default() };
+    let ntf = TestCompleteNtf {
+        status: true,
+        r#type: Some("rust".into()),
+        ..Default::default()
+    };
     assert!(gw.agent("test").send(&ntf));
     assert!(gw.agent("test").send(&ntf.encode()));
 }

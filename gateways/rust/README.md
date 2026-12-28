@@ -26,7 +26,7 @@ The files a user reads are few:
 
 ## Requirements
 
-- A current stable Rust toolchain, which provides `cargo`. It is needed for all three languages, because the C library is built from the Rust sources.
+- Rust 1.85 or newer, which provides `cargo`. It is needed for all three languages, because the C library is built from the Rust sources.
 - For C, a C99 compiler. For C++, a C++17 compiler.
 - A running fjåge container to connect to.
 
@@ -53,11 +53,17 @@ use fjage::messages::ShellExecReq;
 
 fn main() -> fjage::Result<()> {
     let gw = Gateway::new("localhost", 5081)?;
+
     if let Some(shell) = gw.agent_for_service(fjage::services::SHELL)? {
-        let req = ShellExecReq { command: Some("ps".into()), ..Default::default() };
+        let req = ShellExecReq {
+            command: Some("ps".into()),
+            ..Default::default()
+        };
+
         let rsp = shell.request::<fjage::GenericMessage>(&req, 1000)?;
         println!("{:?}", rsp.and_then(|m| m.perf));
     }
+
     gw.close();
     Ok(())
 }
@@ -88,7 +94,7 @@ A program is compiled with the include folder and linked with the library:
 cc -std=c99 -Ipath/to/fjage-c/include myprog.c path/to/fjage-c/build/libfjage.a -lm -o myprog
 ```
 
-Linux needs `-lpthread -ldl` as well. `examples/c/Makefile` is a small, complete Makefile that can be copied.
+Linux needs `-lpthread -ldl` as well. With GCC, a program built with `-Wextra` also needs `-Wno-override-init`: GCC otherwise warns each time a message is written with fields, as in `new_ShellExecReq(.command = "ps")`, because each field is first set to its default. `examples/c/Makefile` is a small, complete Makefile that can be copied.
 
 ### First program
 
@@ -99,13 +105,22 @@ Linux needs `-lpthread -ldl` as well. `examples/c/Makefile` is a small, complete
 
 int main(void) {
   Gateway *gw = new_Gateway("localhost", 5081, NULL, NULL);
-  if (gw == NULL) return 1;
+  if (gw == NULL)
+    return 1;
+
   AgentID *shell = Gateway_agentForService(gw, Services_SHELL, NULL);
   if (shell != NULL) {
-    Message *rsp = AgentID_request(shell, Message, new_ShellExecReq(.command = "ps"), 1000, NULL);
-    if (rsp != NULL) printf("%s\n", Performative_name(rsp->perf));
+    Message *rsp = AgentID_request(
+        shell,
+        Message,
+        new_ShellExecReq(.command = "ps"),
+        1000,
+        NULL);
+    if (rsp != NULL)
+      printf("%s\n", Performative_name(rsp->perf));
     Message_free(rsp);
   }
+
   AgentID_free(shell);
   Gateway_free(gw);
   return 0;
@@ -141,15 +156,21 @@ c++ -std=c++17 -Ipath/to/fjage-c/include myprog.cpp path/to/fjage-c/build/libfja
 int main() {
   try {
     fjage::Gateway gw("localhost", 5081);
-    if (auto shell = gw.agentForService(fjage::Services::SHELL)) {
+
+    auto shell = gw.agentForService(fjage::Services::SHELL);
+    if (shell) {
       fjage::ShellExecReq req;
       req.command = "ps";
-      if (auto rsp = shell->request(req, 1000)) std::cout << fjage::toString(rsp->perf) << "\n";
+
+      auto rsp = shell->request(req, 1000);
+      if (rsp)
+        std::cout << fjage::toString(rsp->perf) << "\n";
     }
   } catch (const fjage::FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;
   }
+
   return 0;
 }
 ```
@@ -221,7 +242,7 @@ There are four ways to receive, each with a timeout:
 - `receive_reply()` takes the reply to a message that was sent earlier.
 - `receive_if()` takes the next message that a function supplied by the caller accepts.
 
-A gateway receives messages addressed to its own agent ID, and messages published on the topics it has subscribed to.
+A gateway receives messages addressed to its own agent ID, and messages published on the topics it has subscribed to. Anything else that the container sends it is ignored.
 
 ### Timeouts
 
@@ -332,4 +353,4 @@ This starts a container and runs the Rust, C and C++ test programs against it.
 
 ## Status
 
-The gateway has been built and tested on macOS only. Linux is expected to work but has not been tried, and Windows is planned for later. Only TCP connections are supported.
+The gateway is built and tested on macOS with clang and on Linux with GCC. Windows is planned for later. Only TCP connections are supported.

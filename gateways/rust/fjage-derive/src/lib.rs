@@ -30,8 +30,17 @@ impl Parse for Args {
                 _ => return Err(syn::Error::new(key.span(), "expected `perf` or `parent`")),
             }
         }
-        let perf = perf.ok_or_else(|| syn::Error::new(class_name.span(), "missing `perf = ...`, for example `perf = Request`"))?;
-        Ok(Args { class_name, perf, parent })
+        let perf = perf.ok_or_else(|| {
+            syn::Error::new(
+                class_name.span(),
+                "missing `perf = ...`, for example `perf = Request`",
+            )
+        })?;
+        Ok(Args {
+            class_name,
+            perf,
+            parent,
+        })
     }
 }
 
@@ -51,7 +60,14 @@ fn camel_case(name: &str) -> String {
     out
 }
 
-const COMMON: [&str; 6] = ["message_id", "perf", "recipient", "sender", "in_reply_to", "sent_at"];
+const COMMON: [&str; 6] = [
+    "message_id",
+    "perf",
+    "recipient",
+    "sender",
+    "in_reply_to",
+    "sent_at",
+];
 
 /// Turns a struct into a fjåge message.
 ///
@@ -77,7 +93,9 @@ const COMMON: [&str; 6] = ["message_id", "perf", "recipient", "sender", "in_repl
 pub fn message(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as Args);
     let input = parse_macro_input!(input as DeriveInput);
-    expand(args, input).unwrap_or_else(|e| e.to_compile_error()).into()
+    expand(args, input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
 }
 
 fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
@@ -85,10 +103,16 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
         return Err(syn::Error::new(input.span(), "a message must be a struct"));
     };
     let Fields::Named(named) = &data.fields else {
-        return Err(syn::Error::new(input.span(), "a message must have named fields"));
+        return Err(syn::Error::new(
+            input.span(),
+            "a message must have named fields",
+        ));
     };
     if !input.generics.params.is_empty() {
-        return Err(syn::Error::new(input.generics.span(), "a message cannot have type parameters"));
+        return Err(syn::Error::new(
+            input.generics.span(),
+            "a message cannot have type parameters",
+        ));
     }
 
     let mut declarations = Vec::new();
@@ -100,7 +124,10 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
         let rust_name = ident.to_string();
         let rust_name = rust_name.trim_start_matches("r#");
         if COMMON.contains(&rust_name) {
-            return Err(syn::Error::new(ident.span(), "every message already has this field"));
+            return Err(syn::Error::new(
+                ident.span(),
+                "every message already has this field",
+            ));
         }
         let mut json_name = camel_case(rust_name);
         let mut default: Option<Expr> = None;

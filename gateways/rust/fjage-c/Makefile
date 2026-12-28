@@ -8,7 +8,8 @@ CC ?= cc
 CXX ?= c++
 BUILD = build
 TARGET = ../target/release
-CFLAGS = -std=c99 -pedantic -Wall -Wextra -Werror -g -Iinclude
+# GCC warns about each field given to fjage_new(), since the field is also set to its default.
+CFLAGS = -std=c99 -pedantic -Wall -Wextra -Wno-override-init -Werror -g -Iinclude
 CXXFLAGS = -std=c++17 -pedantic -Wall -Wextra -Werror -g -Iinclude
 SANITIZE ?= -fsanitize=address,undefined -fno-omit-frame-pointer
 

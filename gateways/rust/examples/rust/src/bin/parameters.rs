@@ -4,7 +4,8 @@
 use fjage::{FjageError, Gateway};
 
 fn main() -> fjage::Result<()> {
-    let port = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(5081);
+    let port = port_argument();
+
     let gw = Gateway::new("localhost", port)?;
     let shell = gw.agent("shell");
 
@@ -20,12 +21,16 @@ fn main() -> fjage::Result<()> {
     // parameter it will not change out of its answer, or reports it unchanged.
     match shell.set("language", "Python") {
         Ok(value) => println!("language is now {value:?}"),
-        Err(FjageError::ParameterUnavailable(what)) => println!("not changed: {what} is not available"),
+        Err(FjageError::ParameterUnavailable(what)) => {
+            println!("not changed: {what} is not available");
+        }
         Err(e) => return Err(e),
     }
 
     match shell.get::<i32>("volume") {
-        Err(FjageError::ParameterUnavailable(_)) => println!("the shell agent has no parameter named volume"),
+        Err(FjageError::ParameterUnavailable(_)) => {
+            println!("the shell agent has no parameter named volume");
+        }
         other => println!("volume: {other:?}"),
     }
 
@@ -34,5 +39,13 @@ fn main() -> fjage::Result<()> {
         Ok(gain) => println!("gain 1: {gain}"),
         Err(e) => println!("gain 1: {e}"),
     }
+
     Ok(())
+}
+
+fn port_argument() -> u16 {
+    std::env::args()
+        .nth(1)
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(5081)
 }

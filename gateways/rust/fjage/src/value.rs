@@ -1,5 +1,5 @@
-use crate::base64;
 use crate::AgentID;
+use crate::base64;
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 
@@ -47,7 +47,12 @@ macro_rules! array_codec {
             if bytes.len() % SIZE != 0 {
                 return None;
             }
-            Some(bytes.chunks_exact(SIZE).map(|c| <$t>::from_le_bytes(c.try_into().unwrap())).collect())
+            Some(
+                bytes
+                    .chunks_exact(SIZE)
+                    .map(|c| <$t>::from_le_bytes(c.try_into().unwrap()))
+                    .collect(),
+            )
         }
     };
 }
@@ -93,13 +98,21 @@ impl Value {
             Json::String(s) => Value::String(s),
             Json::Array(items) => Value::List(items.into_iter().map(Value::from_json).collect()),
             Json::Object(object) => {
-                if object.len() == 2
-                    && let (Some(Json::String(clazz)), Some(Json::String(data))) = (object.get("clazz"), object.get("data"))
-                    && let Some(array) = unpack(clazz, data)
-                {
-                    return array;
+                if object.len() == 2 {
+                    if let (Some(Json::String(clazz)), Some(Json::String(data))) =
+                        (object.get("clazz"), object.get("data"))
+                    {
+                        if let Some(array) = unpack(clazz, data) {
+                            return array;
+                        }
+                    }
                 }
-                Value::Map(object.into_iter().map(|(k, v)| (k, Value::from_json(v))).collect())
+                Value::Map(
+                    object
+                        .into_iter()
+                        .map(|(k, v)| (k, Value::from_json(v)))
+                        .collect(),
+                )
             }
         }
     }
@@ -118,7 +131,9 @@ impl Value {
             Value::Floats(v) => packed("[F", pack_floats(v)),
             Value::Doubles(v) => packed("[D", pack_doubles(v)),
             Value::List(items) => Json::Array(items.iter().map(Value::to_json).collect()),
-            Value::Map(map) => Json::Object(map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
+            Value::Map(map) => {
+                Json::Object(map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect())
+            }
         }
     }
 
@@ -260,7 +275,17 @@ impl FromValue for Vec<u8> {
     fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::Bytes(v) => Some(v.clone()),
-            _ => value.integers()?.into_iter().map(|i| if (-128..=255).contains(&i) { Some(i as u8) } else { None }).collect(),
+            _ => value
+                .integers()?
+                .into_iter()
+                .map(|i| {
+                    if (-128..=255).contains(&i) {
+                        Some(i as u8)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
         }
     }
 }
@@ -271,7 +296,11 @@ macro_rules! integer_array_from_value {
             fn from_value(value: &Value) -> Option<Self> {
                 match value {
                     Value::$case(v) => Some(v.clone()),
-                    _ => value.integers()?.into_iter().map(|i| <$t>::try_from(i).ok()).collect(),
+                    _ => value
+                        .integers()?
+                        .into_iter()
+                        .map(|i| <$t>::try_from(i).ok())
+                        .collect(),
                 }
             }
         }
@@ -348,12 +377,18 @@ mod tests {
         assert_eq!(parse("42"), Value::Int(42));
         assert_eq!(parse("2.5"), Value::Float(2.5));
         assert_eq!(parse("\"hi\""), Value::String("hi".into()));
-        assert_eq!(parse("[1, 2.5]"), Value::List(vec![Value::Int(1), Value::Float(2.5)]));
+        assert_eq!(
+            parse("[1, 2.5]"),
+            Value::List(vec![Value::Int(1), Value::Float(2.5)])
+        );
     }
 
     #[test]
     fn decodes_base64_arrays_from_the_protocol_examples() {
-        assert_eq!(parse(r#"{"clazz": "[B", "data": "aGVsbG8gd29ybGQh"}"#), Value::Bytes(b"hello world!".to_vec()));
+        assert_eq!(
+            parse(r#"{"clazz": "[B", "data": "aGVsbG8gd29ybGQh"}"#),
+            Value::Bytes(b"hello world!".to_vec())
+        );
         assert_eq!(
             parse(r#"{"clazz": "[D", "data": "AAAAAAAA8D8AAAAAAAAAQDMzMzMzMwtA"}"#),
             Value::Doubles(vec![1.0, 2.0, 3.4])
@@ -402,12 +437,24 @@ mod tests {
 
     #[test]
     fn converts_arrays_between_forms() {
-        assert_eq!(Vec::<f32>::from_value(&parse("[1, 2.5]")), Some(vec![1.0, 2.5]));
-        assert_eq!(Vec::<f64>::from_value(&Value::Floats(vec![1.5])), Some(vec![1.5]));
+        assert_eq!(
+            Vec::<f32>::from_value(&parse("[1, 2.5]")),
+            Some(vec![1.0, 2.5])
+        );
+        assert_eq!(
+            Vec::<f64>::from_value(&Value::Floats(vec![1.5])),
+            Some(vec![1.5])
+        );
         assert_eq!(Vec::<i32>::from_value(&parse("[1, 2]")), Some(vec![1, 2]));
         assert_eq!(Vec::<i32>::from_value(&parse("[1, 2.5]")), None);
-        assert_eq!(Vec::<u8>::from_value(&parse("[-1, 0, 200]")), Some(vec![255, 0, 200]));
-        assert_eq!(Vec::<String>::from_value(&parse(r#"["a", "b"]"#)), Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(
+            Vec::<u8>::from_value(&parse("[-1, 0, 200]")),
+            Some(vec![255, 0, 200])
+        );
+        assert_eq!(
+            Vec::<String>::from_value(&parse(r#"["a", "b"]"#)),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
     }
 
     #[test]

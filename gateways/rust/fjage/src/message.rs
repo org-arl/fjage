@@ -39,11 +39,18 @@ impl Performative {
 
     /// The name used in the JSON protocol, such as `QUERY_IF`.
     pub fn name(self) -> &'static str {
-        Self::NAMES.iter().find(|(p, _)| *p == self).map(|(_, n)| *n).unwrap()
+        Self::NAMES
+            .iter()
+            .find(|(p, _)| *p == self)
+            .map(|(_, n)| *n)
+            .unwrap()
     }
 
     pub fn from_name(name: &str) -> Option<Performative> {
-        Self::NAMES.iter().find(|(_, n)| *n == name).map(|(p, _)| *p)
+        Self::NAMES
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(p, _)| *p)
     }
 }
 
@@ -143,9 +150,15 @@ impl GenericMessage {
     }
 
     pub(crate) fn from_json(message: Json) -> Option<GenericMessage> {
-        let Json::Object(mut message) = message else { return None };
-        let Some(Json::String(class_name)) = message.remove("clazz") else { return None };
-        let Some(Json::Object(data)) = message.remove("data") else { return None };
+        let Json::Object(mut message) = message else {
+            return None;
+        };
+        let Some(Json::String(class_name)) = message.remove("clazz") else {
+            return None;
+        };
+        let Some(Json::Object(data)) = message.remove("data") else {
+            return None;
+        };
         let mut msg = GenericMessage {
             message_id: String::new(),
             perf: None,
@@ -195,7 +208,11 @@ impl GenericMessage {
         if let Some(in_reply_to) = &self.in_reply_to {
             data.insert("inReplyTo".into(), Json::String(in_reply_to.clone()));
         }
-        format!(r#"{{"clazz":{},"data":{}}}"#, Json::String(self.class_name.clone()), Json::Object(data))
+        format!(
+            r#"{{"clazz":{},"data":{}}}"#,
+            Json::String(self.class_name.clone()),
+            Json::Object(data)
+        )
     }
 }
 
@@ -222,7 +239,11 @@ static PARENTS: RwLock<Option<HashMap<&'static str, &'static str>>> = RwLock::ne
 #[doc(hidden)]
 pub fn register_class(class_name: &'static str, parent: Option<&'static str>) {
     if let Some(parent) = parent {
-        PARENTS.write().unwrap().get_or_insert_with(HashMap::new).insert(class_name, parent);
+        PARENTS
+            .write()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(class_name, parent);
     }
 }
 
@@ -232,7 +253,9 @@ pub fn is_class_or_child(class_name: &str, wanted: &str) -> bool {
         return true;
     }
     let parents = PARENTS.read().unwrap();
-    let Some(parents) = parents.as_ref() else { return false };
+    let Some(parents) = parents.as_ref() else {
+        return false;
+    };
     let mut current = class_name;
     for _ in 0..parents.len() {
         match parents.get(current) {
@@ -278,14 +301,22 @@ mod tests {
 
     #[test]
     fn reads_topics_and_packed_arrays() {
-        let msg = parse(r##"{"clazz": "X", "data": {"recipient": "#news", "signal": {"clazz": "[F", "data": "AACAPwAAAEA="}}}"##);
+        let msg = parse(
+            r##"{"clazz": "X", "data": {"recipient": "#news", "signal": {"clazz": "[F", "data": "AACAPwAAAEA="}}}"##,
+        );
         assert_eq!(msg.recipient, Some(AgentID::new_topic("news")));
         assert_eq!(msg.get("signal"), Some(&Value::Floats(vec![1.0, 2.0])));
     }
 
     #[test]
     fn rejects_text_that_is_not_a_message() {
-        for text in ["3", "{}", r#"{"clazz": "X"}"#, r#"{"clazz": 3, "data": {}}"#, r#"{"clazz": "X", "data": []}"#] {
+        for text in [
+            "3",
+            "{}",
+            r#"{"clazz": "X"}"#,
+            r#"{"clazz": 3, "data": {}}"#,
+            r#"{"clazz": "X", "data": []}"#,
+        ] {
             assert!(GenericMessage::from_json(serde_json::from_str(text).unwrap()).is_none());
         }
     }
@@ -318,7 +349,10 @@ mod tests {
     #[test]
     fn performative_names() {
         assert_eq!(Performative::QueryIf.name(), "QUERY_IF");
-        assert_eq!(Performative::from_name("NOT_UNDERSTOOD"), Some(Performative::NotUnderstood));
+        assert_eq!(
+            Performative::from_name("NOT_UNDERSTOOD"),
+            Some(Performative::NotUnderstood)
+        );
         assert_eq!(Performative::from_name("nope"), None);
     }
 }
