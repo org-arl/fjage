@@ -240,6 +240,11 @@ static int64_t get_mono_ms(void) {
 #endif
 }
 
+// Time at which a timeout ends, limited so that the longest timeout does not overflow.
+static int64_t get_deadline(int64_t timeout) {
+  return get_mono_ms() + (timeout < INT64_MAX/2 ? timeout : INT64_MAX/2);
+}
+
 #ifndef _WIN32
 static void sthandler(int sig) {
   void *array[10];
@@ -652,6 +657,14 @@ static void reconnect(_fjage_gw_t* fgw) {
   }
 }
 
+/// Check if the peer has closed the connection, without reading the data that has arrived.
+static bool peer_closed(_fjage_gw_t* fgw) {
+  if (fgw->addr.sin_family != AF_INET) return false;    // serial port
+  char c;
+  int n = recv(fgw->sockfd, &c, 1, MSG_PEEK);
+  return n == 0 || (n < 0 && !would_block());
+}
+
 /// Keep the connection going without waiting: queue messages that have arrived,
 /// reply to the master container's alive messages, and notice and restore a lost
 /// connection.
@@ -660,7 +673,10 @@ static void service(_fjage_gw_t* fgw) {
   // for a while, so that a burst does not overflow the queue.
   bool done;
   for (int i = 0; i < MAX_READS; i++) {
-    if (mqueue_len(fgw) >= QUEUE_LEN/4 && get_mono_ms()-fgw->last_read < READ_INTERVAL) break;
+    if (mqueue_len(fgw) >= QUEUE_LEN/4 && get_mono_ms()-fgw->last_read < READ_INTERVAL) {
+      if (fgw->state == CONNECTED && peer_closed(fgw)) connection_lost(fgw);
+      break;
+    }
     if (!read_some(fgw, NULL, &done)) break;
   }
   reconnect(fgw);
@@ -1036,7 +1052,7 @@ int fjage_send(fjage_gw_t gw, const fjage_msg_t msg) {
 fjage_msg_t fjage_receive(fjage_gw_t gw, const char* clazz, const char* id, long timeout) {
   if (gw == NULL) return NULL;
   _fjage_gw_t* fgw = gw;
-  int64_t t1 = get_mono_ms() + timeout;
+  int64_t t1 = get_deadline(timeout);
   flush_interrupts(fgw);
   service(fgw);
   fjage_msg_t msg = mqueue_get(gw, clazz, id);
@@ -1055,7 +1071,7 @@ fjage_msg_t fjage_receive(fjage_gw_t gw, const char* clazz, const char* id, long
 fjage_msg_t fjage_receive_any(fjage_gw_t gw, const char** clazzes, int clazzlen, long timeout) {
   if (gw == NULL) return NULL;
   _fjage_gw_t* fgw = gw;
-  int64_t t1 = get_mono_ms() + timeout;
+  int64_t t1 = get_deadline(timeout);
   flush_interrupts(fgw);
   service(fgw);
   fjage_msg_t msg = mqueue_get_any(gw, clazzes, clazzlen);

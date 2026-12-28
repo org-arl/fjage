@@ -92,6 +92,9 @@ int fjage_close(fjage_gw_t gw);
 /// a master container that disappears without closing the connection is noticed only when sending to it
 /// fails.
 ///
+/// With 256 or more unread messages, new data is read only every 10 s, so that a burst does not overflow
+/// the queue. A lost connection may then be noticed late, and a message sent meanwhile may be lost.
+///
 /// @param gw             Gateway
 /// @return               true if connected, false otherwise
 

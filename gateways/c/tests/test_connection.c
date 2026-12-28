@@ -10,6 +10,7 @@
 //
 ////////////////////////////////////////////////////////////////////
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -249,6 +250,27 @@ static void test_keepalive(void) {
   disconnect_gateway(&m);
 }
 
+static void send_two(void* p) {
+  master_t* m = p;
+  sleep_ms(200);
+  master_send_msg(m, "B", fjage_get_agent_id(m->gw));
+  sleep_ms(300);
+  master_send_msg(m, "C", fjage_get_agent_id(m->gw));
+}
+
+static void test_receive_forever(void) {
+  master_t m = connect_gateway();
+  my_thread_t t;
+  const char* clazzes[] = { "C" };
+  start_thread(&t, send_two, &m);
+  test_assert("receive (longest timeout)", received(fjage_receive(m.gw, "C", NULL, LONG_MAX), "C"));
+  join_thread(&t);
+  start_thread(&t, send_two, &m);
+  test_assert("receive_any (longest timeout)", received(fjage_receive_any(m.gw, clazzes, 1, LONG_MAX), "C"));
+  join_thread(&t);
+  disconnect_gateway(&m);
+}
+
 static void test_receive_now(void) {
   master_t m = connect_gateway();
   const char* aid = fjage_get_agent_id(m.gw);
@@ -354,6 +376,17 @@ static void test_lost_connection(void) {
   m.fd = -1;
   sleep_ms(100);
   test_assert("send (closed)", send_msg(m.gw) == -1);
+  disconnect_gateway(&m);
+  // closed while there are many unread messages
+  m = connect_gateway_once();
+  for (int i = 0; i < 300; i++) master_send_msg(&m, "B", fjage_get_agent_id(m.gw));
+  sleep_ms(200);
+  bool connected = fjage_is_connected(m.gw);
+  close_fd(m.fd);
+  m.fd = -1;
+  sleep_ms(100);
+  test_assert("is_connected (closed, many unread messages)", connected && !fjage_is_connected(m.gw));
+  test_assert("receive (closed, many unread messages)", received(fjage_receive(m.gw, NULL, NULL, 0), "B"));
   disconnect_gateway(&m);
   // reset instead of closed
   m = connect_gateway_once();
@@ -688,6 +721,7 @@ static const struct {
   { "open",       test_failed_open },
   { "keepalive",  test_keepalive },
   { "receive",    test_receive_now },
+  { "forever",    test_receive_forever },
   { "subscribe",  test_subscriptions },
   { "directory",  test_directory },
   { "backlog",    test_backlog },
