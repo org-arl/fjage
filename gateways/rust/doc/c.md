@@ -1,0 +1,483 @@
+# fjåge gateway for C
+
+## Overview
+
+A gateway lets a program that is not a fjåge agent talk to the agents in a running fjåge container. The program connects to the master container over TCP. It can then send messages to agents, receive messages, look up agents by the service they provide, subscribe to topics, and read or change agent parameters.
+
+This document describes the C interface: the header `fjage.h` and the library `libfjage`. It assumes that the reader knows how fjåge gateways work in general. The behavior that all gateways share is set out in the gateway specification (fjåge project, 2026a), and fjåge itself is described in the developer's guide (fjåge project, 2026b).
+
+The function names follow the Groovy gateway. A method `gw.agentForService()` is the function `Gateway_agentForService(gw, ...)`.
+
+## Setup
+
+The library is built from Rust sources, so building it needs Rust 1.85 or newer. Using it needs only a C99 compiler.
+
+```sh
+cd fjage-c
+make
+```
+
+This builds `fjage-c/build/libfjage.a` and a shared library next to it. A program is compiled with the include folder and linked with the library:
+
+```sh
+cc -std=c99 -Ipath/to/fjage-c/include myprog.c path/to/fjage-c/build/libfjage.a -lm -o myprog
+```
+
+Linux needs `-lpthread -ldl` as well. With GCC, a program built with `-Wextra` also needs `-Wno-override-init`, because a message written with fields sets each given field twice.
+
+## Example
+
+```c
+#include <fjage.h>
+#include <fjage/messages.h>
+#include <stdio.h>
+
+int main(void) {
+  Gateway *gw = new_Gateway("localhost", 5081, NULL, NULL);
+  if (gw == NULL) return 1;
+
+  AgentID *shell = Gateway_agentForService(gw, Services_SHELL, NULL);
+  if (shell == NULL) {
+    printf("no agent provides the shell service\n");
+    fjage_free(gw);
+    return 1;
+  }
+
+  char *language = AgentID_getString(shell, "language", FJAGE_NO_INDEX, NULL);
+  if (language != NULL) printf("the shell speaks %s\n", language);
+  fjage_free(language);
+
+  Message *rsp = AgentID_request(shell, Message, new_ShellExecReq(.command = "ps"), 1000, NULL);
+
+  if (rsp == NULL) printf("no reply in time\n");
+  else if (rsp->perf == Performative_AGREE) printf("command accepted\n");
+  else printf("command not accepted: %s\n", Performative_name(rsp->perf));
+
+  fjage_free(rsp);
+  fjage_free(shell);
+  fjage_free(gw);
+  return 0;
+}
+```
+
+More examples are in `examples/c`.
+
+## Names
+
+Every name in the header starts with `fjage_` or `FJAGE_`, as in `fjage_Gateway` and `fjage_Gateway_send`. The same names are also defined without the prefix, as in `Gateway` and `Gateway_send`, and this document uses the short forms.
+
+A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header, and uses the prefixed names.
+
+A few names have no short form. `fjage_new` and `fjage_free` would clash with C itself, and the constants `FJAGE_OK`, `FJAGE_ERR_...`, `FJAGE_LOG_...` and `FJAGE_NO_INDEX` are always written in full.
+
+## Errors
+
+A function that can fail takes `int *err` as its last argument, and stores one of the codes below there. `NULL` may be passed if the code is not wanted.
+
+| Code | Meaning |
+|---|---|
+| `FJAGE_OK` | No error. |
+| `FJAGE_ERR_TIMEOUT` | A parameter or lookup call got no answer in time. |
+| `FJAGE_ERR_CLOSED` | The gateway is closed, or was closed during the call. |
+| `FJAGE_ERR_CONNECTION_FAILED` | The first connection could not be made. |
+| `FJAGE_ERR_CONNECTION_LOST` | The connection was lost during the call. |
+| `FJAGE_ERR_PARAM_UNAVAILABLE` | The agent's answer does not contain the parameter. |
+| `FJAGE_ERR_PROTOCOL` | An answer arrived, but not of the kind expected. |
+| `FJAGE_ERR_INVALID_ARGUMENT` | An argument cannot be used, such as a `NULL` name. |
+
+`FJAGE_OK` is 0 and the error codes are negative.
+
+Such a function returns `NULL` or `false` both when it fails and when it has nothing to return, and the code tells the two apart. For example, a request returns `NULL` with `FJAGE_OK` if no reply came in time, and `NULL` with `FJAGE_ERR_CLOSED` if the gateway was closed.
+
+```c
+int err = FJAGE_OK;
+AgentID *shell = Gateway_agentForService(gw, Services_SHELL, &err);
+if (shell == NULL && err != FJAGE_OK) printf("lookup failed: %d\n", err);
+```
+
+## Memory
+
+Whatever the library returns as a pointer is released by the caller with one function:
+
+```c
+void fjage_free(void *ptr);
+```
+
+It releases a gateway, an agent ID, a message, text, an array, and a list of strings or agent IDs together with its items.
+
+Three things are not released by the caller:
+
+- A message written in place, such as `new_ShellExecReq(.command = "ps")`, is an ordinary local value.
+- What a message points to, such as `rsp->sender` or `rsp->contents`, belongs to the message and goes with it.
+- The gateway's own agent ID from `Gateway_getAgentID()` belongs to the gateway.
+
+The library keeps track of what it has returned. `fjage_free(NULL)` does nothing. Given anything else that the library did not return, or that was already released, `fjage_free()` logs a warning and leaves it alone.
+
+A pointer must not be used after it is released.
+
+## Gateway
+
+```c
+Gateway *new_Gateway(const char *hostname, int32_t port, const Options *options, int *err);
+void Gateway_close(Gateway *gw);
+const AgentID *Gateway_getAgentID(const Gateway *gw);
+void Gateway_setTimeout(Gateway *gw, int32_t millis);
+void Gateway_setDirectoryTimeout(Gateway *gw, int32_t millis);
+void Gateway_flush(Gateway *gw);
+```
+
+- `new_Gateway()` connects to the master container. `options` may be `NULL` for the defaults. The first connection is tried once, and the function returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
+- `Gateway_close()` ends the connection and wakes every call that is waiting on the gateway. It does not release the gateway, so other threads that still use it get `FJAGE_ERR_CLOSED` and not a crash. A closed gateway cannot be opened again.
+- `fjage_free(gw)` closes and releases the gateway. No thread may be using the gateway then, or use it afterwards.
+- `Gateway_getAgentID()` is the agent ID of the gateway itself. It is borrowed, and valid until the gateway is released.
+- `Gateway_setTimeout()` sets the default wait for a request and the wait for parameter access. `Gateway_setDirectoryTimeout()` sets the wait for the lookup calls.
+- `Gateway_flush()` discards the messages that are waiting to be received.
+
+A gateway may be shared between threads. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. A message or an agent ID may be handed to another thread, but not used from two threads at once.
+
+## Options
+
+```c
+Options options;
+Options_init(&options);
+options.timeout = 500;
+
+Gateway *gw = new_Gateway("localhost", 5081, &options, NULL);
+```
+
+`Options_init()` fills in the defaults, and must be called before any field is changed.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `queueSize` | `size_t` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
+| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. |
+| `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
+| `reconnectDelay` | `int32_t` | 1000 | Wait between attempts to connect again, in milliseconds. |
+| `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. |
+| `timeout` | `int32_t` | 1000 | Default wait for a request, and the wait for parameter access, in milliseconds. |
+| `directoryTimeout` | `int32_t` | 6000 | Wait for the lookup calls, in milliseconds. |
+| `credentials` | `const char *` | `NULL` | Presented to the master container if it asks. |
+| `failFast` | `bool` | `false` | Fail waiting request, parameter and lookup calls as soon as the connection is lost, instead of letting them wait out their timeout. |
+
+The field `size` is set by `Options_init()` and must not be changed.
+
+## Timeouts
+
+Requests and the receive calls take a timeout in milliseconds, or one of three named values:
+
+| Value | Meaning |
+|---|---|
+| `Gateway_NON_BLOCKING` | Return at once. |
+| `Gateway_BLOCKING` | Wait until a message arrives or the gateway is closed. |
+| `DEFAULT_TIMEOUT` | Wait for the gateway's request timeout. |
+
+Parameter access and the lookup calls take no timeout argument. They use the gateway's request timeout and directory timeout.
+
+## Agent IDs
+
+An `AgentID` names an agent or a topic.
+
+```c
+AgentID *Gateway_agent(Gateway *gw, const char *name);
+AgentID *Gateway_topic(Gateway *gw, const char *name);
+AgentID *Gateway_topicForAgent(Gateway *gw, const AgentID *agent, const char *name);
+
+AgentID *AgentID_copy(const AgentID *aid);
+const char *AgentID_getName(const AgentID *aid);
+bool AgentID_isTopic(const AgentID *aid);
+```
+
+- `Gateway_agent()` names an agent, and `Gateway_topic()` names a topic.
+- `Gateway_topicForAgent(gw, agent, NULL)` is the topic on which an agent publishes its notifications. With a name, it is the agent's topic of that name.
+- `AgentID_copy()` makes a copy that the caller owns. It is the way to keep an agent ID that is borrowed, such as the `sender` of a message or one item of a list, for longer than the thing it belongs to.
+- `AgentID_getName()` returns text that is borrowed, and valid while the agent ID is.
+
+Each of the first four functions returns an agent ID to release with `fjage_free()`.
+
+An agent ID remembers its gateway, so messages are sent and parameters are reached through the agent ID itself. An agent ID may outlive its gateway. Calls on it then fail with `FJAGE_ERR_CLOSED`.
+
+## Lookup
+
+```c
+AgentID *Gateway_agentForService(Gateway *gw, const char *service, int *err);
+AgentID **Gateway_agentsForService(Gateway *gw, const char *service, size_t *count, int *err);
+AgentID **Gateway_agents(Gateway *gw, size_t *count, int *err);
+char **Gateway_services(Gateway *gw, size_t *count, int *err);
+bool Gateway_canLocateAgent(Gateway *gw, const AgentID *agent, int *err);
+```
+
+Each asks the master container and waits up to the directory timeout. With no answer in time, the call fails with `FJAGE_ERR_TIMEOUT`.
+
+- `Gateway_agentForService()` returns `NULL` with `FJAGE_OK` if no agent provides the service.
+- The three list functions return an array and store its length in `*count`. They return `NULL` on failure. One call to `fjage_free()` releases the array and its items.
+- `Gateway_canLocateAgent()` tells whether the agent is in the master container, or in any container or gateway connected to it.
+
+```c
+size_t count = 0;
+AgentID **agents = Gateway_agents(gw, &count, NULL);
+for (size_t i = 0; i < count; i++)
+  printf("%s\n", AgentID_getName(agents[i]));
+fjage_free(agents);
+```
+
+The name of the shell service is `Services_SHELL`.
+
+## Messages
+
+A message is a struct. Every message struct starts with the same six common fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `messageID` | `const char *` | Unique ID. Set by the library when the message is sent, if it is `NULL`. |
+| `perf` | `Performative` | The performative. |
+| `recipient` | `const AgentID *` | The agent or topic the message is for. |
+| `sender` | `const AgentID *` | Set by the gateway on a received message. |
+| `inReplyTo` | `const char *` | The ID of the message this one answers. |
+| `sentAt` | `int64_t` | Time of sending, in milliseconds, when the container provides it. |
+
+`Performative` has the values `Performative_REQUEST`, `_AGREE`, `_REFUSE`, `_FAILURE`, `_INFORM`, `_CONFIRM`, `_DISCONFIRM`, `_QUERY_IF`, `_NOT_UNDERSTOOD`, `_CFP`, `_PROPOSE` and `_CANCEL`, and `Performative_NONE` for none. `Performative_name(perf)` gives the name as text.
+
+There are three kinds of message.
+
+### fjåge messages
+
+The messages that fjåge itself defines are in `fjage/messages.h`: `ShellExecReq`, `GetFileReq`, `GetFileRsp`, `PutFileReq`, `DeleteFileReq`, `ParameterReq` and `ParameterRsp`. Each has a `new_...` form that builds a message in place:
+
+```c
+GetFileReq *req = new_GetFileReq(.filename = "log.txt", .offset = 100);
+```
+
+The fields that are not named keep their defaults. The message is an ordinary local value: it is valid until the end of the enclosing block, and it is not released. The library copies what it needs when the message is sent.
+
+### Message definitions
+
+A program defines a message class of its own from a list of its fields:
+
+```c
+#define WeatherForecastReq_FIELDS(F) \
+  F(String,  city,    NULL)          \
+  F(String,  country, NULL)          \
+  F(int32_t, days,    1)
+
+FJAGE_MESSAGE(
+    WeatherForecastReq,
+    "org.example.WeatherForecastReq",
+    Performative_REQUEST,
+    WeatherForecastReq_FIELDS);
+
+#define new_WeatherForecastReq(...) FJAGE_NEW_(WeatherForecastReq, __VA_ARGS__)
+```
+
+Each line of the list gives the type, the name and the default of one field. `FJAGE_MESSAGE` turns the list into the struct `WeatherForecastReq`, and takes the fully qualified Java class name and the performative that a new message starts with. The master container must have the Java or Groovy class of that name.
+
+The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)`. Without it, the message is built with `fjage_new(WeatherForecastReq, ...)`.
+
+- **Field names.** A field is sent under the name it has in the list, so the names are those of the Java class.
+- **Field types.** A field is an `int32_t`, `int64_t`, `float`, `double`, `bool` or `String`, or an `array(E)` where `E` is `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `String`. `String` is `const char *`.
+- **Arrays.** An array field `outlook` is a pointer, and comes with a second field `outlook_length` that holds the number of items.
+- **Absent fields.** A `String` or array that is `NULL`, or a `float` or `double` that is `NaN`, is not sent. A field that is missing from a received message has its default.
+
+A child class is defined with `FJAGE_CHILD_MESSAGE`, which also takes the parent. Its field list starts with the parent's list:
+
+```c
+#define DetailedForecastReq_FIELDS(F) \
+  WeatherForecastReq_FIELDS(F)        \
+  F(bool, hourly, false)
+
+FJAGE_CHILD_MESSAGE(
+    DetailedForecastReq,
+    WeatherForecastReq,
+    "org.example.DetailedForecastReq",
+    Performative_REQUEST,
+    DetailedForecastReq_FIELDS);
+
+Gateway_registerMessage(DetailedForecastReq_type());
+```
+
+After `Gateway_registerMessage()`, a caller who asks to receive the parent class also receives the child class. A class with no parent does not need to be registered.
+
+### Generic messages
+
+`Message` is a message of any class. It has the six common fields, and its other fields are read and set by name. It needs no definition.
+
+```c
+Message *new_Message(const char *clazz, Performative perf);
+const char *Message_getClassName(msg);
+T *Message_as(T, msg);
+```
+
+- `new_Message()` makes a message of the given class, such as `"org.arl.fjage.GenericMessage"`. Unlike the `new_...` forms above, it is made by the library and is released with `fjage_free()`.
+- `Message_getClassName()` gives the fully qualified class name of any message. The text is borrowed.
+- `Message_as(T, msg)` gives the same message as a `T *`, or `NULL` if its class is neither `T` nor a child of `T`. The result belongs to `msg` and goes with it.
+
+The getters and setters by name work on any message that came from the library:
+
+```c
+bool Message_getBool(msg, const char *field, bool *value);
+bool Message_getInt(msg, const char *field, int32_t *value);
+bool Message_getLong(msg, const char *field, int64_t *value);
+bool Message_getDouble(msg, const char *field, double *value);
+const char *Message_getString(msg, const char *field);
+const int32_t *Message_getInts(msg, const char *field, size_t *count);
+
+void Message_setInt(msg, const char *field, int32_t value);
+void Message_setString(msg, const char *field, const char *value);
+void Message_setInts(msg, const char *field, const int32_t *values, size_t count);
+```
+
+The array getters are `Message_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_getDoubles` and `_getStrings`. There is a setter for each getter, with `set` in place of `get`.
+
+- A getter returns `false`, or `NULL`, if the field is absent or of another type.
+- Text and arrays that a getter returns are borrowed, and valid until the message is changed or released.
+- A setter copies what it is given. It works only on a message that came from the library, not on one written in place.
+
+## Sending
+
+```c
+bool Gateway_send(gw, msg);
+bool AgentID_send(aid, msg);
+```
+
+`Gateway_send()` sends the message to the recipient named in it. `AgentID_send()` sends it to that agent or topic, whatever the message names. `msg` is a pointer to a message of any type.
+
+Both return at once. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+
+A message with a `NULL` `messageID` is given an ID when it is sent.
+
+## Requests
+
+```c
+T *Gateway_request(gw, T, msg, int32_t timeout, int *err);
+T *AgentID_request(aid, T, msg, int32_t timeout, int *err);
+```
+
+A request sends the message and waits for the reply to it. `T` is the type of reply the caller expects, and `Message` accepts any class. The result is a `T *` to release with `fjage_free()`.
+
+| Result | Code | Meaning |
+|---|---|---|
+| A reply | `FJAGE_OK` | The reply. |
+| `NULL` | `FJAGE_OK` | No reply came in time. |
+| `NULL` | `FJAGE_ERR_PROTOCOL` | A reply came, but of another class than `T`. |
+| `NULL` | `FJAGE_ERR_INVALID_ARGUMENT` | The message has no recipient. Nothing is sent. |
+
+## Receiving
+
+```c
+Message *Gateway_receive(gw, int32_t timeout, int *err);
+T *Gateway_receiveByType(gw, T, int32_t timeout, int *err);
+T *Gateway_receiveReply(gw, T, const char *messageID, int32_t timeout, int *err);
+T *Gateway_receiveIf(gw, T, fjage_MessageFilter filter, void *context, int32_t timeout, int *err);
+```
+
+- `Gateway_receive()` takes the next message of any class.
+- `Gateway_receiveByType()` takes the next message of class `T`, or of a registered child class of `T`.
+- `Gateway_receiveReply()` takes the reply to the message with the given ID.
+- `Gateway_receiveIf()` takes the next message of class `T` that the filter accepts.
+
+Each returns `NULL` with `FJAGE_OK` if no such message arrives in time. The message returned is released with `fjage_free()`. Messages that a call does not take stay in the queue for other calls.
+
+A filter is a function of this form, written with the prefixed type names:
+
+```c
+static bool is_urgent(const fjage_MessageHeader *msg, void *context) {
+  const StatusNtf *ntf = (const StatusNtf *)msg;
+  return ntf->level > *(double *)context;
+}
+```
+
+It is given each candidate as a struct of type `T`, and the `context` pointer that was passed to `Gateway_receiveIf()`. It runs on the calling thread, and must not call the gateway.
+
+A gateway receives messages addressed to its own agent ID, and messages published on the topics it has subscribed to.
+
+## Topics
+
+```c
+bool Gateway_subscribe(Gateway *gw, const AgentID *topic);
+bool Gateway_unsubscribe(Gateway *gw, const AgentID *topic);
+```
+
+Both return `false` only if the gateway is closed. Given the agent ID of an agent, they act on that agent's notification topic.
+
+```c
+AgentID *news = Gateway_topic(gw, "news");
+Gateway_subscribe(gw, news);
+
+Message *msg;
+while ((msg = Gateway_receive(gw, 1000, NULL)) != NULL) {
+  printf("%s\n", Message_getString(msg, "headline"));
+  fjage_free(msg);
+}
+
+fjage_free(news);
+```
+
+## Parameters
+
+There is one getter and one setter for each type. `index` is `FJAGE_NO_INDEX` for a plain parameter, or the index for a parameter that has one, such as `gain` of channel 1.
+
+### Getters
+
+```c
+bool AgentID_getBool(const AgentID *aid, const char *param, int32_t index, bool *value, int *err);
+bool AgentID_getInt(const AgentID *aid, const char *param, int32_t index, int32_t *value, int *err);
+bool AgentID_getLong(const AgentID *aid, const char *param, int32_t index, int64_t *value, int *err);
+bool AgentID_getDouble(const AgentID *aid, const char *param, int32_t index, double *value, int *err);
+
+char *AgentID_getString(const AgentID *aid, const char *param, int32_t index, int *err);
+
+int32_t *AgentID_getInts(const AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+char **AgentID_getStrings(const AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+```
+
+The array getters are `AgentID_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_getDoubles` and `_getStrings`, each returning an array of its item type and storing the length in `*count`.
+
+A scalar getter returns `true` and stores the value in `*value`. When it returns `false`, `*value` is left unchanged. The text and array getters return the value itself, to release with `fjage_free()`.
+
+| Result | Code | Meaning |
+|---|---|---|
+| `true`, or a value | `FJAGE_OK` | The value of the parameter. |
+| `false`, or `NULL` | `FJAGE_OK` | The parameter has no value. |
+| `false`, or `NULL` | `FJAGE_ERR_PARAM_UNAVAILABLE` | The agent does not have the parameter. |
+| `false`, or `NULL` | `FJAGE_ERR_TIMEOUT` | The agent did not answer in time. |
+
+A value of another type than the one asked for gives `FJAGE_ERR_PROTOCOL`.
+
+### Setters
+
+```c
+bool AgentID_setBool(const AgentID *aid, const char *param, int32_t index, bool value, bool *actual, int *err);
+bool AgentID_setInt(const AgentID *aid, const char *param, int32_t index, int32_t value, int32_t *actual, int *err);
+bool AgentID_setLong(const AgentID *aid, const char *param, int32_t index, int64_t value, int64_t *actual, int *err);
+bool AgentID_setDouble(const AgentID *aid, const char *param, int32_t index, double value, double *actual, int *err);
+
+bool AgentID_setString(const AgentID *aid, const char *param, int32_t index, const char *value, int *err);
+
+bool AgentID_setInts(const AgentID *aid, const char *param, int32_t index, const int32_t *values, size_t count, int *err);
+```
+
+The array setters are `AgentID_setBytes`, `_setInts`, `_setLongs`, `_setFloats`, `_setDoubles` and `_setStrings`, each taking an array and its length.
+
+A setter returns `true` if the agent's answer contains the parameter. The value that the agent reports afterwards may differ from the one asked for. A scalar setter stores the reported value in `*actual`, if `actual` is not `NULL`.
+
+```c
+double actual = 0;
+int err = FJAGE_OK;
+if (AgentID_setDouble(amplifier, "gain", 1, 2.5, &actual, &err)) printf("gain is now %g\n", actual);
+else if (err == FJAGE_ERR_PARAM_UNAVAILABLE) printf("the agent has no gain\n");
+```
+
+## Logging
+
+The library logs problems, such as a lost connection or a call that failed, to standard error.
+
+```c
+void setLogLevel(LogLevel level);
+```
+
+The levels are `FJAGE_LOG_OFF`, `FJAGE_LOG_ERROR`, `FJAGE_LOG_WARN`, `FJAGE_LOG_INFO` and `FJAGE_LOG_DEBUG`. The level applies to the whole process, and is `FJAGE_LOG_WARN` until set.
+
+## References
+
+fjåge project (2026a). *fjåge Gateway API specification*. `gateways/Gateways.md` in the fjåge repository. https://github.com/org-arl/fjage/blob/master/gateways/Gateways.md
+
+fjåge project (2026b). *fjåge developer's guide*. https://org-arl.github.io/fjage/

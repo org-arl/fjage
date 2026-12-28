@@ -12,6 +12,7 @@ This folder holds one gateway that is usable from three languages. The gateway i
 | `fjage-derive/` | The macro behind `#[fjage::message]`, used through `fjage` | Nobody directly |
 | `fjage-c/` | The C library `libfjage`, and the C and C++ headers | C and C++ programs |
 | `examples/` | The same seven example programs in `rust/`, `c/` and `cpp/` | Everyone, to learn from |
+| `doc/` | The detailed interface of each language | Everyone, for reference |
 
 A Rust program depends on the `fjage` crate and nothing else. A C or C++ program needs two things from `fjage-c/`: the folder `fjage-c/include/` and the library built in `fjage-c/build/`.
 
@@ -20,7 +21,7 @@ The files a user reads are few:
 - `fjage-c/include/fjage.h` is the whole C interface, with a comment on each function.
 - `fjage-c/include/fjage.hpp` is the whole C++ interface. It is header-only and uses the C library underneath.
 - `fjage-c/include/fjage/messages.h` and `messages.hpp` define the messages that fjåge itself provides, such as `ShellExecReq` and `GetFileReq`. In Rust these are in the module `fjage::messages`.
-- `DESIGN.md` explains why the gateway behaves as it does. It is not needed to use the gateway.
+- `doc/rust.md`, `doc/c.md` and `doc/cpp.md` describe the interface of each language in detail.
 
 `Cargo.toml` and `Cargo.lock` in this folder tie the Rust crates together, and `target/` is where Rust puts what it builds.
 

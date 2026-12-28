@@ -1,0 +1,433 @@
+# fjåge gateway for C++
+
+## Overview
+
+A gateway lets a program that is not a fjåge agent talk to the agents in a running fjåge container. The program connects to the master container over TCP. It can then send messages to agents, receive messages, look up agents by the service they provide, subscribe to topics, and read or change agent parameters.
+
+This document describes the C++ interface: the header `fjage.hpp`, which is used together with the C library `libfjage`. It assumes that the reader knows how fjåge gateways work in general. The behavior that all gateways share is set out in the gateway specification (fjåge project, 2026a), and fjåge itself is described in the developer's guide (fjåge project, 2026b).
+
+The names follow the Groovy gateway: `gw.agentForService()`, `shell.request()`, `shell << msg`. Everything is in the namespace `fjage`.
+
+## Setup
+
+The header needs a C++17 compiler. It has no source files of its own, but it calls the C library, which is built from Rust sources and so needs Rust 1.85 or newer to build.
+
+```sh
+cd fjage-c
+make
+```
+
+This builds `fjage-c/build/libfjage.a` and a shared library next to it. A program is compiled with the include folder and linked with the library:
+
+```sh
+c++ -std=c++17 -Ipath/to/fjage-c/include myprog.cpp path/to/fjage-c/build/libfjage.a -lm -o myprog
+```
+
+Linux needs `-lpthread -ldl` as well.
+
+## Example
+
+```cpp
+#include <fjage.hpp>
+#include <fjage/messages.hpp>
+#include <iostream>
+
+using namespace fjage;
+
+int main() {
+  try {
+
+    Gateway gw("localhost", 5081);
+
+    auto shell = gw.agentForService(Services::SHELL);
+    if (!shell) {
+      std::cout << "no agent provides the shell service\n";
+      return 1;
+    }
+
+    auto language = shell->get<std::string>("language");
+    if (language) std::cout << "the shell speaks " << *language << "\n";
+
+    ShellExecReq req;
+    req.command = "ps";
+
+    auto rsp = shell->request(req, 1000);
+    if (!rsp) std::cout << "no reply in time\n";
+    else if (rsp->perf == Performative::AGREE) std::cout << "command accepted\n";
+    else std::cout << "command not accepted: " << toString(rsp->perf) << "\n";
+
+  } catch (const FjageError &ex) {
+    std::cerr << ex.what() << "\n";
+    return 1;
+  }
+
+  return 0;
+}
+```
+
+More examples are in `examples/cpp`.
+
+## Results
+
+A call that fails throws an exception. The exception classes are listed under Errors.
+
+A call that may have nothing to return gives a `std::optional`. `request()` returns an empty optional if no reply came in time, and `agentForService()` returns an empty optional if no agent provides the service. Neither throws.
+
+`send()`, `subscribe()` and `unsubscribe()` return a `bool` and do not throw for a closed gateway.
+
+Memory is managed by the classes. Nothing is released by hand.
+
+## Gateway
+
+```cpp
+Gateway(const std::string &hostname, int32_t port, const Options &options = Options());
+
+void close();
+AgentID getAgentID() const;
+void setTimeout(int32_t millis);
+void setDirectoryTimeout(int32_t millis);
+void flush();
+```
+
+- The constructor connects to the master container. The first connection is tried once, and the constructor throws `ConnectionFailedError` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
+- `close()` ends the connection and wakes every call that is waiting on the gateway. Those calls, and later ones, throw `GatewayClosedError`. A closed gateway cannot be opened again.
+- The destructor closes the gateway and releases it. No other thread may be using the gateway then.
+- `getAgentID()` is the agent ID of the gateway itself.
+- `setTimeout()` sets the default wait for `request()` and the wait for parameter access. `setDirectoryTimeout()` sets the wait for the lookup calls.
+- `flush()` discards the messages that are waiting to be received.
+
+A `Gateway` can be moved but not copied. One that has been moved from behaves as a closed gateway.
+
+A gateway may be shared between threads. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. A message or an agent ID may be handed to another thread, but not used from two threads at once.
+
+## Options
+
+```cpp
+Options options;
+options.timeout = 500;
+
+Gateway gw("localhost", 5081, options);
+```
+
+A new `Options` holds the defaults.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `queueSize` | `size_t` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
+| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. |
+| `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
+| `reconnectDelay` | `int32_t` | 1000 | Wait between attempts to connect again, in milliseconds. |
+| `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. |
+| `timeout` | `int32_t` | 1000 | Default wait for `request()`, and the wait for parameter access, in milliseconds. |
+| `directoryTimeout` | `int32_t` | 6000 | Wait for the lookup calls, in milliseconds. |
+| `credentials` | `std::optional<std::string>` | empty | Presented to the master container if it asks. |
+| `failFast` | `bool` | `false` | Fail waiting request, parameter and lookup calls as soon as the connection is lost, instead of letting them wait out their timeout. |
+
+## Timeouts
+
+`request()` and the receive calls take a timeout in milliseconds, or one of three named values:
+
+| Value | Meaning |
+|---|---|
+| `Gateway::NON_BLOCKING` | Return at once. |
+| `Gateway::BLOCKING` | Wait until a message arrives or the gateway is closed. |
+| `fjage::DEFAULT_TIMEOUT` | Wait for the gateway's request timeout. |
+
+The timeout may be left out. `request()` then uses the gateway's request timeout, and the receive calls return at once.
+
+Parameter access and the lookup calls take no timeout argument. They use the gateway's request timeout and directory timeout.
+
+## Agent IDs
+
+An `AgentID` names an agent or a topic.
+
+```cpp
+AgentID gw.agent(const std::string &name) const;
+AgentID gw.topic(const std::string &name) const;
+AgentID gw.topicForAgent(const AgentID &agent) const;
+AgentID gw.topicForAgent(const AgentID &agent, const std::string &name) const;
+
+const std::string &aid.getName() const;
+bool aid.isTopic() const;
+std::string aid.toString() const;
+```
+
+- `gw.agent()` names an agent, and `gw.topic()` names a topic.
+- `gw.topicForAgent(agent)` is the topic on which an agent publishes its notifications. With a name, it is the agent's topic of that name.
+- `toString()` is the name, with `#` in front for a topic.
+- Two agent IDs are equal if they have the same name and are both topics or both agents.
+
+An agent ID that comes from a gateway, or from a message that the gateway received, remembers the gateway. It can send, make requests and reach parameters by itself, as shown in the sections below. It may outlive its gateway. Its calls then fail as on a closed gateway.
+
+```cpp
+explicit AgentID(std::string name, bool topic = false);
+```
+
+This constructor builds an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, and its `request()`, `get()` and `set()` throw `std::invalid_argument`.
+
+## Lookup
+
+```cpp
+std::optional<AgentID> gw.agentForService(const std::string &service) const;
+std::vector<AgentID> gw.agentsForService(const std::string &service) const;
+std::vector<AgentID> gw.agents() const;
+std::vector<std::string> gw.services() const;
+bool gw.canLocateAgent(const AgentID &agent) const;
+```
+
+Each asks the master container and waits up to the directory timeout. With no answer in time, the call throws `FjageTimeoutError`.
+
+`canLocateAgent()` tells whether the agent is in the master container, or in any container or gateway connected to it.
+
+The name of the shell service is `Services::SHELL`.
+
+## Messages
+
+Every message class derives from `Message`, which holds the six common fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `messageID` | `std::string` | Unique ID, set when the message is created. |
+| `perf` | `Performative` | The performative. |
+| `recipient` | `std::optional<AgentID>` | The agent or topic the message is for. |
+| `sender` | `std::optional<AgentID>` | Set by the gateway on a received message. |
+| `inReplyTo` | `std::optional<std::string>` | The ID of the message this one answers. |
+| `sentAt` | `int64_t` | Time of sending, in milliseconds, when the container provides it. |
+
+```cpp
+Message();
+explicit Message(Performative perf);
+Message(const AgentID &recipient, Performative perf);
+Message(const Message &request, Performative perf);
+
+virtual const char *getClassName() const;
+```
+
+The last constructor makes a reply to `request`: it is addressed to the sender of `request`, and its `inReplyTo` is set. `getClassName()` gives the fully qualified fjåge class name.
+
+`Performative` is an `enum class` with the values `REQUEST`, `AGREE`, `REFUSE`, `FAILURE`, `INFORM`, `CONFIRM`, `DISCONFIRM`, `QUERY_IF`, `NOT_UNDERSTOOD`, `CFP`, `PROPOSE` and `CANCEL`, and `NONE` for none. `toString(perf)` gives the name as text.
+
+There are three kinds of message.
+
+### fjåge messages
+
+The messages that fjåge itself defines are in `fjage/messages.hpp`: `ShellExecReq`, `GetFileReq`, `GetFileRsp`, `PutFileReq`, `DeleteFileReq`, `ParameterReq` and `ParameterRsp`. Each is a struct whose fields are set after it is created:
+
+```cpp
+GetFileReq req;
+req.filename = "log.txt";
+req.offset = 100;
+```
+
+### Message definitions
+
+A program defines a message class of its own as a struct that derives from `Message`:
+
+```cpp
+struct WeatherForecastReq : Message {
+  std::optional<std::string> city;
+  std::optional<std::string> country;
+  int32_t days = 1;
+
+  FJAGE_MESSAGE(
+      WeatherForecastReq,
+      "org.example.WeatherForecastReq",
+      Performative::REQUEST,
+      city,
+      country,
+      days)
+};
+```
+
+The macro takes the struct, the fully qualified Java class name, the performative that a new message starts with, and the fields to carry. The master container must have the Java or Groovy class of that name. A message can carry up to 32 fields.
+
+- **Field names.** A field is sent under its member name, so the names are those of the Java class.
+- **Field types.** A field is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::optional` of any of these.
+- **Defaults.** A field starts with the value its member is given in the struct.
+- **Absent fields.** An empty `std::optional`, or a `float` or `double` that is `NaN`, is not sent. A field that is missing from a received message keeps its initial value.
+
+A child class derives from its parent and lists only its own fields:
+
+```cpp
+struct DetailedForecastReq : WeatherForecastReq {
+  bool hourly = false;
+
+  FJAGE_CHILD_MESSAGE(
+      DetailedForecastReq,
+      WeatherForecastReq,
+      "org.example.DetailedForecastReq",
+      Performative::REQUEST,
+      hourly)
+};
+```
+
+A caller who asks to receive the parent class then also receives the child class, as a parent. No registration call is needed.
+
+### Generic messages
+
+A `GenericMessage` is a message of any class, with fields that are read and set by name. It needs no definition, and it is what `receive()` gives when no class is asked for.
+
+```cpp
+explicit GenericMessage(Performative perf = Performative::INFORM);
+GenericMessage(const AgentID &recipient, Performative perf);
+GenericMessage(const std::string &className, Performative perf);
+
+template <class T> std::optional<T> get(const std::string &field) const;
+template <class T> GenericMessage &set(const std::string &field, const T &value);
+template <class T> std::optional<T> as() const;
+```
+
+- The first two constructors make a message of the fjåge class `org.arl.fjage.GenericMessage`. The third makes a message of any class that has no C++ class.
+- `get<T>()` gives a field as a `T`, or an empty optional if the field is absent or of another type. `T` is any type that a message field can have.
+- `set()` sets a field, and returns the message so that calls can be chained.
+- `as<T>()` gives the same message as a `T`, or an empty optional if its class is neither `T` nor a child of `T`.
+
+```cpp
+GenericMessage req(station, Performative::REQUEST);
+req.set("city", "London");
+req.set("days", std::vector<int32_t>{1, 2, 3});
+
+auto city = req.get<std::string>("city");
+```
+
+## Sending
+
+```cpp
+bool gw.send(const Message &msg);
+bool aid.send(const Message &msg) const;
+```
+
+`gw.send()` sends the message to the recipient named in it. `aid.send()` sends it to that agent or topic, whatever the message names.
+
+Both return at once. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+
+## Requests
+
+```cpp
+template <class T = GenericMessage>
+std::optional<T> gw.request(const Message &msg, int32_t timeout = DEFAULT_TIMEOUT);
+
+template <class T = GenericMessage>
+std::optional<T> aid.request(const Message &msg, int32_t timeout = DEFAULT_TIMEOUT) const;
+
+std::optional<GenericMessage> aid.operator<<(const Message &msg) const;
+```
+
+A request sends the message and waits for the reply to it. `T` is the class of reply the caller expects. Left out, it is `GenericMessage`, which accepts any class.
+
+- A filled optional is the reply.
+- An empty optional means no reply came in time.
+- `ProtocolError` means a reply came, but of another class than `T`.
+- `std::invalid_argument` means the message has no recipient. Nothing is sent.
+
+`aid << msg` is the same as `aid.request(msg)`, as in Groovy:
+
+```cpp
+auto rsp = *shell << req;
+auto file = shell->request<GetFileRsp>(get);
+```
+
+## Receiving
+
+```cpp
+template <class T = GenericMessage>
+std::optional<T> gw.receive(int32_t timeout = NON_BLOCKING);
+
+template <class T = GenericMessage>
+std::optional<T> gw.receiveReply(const std::string &messageID, int32_t timeout = NON_BLOCKING);
+
+template <class T = GenericMessage>
+std::optional<T> gw.receiveReply(const Message &msg, int32_t timeout = NON_BLOCKING);
+
+template <class T = GenericMessage>
+std::optional<T> gw.receiveIf(const std::function<bool(const T &)> &filter, int32_t timeout = NON_BLOCKING);
+```
+
+- `receive()` takes the next message of any class. `receive<T>()` takes the next message of class `T`, or of a child class of `T`.
+- `receiveReply()` takes the reply to the given message, or to the message with the given ID.
+- `receiveIf()` takes the next message of class `T` that the filter accepts. The filter must not use the gateway.
+
+Each returns an empty optional if no such message arrives in time. Messages that a call does not take stay in the queue for other calls.
+
+```cpp
+auto urgent = gw.receiveIf<StatusNtf>([](const StatusNtf &ntf) { return ntf.level > 2; }, 5000);
+```
+
+A gateway receives messages addressed to its own agent ID, and messages published on the topics it has subscribed to.
+
+## Topics
+
+```cpp
+bool gw.subscribe(const AgentID &topic);
+bool gw.unsubscribe(const AgentID &topic);
+```
+
+Both return `false` only if the gateway is closed. Given the agent ID of an agent, they act on that agent's notification topic.
+
+```cpp
+AgentID news = gw.topic("news");
+gw.subscribe(news);
+
+while (auto msg = gw.receive(1000)) {
+  auto headline = msg->get<std::string>("headline");
+  std::cout << headline.value_or("?") << "\n";
+}
+```
+
+## Parameters
+
+```cpp
+template <class T>
+std::optional<T> aid.get(const std::string &param, int32_t index = NO_INDEX) const;
+
+template <class T>
+std::optional<T> aid.set(const std::string &param, const T &value, int32_t index = NO_INDEX) const;
+```
+
+`T` is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`. The index is given for a parameter that has one, such as `gain` of channel 1.
+
+`get<T>()` reads a parameter. The result is empty only if the parameter has no value.
+
+`set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for. Text given as a string literal comes back as a `std::string`.
+
+```cpp
+auto language = shell.get<std::string>("language");
+auto gain = amplifier.set("gain", 2.5, 1);
+```
+
+| Exception | Meaning |
+|---|---|
+| `ParameterUnavailableError` | The agent's answer does not contain the parameter. |
+| `FjageTimeoutError` | The agent did not answer in time. |
+| `ProtocolError` | The value is not of the type asked for, or the answer is not a parameter response. |
+
+## Errors
+
+Each failure has a class of its own, derived from `fjage::FjageError`, which derives from `std::runtime_error`:
+
+| Exception | Meaning |
+|---|---|
+| `FjageTimeoutError` | A parameter or lookup call got no answer in time. |
+| `ParameterUnavailableError` | The agent's answer does not contain the parameter. |
+| `GatewayClosedError` | The gateway is closed, or was closed while the call was waiting. |
+| `ConnectionFailedError` | The first connection could not be made. |
+| `ConnectionLostError` | The connection was lost for good while the call was waiting, or was lost with `failFast` on. |
+| `ProtocolError` | An answer arrived, but not of the kind expected. |
+
+An argument that cannot be used, such as a request with no recipient or a port number out of range, throws `std::invalid_argument`, which is not a `FjageError`.
+
+## Logging
+
+The library logs problems, such as a lost connection or a call that failed, to standard error.
+
+```cpp
+void setLogLevel(fjage_LogLevel level);
+```
+
+The levels are `FJAGE_LOG_OFF`, `FJAGE_LOG_ERROR`, `FJAGE_LOG_WARN`, `FJAGE_LOG_INFO` and `FJAGE_LOG_DEBUG`. The level applies to the whole process, and is `FJAGE_LOG_WARN` until set.
+
+## References
+
+fjåge project (2026a). *fjåge Gateway API specification*. `gateways/Gateways.md` in the fjåge repository. https://github.com/org-arl/fjage/blob/master/gateways/Gateways.md
+
+fjåge project (2026b). *fjåge developer's guide*. https://org-arl.github.io/fjage/
