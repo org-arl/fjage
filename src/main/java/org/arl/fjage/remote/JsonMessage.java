@@ -92,6 +92,12 @@ public class JsonMessage {
       null, SUPPRESS_ACCESS_CHECKS);
   }
 
+  void applyAgentTypes() {
+    if (agentIDs == null || agentTypes == null || agentTypes.length != agentIDs.length) return;
+    for (int i = 0; i < agentIDs.length; i++)
+      agentIDs[i].setType(agentTypes[i]);
+  }
+
   static JsonMessage createActionRequest(Action action) {
     Objects.requireNonNull(action, "action must not be null");
     final JsonMessage msg = new JsonMessage();

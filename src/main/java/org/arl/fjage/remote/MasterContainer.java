@@ -255,10 +255,7 @@ public class MasterContainer extends RemoteContainer implements ConnectionListen
     }
     querySlaves(slave -> JsonMessage.createActionRequest(Action.AGENTS), rsp -> {
       if (rsp.agentIDs == null) return false;
-      if (rsp.agentTypes != null && rsp.agentTypes.length == rsp.agentIDs.length) {
-        for (int i = 0; i < rsp.agentIDs.length; i++)
-          rsp.agentIDs[i].setType(rsp.agentTypes[i]);
-      }
+      rsp.applyAgentTypes();
       allAgents.addAll(Arrays.asList(rsp.agentIDs));
       return false;
     });

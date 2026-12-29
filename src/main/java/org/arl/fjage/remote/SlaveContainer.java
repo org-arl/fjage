@@ -146,7 +146,13 @@ public class SlaveContainer extends RemoteContainer {
     if (localMaster == null) return false;
     JsonMessage rq = JsonMessage.createActionRequest(Action.AGENTS);
     JsonMessage rsp = localMaster.request(rq, DIRECTORY_QUERY_TIMEOUT);
-    return rsp != null && rsp.agentIDs != null && Arrays.asList(rsp.agentIDs).contains(aid);
+    if (rsp == null) return false;
+    if (rsp.agentIDs != null) return Arrays.asList(rsp.agentIDs).contains(aid);
+    if (rsp.auth == null || rsp.auth) return false;
+    rq = JsonMessage.createActionRequest(Action.CONTAINS_AGENT);
+    rq.agentID = aid;
+    rsp = localMaster.request(rq, DIRECTORY_QUERY_TIMEOUT);
+    return rsp != null && rsp.answer != null && rsp.answer;
   }
 
   @Override
@@ -190,6 +196,7 @@ public class SlaveContainer extends RemoteContainer {
     JsonMessage rsp = localMaster.request(rq, DIRECTORY_QUERY_TIMEOUT);
     if (rsp == null) return null;
     if (rsp.auth != null && !rsp.auth) throw new AuthFailureException();
+    rsp.applyAgentTypes();
     return rsp.agentIDs;
   }
 

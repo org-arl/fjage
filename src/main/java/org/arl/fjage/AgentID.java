@@ -90,6 +90,7 @@ public class AgentID implements Serializable, Comparable<AgentID> {
   public AgentID(AgentID aid, Messenger owner) {
     this.name = aid.name;
     this.isTopic = aid.isTopic;
+    this.type = aid.type;
     this.owner = owner;
   }
 
