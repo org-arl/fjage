@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
 
   /* Parameter access needs an answer, so there a missing answer is an error. */
   int32_t x = 0;
-  if (!AgentID_getInt(nobody, "x", FJAGE_NO_INDEX, &x, &err))
+  if (!AgentID_getInt(nobody, "x", &x, &err))
     printf("parameter of an agent that does not exist: %s\n", name(err));
 
   /* send() only says whether the message was accepted. */

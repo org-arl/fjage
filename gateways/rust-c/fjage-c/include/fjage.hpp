@@ -643,7 +643,7 @@ public:
     if (!handle_)
       throw std::invalid_argument("agent ID " + name_ + ": not from a gateway");
     int err = FJAGE_OK;
-    Map all(fjage_AgentID_getAll(handle_.get(), index, &err));
+    Map all(fjage_AgentID_getAllIndexed(handle_.get(), index, &err));
     detail::check(err, "parameters of " + name_);
     return all;
   }

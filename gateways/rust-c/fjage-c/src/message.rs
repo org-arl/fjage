@@ -1237,7 +1237,7 @@ pub(crate) unsafe fn release_map(map: *mut c_void) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_getAll(
+pub unsafe extern "C" fn fjage_AgentID_getAllIndexed(
     aid: *const CAgentID,
     index: i32,
     err: *mut c_int,

@@ -259,7 +259,7 @@ Only `request()` and the receive calls take a timeout. Parameter access uses the
 
 ### Parameters
 
-`get()` reads a parameter of an agent, and `set()` changes one and gives back the value the agent reports afterwards. Parameters with an index, such as `gain` of channel 1, use the same calls with the index given.
+`get()` reads a parameter of an agent, and `set()` changes one and gives back the value the agent reports afterwards. Parameters with an index, such as `gain` of channel 1, use forms of the same calls that also take the index.
 
 - Rust: `let gain: f64 = agent.get("gain")?;` The type of the variable chooses the type read. `get_all()` reads every parameter.
 - C: one function for each type, such as `AgentID_getDouble()` and `AgentID_setString()`. `AgentID_getAll()` reads every parameter into a `Map`.
@@ -311,7 +311,7 @@ The Rust crate logs through the standard `log` crate, so its messages go to what
 
 ### C names
 
-The C names are short by default: `Gateway`, `AgentID_send`, `Message_getString`. Each is also available with the prefix `fjage_`, as in `fjage_Gateway`. A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header and uses the prefixed names. A few names have no short form, because the short one would be too likely to clash: `fjage_new`, `fjage_free`, `fjage_Options`, `fjage_Options_init` and `fjage_setLogLevel`.
+The C names are short by default: `Gateway`, `AgentID_send`, `Message_getString`. Each is also available with the prefix `fjage_`, as in `fjage_Gateway`. A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header and uses the prefixed names. Some names have no short form, such as `fjage_free`, `fjage_new` and the `FJAGE_ERR_...` codes. The [C guide](doc/c.md#names) lists them, with the reason for each.
 
 ### C memory
 
@@ -320,7 +320,7 @@ C++ and Rust release everything by themselves. In C, the rule is that whatever t
 ```c
 size_t count = 0;
 AgentID **agents = Gateway_agents(gw, &count, NULL);
-char *language = AgentID_getString(shell, "language", FJAGE_NO_INDEX, NULL);
+char *language = AgentID_getString(shell, "language", NULL);
 
 fjage_free(agents);
 fjage_free(language);

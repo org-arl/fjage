@@ -302,25 +302,28 @@ static void test_parameters(Gateway *gw) {
   int32_t i = 0;
   int64_t l = 0;
   double d = 0;
-  CHECK(AgentID_getInt(server, "y", FJAGE_NO_INDEX, &i, NULL) && i == 2);
-  CHECK(AgentID_getLong(server, "y", FJAGE_NO_INDEX, &l, NULL) && l == 2);
-  CHECK(AgentID_getDouble(server, "y", FJAGE_NO_INDEX, &d, NULL) && d == 2.0);
-  CHECK(AgentID_getInt(server, "z", 1, &i, NULL) && i == 4);
-  CHECK(AgentID_getDouble(server, "b", FJAGE_NO_INDEX, &d, NULL) && d == 42.0);
+  CHECK(AgentID_getInt(server, "y", &i, NULL) && i == 2);
+  CHECK(AgentID_getLong(server, "y", &l, NULL) && l == 2);
+  CHECK(AgentID_getDouble(server, "y", &d, NULL) && d == 2.0);
+  CHECK(AgentID_getIndexedInt(server, "z", 1, &i, NULL) && i == 4);
+  CHECK(AgentID_getDouble(server, "b", &d, NULL) && d == 42.0);
 
-  char *s = AgentID_getString(server, "s", FJAGE_NO_INDEX, NULL);
+  char *s = AgentID_getString(server, "s", NULL);
   REQUIRE(s != NULL);
   CHECK(strcmp(s, "xxx") == 0);
   fjage_free(s);
-  s = AgentID_getString(server, "s", 1, NULL);
+  s = AgentID_getIndexedString(server, "s", 1, NULL);
   REQUIRE(s != NULL);
   CHECK(strcmp(s, "yyy") == 0);
   fjage_free(s);
 
   int err = -99;
-  Map *all = AgentID_getAll(server, FJAGE_NO_INDEX, &err);
+  Map *all = AgentID_getAll(server, &err);
   REQUIRE(all != NULL && err == FJAGE_OK);
   CHECK(Map_size(all) >= 3);
+  Map *indexed = AgentID_getAllIndexed(server, 1, &err);
+  CHECK(indexed != NULL && err == FJAGE_OK);
+  fjage_free(indexed);
   const char *y = key_ending(all, "y");
   const char *b = key_ending(all, "b");
   const char *text = key_ending(all, "s");
@@ -345,7 +348,7 @@ static void test_parameters(Gateway *gw) {
   fjage_free(same);
   fjage_free(all);
   fjage_setLogLevel(FJAGE_LOG_OFF);
-  CHECK(AgentID_getAll(NULL, FJAGE_NO_INDEX, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
+  CHECK(AgentID_getAll(NULL, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
   fjage_setLogLevel(FJAGE_LOG_WARN);
 
   Map *inner = new_Map();
@@ -383,53 +386,49 @@ static void test_parameters(Gateway *gw) {
   fjage_free(inner);
 
   int32_t actual = 0;
-  CHECK(AgentID_setInt(server, "z", 1, 42, &actual, NULL) && actual == 42);
-  CHECK(AgentID_getInt(server, "z", 1, &i, NULL) && i == 42);
-  CHECK(AgentID_setInt(server, "z", 1, 4, NULL, NULL));
+  CHECK(AgentID_setIndexedInt(server, "z", 1, 42, &actual, NULL) && actual == 42);
+  CHECK(AgentID_getIndexedInt(server, "z", 1, &i, NULL) && i == 42);
+  CHECK(AgentID_setIndexedInt(server, "z", 1, 4, NULL, NULL));
   double actual_d = 0;
-  CHECK(AgentID_setDouble(server, "b", FJAGE_NO_INDEX, -32.876, &actual_d, NULL) &&
-        actual_d == -32.876);
-  CHECK(AgentID_setDouble(server, "b", FJAGE_NO_INDEX, 42.0, NULL, NULL));
+  CHECK(AgentID_setDouble(server, "b", -32.876, &actual_d, NULL) && actual_d == -32.876);
+  CHECK(AgentID_setDouble(server, "b", 42.0, NULL, NULL));
 
   AgentID *publisher = Gateway_agent(gw, "pub");
   bool tick = true;
-  CHECK(AgentID_setBool(publisher, "tick", FJAGE_NO_INDEX, false, NULL, NULL));
-  CHECK(AgentID_getBool(publisher, "tick", FJAGE_NO_INDEX, &tick, NULL) && !tick);
+  CHECK(AgentID_setBool(publisher, "tick", false, NULL, NULL));
+  CHECK(AgentID_getBool(publisher, "tick", &tick, NULL) && !tick);
   fjage_free(publisher);
 
   fjage_setLogLevel(FJAGE_LOG_ERROR);
   err = 0;
   i = 77;
-  CHECK(!AgentID_getInt(server, "k", FJAGE_NO_INDEX, &i, &err) &&
-        err == FJAGE_ERR_PARAM_UNAVAILABLE && i == 77);
-  CHECK(!AgentID_getInt(server, "s", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_PROTOCOL);
-  CHECK(AgentID_getString(server, "y", FJAGE_NO_INDEX, &err) == NULL && err == FJAGE_ERR_PROTOCOL);
-  CHECK(!AgentID_setInt(server, "k", FJAGE_NO_INDEX, 1, NULL, &err) &&
-        err == FJAGE_ERR_PARAM_UNAVAILABLE);
+  CHECK(!AgentID_getInt(server, "k", &i, &err) && err == FJAGE_ERR_PARAM_UNAVAILABLE && i == 77);
+  CHECK(!AgentID_getInt(server, "s", &i, &err) && err == FJAGE_ERR_PROTOCOL);
+  CHECK(AgentID_getString(server, "y", &err) == NULL && err == FJAGE_ERR_PROTOCOL);
+  CHECK(!AgentID_setInt(server, "k", 1, NULL, &err) && err == FJAGE_ERR_PARAM_UNAVAILABLE);
   size_t count = 7;
-  CHECK(AgentID_getInts(server, "s", FJAGE_NO_INDEX, &count, &err) == NULL && count == 0 &&
+  CHECK(AgentID_getInts(server, "s", &count, &err) == NULL && count == 0 &&
         err == FJAGE_ERR_PROTOCOL);
-  CHECK(!AgentID_getInt(server, NULL, FJAGE_NO_INDEX, &i, &err) &&
-        err == FJAGE_ERR_INVALID_ARGUMENT);
-  CHECK(!AgentID_getInt(NULL, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_INVALID_ARGUMENT);
+  CHECK(!AgentID_getInt(server, NULL, &i, &err) && err == FJAGE_ERR_INVALID_ARGUMENT);
+  CHECK(!AgentID_getInt(NULL, "y", &i, &err) && err == FJAGE_ERR_INVALID_ARGUMENT);
   AgentID *nobody = Gateway_agent(gw, "nobody");
   Gateway_setTimeout(gw, 200);
-  CHECK(!AgentID_getInt(nobody, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_TIMEOUT);
+  CHECK(!AgentID_getInt(nobody, "y", &i, &err) && err == FJAGE_ERR_TIMEOUT);
   Gateway_setTimeout(gw, -5);
-  CHECK(!AgentID_getInt(nobody, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_TIMEOUT);
+  CHECK(!AgentID_getInt(nobody, "y", &i, &err) && err == FJAGE_ERR_TIMEOUT);
   Gateway_setTimeout(gw, -1);
   Gateway_setTimeout(gw, 1000);
   fjage_free(nobody);
   err = -99;
-  CHECK(AgentID_getInt(server, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_OK);
+  CHECK(AgentID_getInt(server, "y", &i, &err) && err == FJAGE_OK);
   fjage_setLogLevel(FJAGE_LOG_WARN);
 
   /* an enum parameter is read as its name, in the form that Java sends for that enum */
   AgentID *modes = Gateway_agent(gw, "mode");
-  char *priority = AgentID_getString(modes, "priority", FJAGE_NO_INDEX, &err);
+  char *priority = AgentID_getString(modes, "priority", &err);
   CHECK(priority != NULL && strcmp(priority, "NORMAL") == 0);
   fjage_free(priority);
-  char *mode = AgentID_getString(modes, "mode", FJAGE_NO_INDEX, &err);
+  char *mode = AgentID_getString(modes, "mode", &err);
   CHECK(mode != NULL && strcmp(mode, Mode_names[Mode_IDLE]) == 0);
   fjage_free(mode);
   fjage_free(modes);
@@ -683,7 +682,7 @@ static void test_between_gateways(Gateway *gw) {
 static void test_topics(Gateway *gw) {
   AgentID *publisher = Gateway_agent(gw, "pub");
   AgentID *topic = Gateway_topic(gw, "test-topic");
-  CHECK(AgentID_setBool(publisher, "tick", FJAGE_NO_INDEX, true, NULL, NULL));
+  CHECK(AgentID_setBool(publisher, "tick", true, NULL, NULL));
   CHECK(Gateway_receive(gw, 1200, NULL) == NULL);
 
   CHECK(Gateway_subscribe(gw, topic));
@@ -700,7 +699,7 @@ static void test_topics(Gateway *gw) {
   sleep_ms(700);
   Gateway_flush(gw);
   CHECK(Gateway_receive(gw, 1200, NULL) == NULL);
-  CHECK(AgentID_setBool(publisher, "tick", FJAGE_NO_INDEX, false, NULL, NULL));
+  CHECK(AgentID_setBool(publisher, "tick", false, NULL, NULL));
   fjage_free(topic);
   fjage_free(publisher);
 }
@@ -733,7 +732,7 @@ static void test_close(void) {
   CHECK(Gateway_request(gw, Message, fjage_new(Message, .recipient = shell), 100, &err) == NULL);
   CHECK(err == FJAGE_ERR_CLOSED);
   int32_t i = 0;
-  CHECK(!AgentID_getInt(shell, "x", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_CLOSED);
+  CHECK(!AgentID_getInt(shell, "x", &i, &err) && err == FJAGE_ERR_CLOSED);
   CHECK(!Gateway_send(gw, fjage_new(Message, .recipient = shell)));
   CHECK(!AgentID_send(shell, fjage_new(Message)));
   CHECK(!Gateway_subscribe(gw, topic));
@@ -745,7 +744,7 @@ static void test_close(void) {
   /* an agent ID outlives its gateway */
   CHECK(strcmp(AgentID_getName(shell), "shell") == 0);
   CHECK(!AgentID_send(shell, fjage_new(Message)));
-  CHECK(!AgentID_getInt(shell, "x", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_ERR_CLOSED);
+  CHECK(!AgentID_getInt(shell, "x", &i, &err) && err == FJAGE_ERR_CLOSED);
   fjage_free(topic);
   fjage_free(shell);
   fjage_free(NULL);

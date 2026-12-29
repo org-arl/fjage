@@ -130,10 +130,26 @@ macro_rules! scalar_parameter {
     };
 }
 
-scalar_parameter!(fjage_AgentID_getBool, fjage_AgentID_setBool, bool);
-scalar_parameter!(fjage_AgentID_getInt, fjage_AgentID_setInt, i32);
-scalar_parameter!(fjage_AgentID_getLong, fjage_AgentID_setLong, i64);
-scalar_parameter!(fjage_AgentID_getDouble, fjage_AgentID_setDouble, f64);
+scalar_parameter!(
+    fjage_AgentID_getIndexedBool,
+    fjage_AgentID_setIndexedBool,
+    bool
+);
+scalar_parameter!(
+    fjage_AgentID_getIndexedInt,
+    fjage_AgentID_setIndexedInt,
+    i32
+);
+scalar_parameter!(
+    fjage_AgentID_getIndexedLong,
+    fjage_AgentID_setIndexedLong,
+    i64
+);
+scalar_parameter!(
+    fjage_AgentID_getIndexedDouble,
+    fjage_AgentID_setIndexedDouble,
+    f64
+);
 
 macro_rules! array_parameter {
     ($get:ident, $set:ident, $t:ty) => {
@@ -182,14 +198,34 @@ macro_rules! array_parameter {
     };
 }
 
-array_parameter!(fjage_AgentID_getBytes, fjage_AgentID_setBytes, u8);
-array_parameter!(fjage_AgentID_getInts, fjage_AgentID_setInts, i32);
-array_parameter!(fjage_AgentID_getLongs, fjage_AgentID_setLongs, i64);
-array_parameter!(fjage_AgentID_getFloats, fjage_AgentID_setFloats, f32);
-array_parameter!(fjage_AgentID_getDoubles, fjage_AgentID_setDoubles, f64);
+array_parameter!(
+    fjage_AgentID_getIndexedBytes,
+    fjage_AgentID_setIndexedBytes,
+    u8
+);
+array_parameter!(
+    fjage_AgentID_getIndexedInts,
+    fjage_AgentID_setIndexedInts,
+    i32
+);
+array_parameter!(
+    fjage_AgentID_getIndexedLongs,
+    fjage_AgentID_setIndexedLongs,
+    i64
+);
+array_parameter!(
+    fjage_AgentID_getIndexedFloats,
+    fjage_AgentID_setIndexedFloats,
+    f32
+);
+array_parameter!(
+    fjage_AgentID_getIndexedDoubles,
+    fjage_AgentID_setIndexedDoubles,
+    f64
+);
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_getString(
+pub unsafe extern "C" fn fjage_AgentID_getIndexedString(
     aid: *const CAgentID,
     param: *const c_char,
     index: i32,
@@ -204,7 +240,7 @@ pub unsafe extern "C" fn fjage_AgentID_getString(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_setString(
+pub unsafe extern "C" fn fjage_AgentID_setIndexedString(
     aid: *const CAgentID,
     param: *const c_char,
     index: i32,
@@ -218,7 +254,7 @@ pub unsafe extern "C" fn fjage_AgentID_setString(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_getStrings(
+pub unsafe extern "C" fn fjage_AgentID_getIndexedStrings(
     aid: *const CAgentID,
     param: *const c_char,
     index: i32,
@@ -240,7 +276,7 @@ pub unsafe extern "C" fn fjage_AgentID_getStrings(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fjage_AgentID_setStrings(
+pub unsafe extern "C" fn fjage_AgentID_setIndexedStrings(
     aid: *const CAgentID,
     param: *const c_char,
     index: i32,

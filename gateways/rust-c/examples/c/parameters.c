@@ -18,37 +18,37 @@ int main(int argc, char **argv) {
   fjage_setLogLevel(FJAGE_LOG_ERROR);
 
   /* There is one getter for each type. */
-  char *language = AgentID_getString(shell, "language", FJAGE_NO_INDEX, NULL);
+  char *language = AgentID_getString(shell, "language", NULL);
   if (language != NULL) printf("language: %s\n", language);
   fjage_free(language);
 
   /* A setter returns true if the agent's answer contains the parameter. */
   int err = FJAGE_OK;
-  if (AgentID_setString(shell, "language", FJAGE_NO_INDEX, "Python", &err))
+  if (AgentID_setString(shell, "language", "Python", &err))
     printf("language was set\n");
   else if (err == FJAGE_ERR_PARAM_UNAVAILABLE)
     printf("not changed: the agent does not report language\n");
 
   /* The error code tells apart a parameter the agent does not have from one with no value. */
   int32_t volume = 0;
-  if (AgentID_getInt(shell, "volume", FJAGE_NO_INDEX, &volume, &err))
+  if (AgentID_getInt(shell, "volume", &volume, &err))
     printf("volume: %d\n", volume);
   else if (err == FJAGE_ERR_PARAM_UNAVAILABLE)
     printf("the shell agent has no parameter named volume\n");
   else if (err == FJAGE_OK) printf("volume has no value\n");
 
-  /* An indexed parameter, such as agent[1].gain, uses the same calls with the index given. */
+  /* An indexed parameter, such as agent[1].gain, uses the Indexed form of the call. */
   double gain = 0;
-  if (AgentID_getDouble(shell, "gain", 1, &gain, &err)) printf("gain 1: %g\n", gain);
+  if (AgentID_getIndexedDouble(shell, "gain", 1, &gain, &err)) printf("gain 1: %g\n", gain);
   else printf("gain 1: error %d\n", err);
 
   /* A scalar setter can also give the value the agent reports after the change. */
   double actual = 0;
-  if (AgentID_setDouble(shell, "gain", 1, 2.5, &actual, &err)) printf("gain 1 is now %g\n", actual);
+  if (AgentID_setIndexedDouble(shell, "gain", 1, 2.5, &actual, &err)) printf("gain 1 is now %g\n", actual);
 
   /* All the parameters at once come as a map. Its keys are the names the agent reports. Most
      are qualified, such as org.arl.fjage.shell.ShellParam.language. */
-  Map *all = AgentID_getAll(shell, FJAGE_NO_INDEX, &err);
+  Map *all = AgentID_getAll(shell, &err);
   if (all != NULL) {
     for (size_t i = 0; i < Map_size(all); i++)
       printf("the agent has %s\n", Map_key(all, i));

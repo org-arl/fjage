@@ -187,7 +187,10 @@ const char *fjage_AgentID_getName(const fjage_AgentID *aid);
 bool fjage_AgentID_isTopic(const fjage_AgentID *aid);
 
 /*
- * Parameters. `index` is FJAGE_NO_INDEX for a plain parameter.
+ * Parameters. Each getter and setter has two forms. fjage_AgentID_getInt()
+ * is for a plain parameter. fjage_AgentID_getIndexedInt() also takes an
+ * index, for a parameter that has one, such as the gain of channel 1. The
+ * indexed forms are declared here, and the plain forms follow them.
  *
  * A getter returns true and stores the value, or returns the value itself
  * for text and arrays. It returns false, or NULL, with FJAGE_OK if the
@@ -200,56 +203,103 @@ bool fjage_AgentID_isTopic(const fjage_AgentID *aid);
  * value the agent reports may differ from the one asked for, and a scalar
  * setter stores it in `*actual` if that is not NULL.
  */
-bool fjage_AgentID_getBool(const fjage_AgentID *aid, const char *param, int32_t index, bool *value,
-                           int *err);
-bool fjage_AgentID_getInt(const fjage_AgentID *aid, const char *param, int32_t index,
-                          int32_t *value, int *err);
-bool fjage_AgentID_getLong(const fjage_AgentID *aid, const char *param, int32_t index,
-                           int64_t *value, int *err);
-bool fjage_AgentID_getDouble(const fjage_AgentID *aid, const char *param, int32_t index,
-                             double *value, int *err);
+bool fjage_AgentID_getIndexedBool(const fjage_AgentID *aid, const char *param, int32_t index,
+                                  bool *value, int *err);
+bool fjage_AgentID_getIndexedInt(const fjage_AgentID *aid, const char *param, int32_t index,
+                                 int32_t *value, int *err);
+bool fjage_AgentID_getIndexedLong(const fjage_AgentID *aid, const char *param, int32_t index,
+                                  int64_t *value, int *err);
+bool fjage_AgentID_getIndexedDouble(const fjage_AgentID *aid, const char *param, int32_t index,
+                                    double *value, int *err);
 
 /* Released with fjage_free(). */
-char *fjage_AgentID_getString(const fjage_AgentID *aid, const char *param, int32_t index, int *err);
+char *fjage_AgentID_getIndexedString(const fjage_AgentID *aid, const char *param, int32_t index,
+                                     int *err);
 
 /* Each returns an array of `*count` items, released with fjage_free(). */
-uint8_t *fjage_AgentID_getBytes(const fjage_AgentID *aid, const char *param, int32_t index,
-                                size_t *count, int *err);
-int32_t *fjage_AgentID_getInts(const fjage_AgentID *aid, const char *param, int32_t index,
-                               size_t *count, int *err);
-int64_t *fjage_AgentID_getLongs(const fjage_AgentID *aid, const char *param, int32_t index,
-                                size_t *count, int *err);
-float *fjage_AgentID_getFloats(const fjage_AgentID *aid, const char *param, int32_t index,
-                               size_t *count, int *err);
-double *fjage_AgentID_getDoubles(const fjage_AgentID *aid, const char *param, int32_t index,
-                                 size_t *count, int *err);
+uint8_t *fjage_AgentID_getIndexedBytes(const fjage_AgentID *aid, const char *param, int32_t index,
+                                       size_t *count, int *err);
+int32_t *fjage_AgentID_getIndexedInts(const fjage_AgentID *aid, const char *param, int32_t index,
+                                      size_t *count, int *err);
+int64_t *fjage_AgentID_getIndexedLongs(const fjage_AgentID *aid, const char *param, int32_t index,
+                                       size_t *count, int *err);
+float *fjage_AgentID_getIndexedFloats(const fjage_AgentID *aid, const char *param, int32_t index,
+                                      size_t *count, int *err);
+double *fjage_AgentID_getIndexedDoubles(const fjage_AgentID *aid, const char *param, int32_t index,
+                                        size_t *count, int *err);
 
 /* Released with fjage_free(). */
-char **fjage_AgentID_getStrings(const fjage_AgentID *aid, const char *param, int32_t index,
-                                size_t *count, int *err);
+char **fjage_AgentID_getIndexedStrings(const fjage_AgentID *aid, const char *param, int32_t index,
+                                       size_t *count, int *err);
 
-bool fjage_AgentID_setBool(const fjage_AgentID *aid, const char *param, int32_t index, bool value,
-                           bool *actual, int *err);
-bool fjage_AgentID_setInt(const fjage_AgentID *aid, const char *param, int32_t index, int32_t value,
-                          int32_t *actual, int *err);
-bool fjage_AgentID_setLong(const fjage_AgentID *aid, const char *param, int32_t index,
-                           int64_t value, int64_t *actual, int *err);
-bool fjage_AgentID_setDouble(const fjage_AgentID *aid, const char *param, int32_t index,
-                             double value, double *actual, int *err);
-bool fjage_AgentID_setString(const fjage_AgentID *aid, const char *param, int32_t index,
-                             const char *value, int *err);
-bool fjage_AgentID_setBytes(const fjage_AgentID *aid, const char *param, int32_t index,
-                            const uint8_t *values, size_t count, int *err);
-bool fjage_AgentID_setInts(const fjage_AgentID *aid, const char *param, int32_t index,
-                           const int32_t *values, size_t count, int *err);
-bool fjage_AgentID_setLongs(const fjage_AgentID *aid, const char *param, int32_t index,
-                            const int64_t *values, size_t count, int *err);
-bool fjage_AgentID_setFloats(const fjage_AgentID *aid, const char *param, int32_t index,
-                             const float *values, size_t count, int *err);
-bool fjage_AgentID_setDoubles(const fjage_AgentID *aid, const char *param, int32_t index,
-                              const double *values, size_t count, int *err);
-bool fjage_AgentID_setStrings(const fjage_AgentID *aid, const char *param, int32_t index,
-                              const fjage_String *values, size_t count, int *err);
+bool fjage_AgentID_setIndexedBool(const fjage_AgentID *aid, const char *param, int32_t index,
+                                  bool value, bool *actual, int *err);
+bool fjage_AgentID_setIndexedInt(const fjage_AgentID *aid, const char *param, int32_t index,
+                                 int32_t value, int32_t *actual, int *err);
+bool fjage_AgentID_setIndexedLong(const fjage_AgentID *aid, const char *param, int32_t index,
+                                  int64_t value, int64_t *actual, int *err);
+bool fjage_AgentID_setIndexedDouble(const fjage_AgentID *aid, const char *param, int32_t index,
+                                    double value, double *actual, int *err);
+bool fjage_AgentID_setIndexedString(const fjage_AgentID *aid, const char *param, int32_t index,
+                                    const char *value, int *err);
+bool fjage_AgentID_setIndexedBytes(const fjage_AgentID *aid, const char *param, int32_t index,
+                                   const uint8_t *values, size_t count, int *err);
+bool fjage_AgentID_setIndexedInts(const fjage_AgentID *aid, const char *param, int32_t index,
+                                  const int32_t *values, size_t count, int *err);
+bool fjage_AgentID_setIndexedLongs(const fjage_AgentID *aid, const char *param, int32_t index,
+                                   const int64_t *values, size_t count, int *err);
+bool fjage_AgentID_setIndexedFloats(const fjage_AgentID *aid, const char *param, int32_t index,
+                                    const float *values, size_t count, int *err);
+bool fjage_AgentID_setIndexedDoubles(const fjage_AgentID *aid, const char *param, int32_t index,
+                                     const double *values, size_t count, int *err);
+bool fjage_AgentID_setIndexedStrings(const fjage_AgentID *aid, const char *param, int32_t index,
+                                     const fjage_String *values, size_t count, int *err);
+
+/* The plain forms. */
+#define fjage_AgentID_getBool(aid, param, value, err)                                              \
+  fjage_AgentID_getIndexedBool((aid), (param), FJAGE_NO_INDEX, (value), (err))
+#define fjage_AgentID_getInt(aid, param, value, err)                                               \
+  fjage_AgentID_getIndexedInt((aid), (param), FJAGE_NO_INDEX, (value), (err))
+#define fjage_AgentID_getLong(aid, param, value, err)                                              \
+  fjage_AgentID_getIndexedLong((aid), (param), FJAGE_NO_INDEX, (value), (err))
+#define fjage_AgentID_getDouble(aid, param, value, err)                                            \
+  fjage_AgentID_getIndexedDouble((aid), (param), FJAGE_NO_INDEX, (value), (err))
+#define fjage_AgentID_getString(aid, param, err)                                                   \
+  fjage_AgentID_getIndexedString((aid), (param), FJAGE_NO_INDEX, (err))
+#define fjage_AgentID_getBytes(aid, param, count, err)                                             \
+  fjage_AgentID_getIndexedBytes((aid), (param), FJAGE_NO_INDEX, (count), (err))
+#define fjage_AgentID_getInts(aid, param, count, err)                                              \
+  fjage_AgentID_getIndexedInts((aid), (param), FJAGE_NO_INDEX, (count), (err))
+#define fjage_AgentID_getLongs(aid, param, count, err)                                             \
+  fjage_AgentID_getIndexedLongs((aid), (param), FJAGE_NO_INDEX, (count), (err))
+#define fjage_AgentID_getFloats(aid, param, count, err)                                            \
+  fjage_AgentID_getIndexedFloats((aid), (param), FJAGE_NO_INDEX, (count), (err))
+#define fjage_AgentID_getDoubles(aid, param, count, err)                                           \
+  fjage_AgentID_getIndexedDoubles((aid), (param), FJAGE_NO_INDEX, (count), (err))
+#define fjage_AgentID_getStrings(aid, param, count, err)                                           \
+  fjage_AgentID_getIndexedStrings((aid), (param), FJAGE_NO_INDEX, (count), (err))
+#define fjage_AgentID_setBool(aid, param, value, actual, err)                                      \
+  fjage_AgentID_setIndexedBool((aid), (param), FJAGE_NO_INDEX, (value), (actual), (err))
+#define fjage_AgentID_setInt(aid, param, value, actual, err)                                       \
+  fjage_AgentID_setIndexedInt((aid), (param), FJAGE_NO_INDEX, (value), (actual), (err))
+#define fjage_AgentID_setLong(aid, param, value, actual, err)                                      \
+  fjage_AgentID_setIndexedLong((aid), (param), FJAGE_NO_INDEX, (value), (actual), (err))
+#define fjage_AgentID_setDouble(aid, param, value, actual, err)                                    \
+  fjage_AgentID_setIndexedDouble((aid), (param), FJAGE_NO_INDEX, (value), (actual), (err))
+#define fjage_AgentID_setString(aid, param, value, err)                                            \
+  fjage_AgentID_setIndexedString((aid), (param), FJAGE_NO_INDEX, (value), (err))
+#define fjage_AgentID_setBytes(aid, param, values, count, err)                                     \
+  fjage_AgentID_setIndexedBytes((aid), (param), FJAGE_NO_INDEX, (values), (count), (err))
+#define fjage_AgentID_setInts(aid, param, values, count, err)                                      \
+  fjage_AgentID_setIndexedInts((aid), (param), FJAGE_NO_INDEX, (values), (count), (err))
+#define fjage_AgentID_setLongs(aid, param, values, count, err)                                     \
+  fjage_AgentID_setIndexedLongs((aid), (param), FJAGE_NO_INDEX, (values), (count), (err))
+#define fjage_AgentID_setFloats(aid, param, values, count, err)                                    \
+  fjage_AgentID_setIndexedFloats((aid), (param), FJAGE_NO_INDEX, (values), (count), (err))
+#define fjage_AgentID_setDoubles(aid, param, values, count, err)                                   \
+  fjage_AgentID_setIndexedDoubles((aid), (param), FJAGE_NO_INDEX, (values), (count), (err))
+#define fjage_AgentID_setStrings(aid, param, values, count, err)                                   \
+  fjage_AgentID_setIndexedStrings((aid), (param), FJAGE_NO_INDEX, (values), (count), (err))
 
 /* ---- Message types ----------------------------------------------------- */
 
@@ -289,7 +339,8 @@ fjage_Map *fjage_new_Map(void);
 fjage_Map *fjage_Map_copy(const fjage_Map *map);
 
 /* All parameters of an agent, or all its indexed parameters at an index. NULL on failure. */
-fjage_Map *fjage_AgentID_getAll(const fjage_AgentID *aid, int32_t index, int *err);
+fjage_Map *fjage_AgentID_getAllIndexed(const fjage_AgentID *aid, int32_t index, int *err);
+#define fjage_AgentID_getAll(aid, err) fjage_AgentID_getAllIndexed((aid), FJAGE_NO_INDEX, (err))
 
 /* Keys are borrowed, and valid until the map is changed or released. */
 size_t fjage_Map_size(const fjage_Map *map);
@@ -982,6 +1033,29 @@ typedef fjage_Message Message;
 #define new_Map fjage_new_Map
 #define Map_copy fjage_Map_copy
 #define AgentID_getAll fjage_AgentID_getAll
+#define AgentID_getAllIndexed fjage_AgentID_getAllIndexed
+#define AgentID_getIndexedBool fjage_AgentID_getIndexedBool
+#define AgentID_getIndexedInt fjage_AgentID_getIndexedInt
+#define AgentID_getIndexedLong fjage_AgentID_getIndexedLong
+#define AgentID_getIndexedDouble fjage_AgentID_getIndexedDouble
+#define AgentID_getIndexedString fjage_AgentID_getIndexedString
+#define AgentID_getIndexedBytes fjage_AgentID_getIndexedBytes
+#define AgentID_getIndexedInts fjage_AgentID_getIndexedInts
+#define AgentID_getIndexedLongs fjage_AgentID_getIndexedLongs
+#define AgentID_getIndexedFloats fjage_AgentID_getIndexedFloats
+#define AgentID_getIndexedDoubles fjage_AgentID_getIndexedDoubles
+#define AgentID_getIndexedStrings fjage_AgentID_getIndexedStrings
+#define AgentID_setIndexedBool fjage_AgentID_setIndexedBool
+#define AgentID_setIndexedInt fjage_AgentID_setIndexedInt
+#define AgentID_setIndexedLong fjage_AgentID_setIndexedLong
+#define AgentID_setIndexedDouble fjage_AgentID_setIndexedDouble
+#define AgentID_setIndexedString fjage_AgentID_setIndexedString
+#define AgentID_setIndexedBytes fjage_AgentID_setIndexedBytes
+#define AgentID_setIndexedInts fjage_AgentID_setIndexedInts
+#define AgentID_setIndexedLongs fjage_AgentID_setIndexedLongs
+#define AgentID_setIndexedFloats fjage_AgentID_setIndexedFloats
+#define AgentID_setIndexedDoubles fjage_AgentID_setIndexedDoubles
+#define AgentID_setIndexedStrings fjage_AgentID_setIndexedStrings
 #define Map_size fjage_Map_size
 #define Map_key fjage_Map_key
 #define Map_getType fjage_Map_getType

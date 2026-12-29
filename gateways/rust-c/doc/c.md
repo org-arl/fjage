@@ -43,7 +43,7 @@ int main(void) {
     return 1;
   }
 
-  char *language = AgentID_getString(shell, "language", FJAGE_NO_INDEX, NULL);
+  char *language = AgentID_getString(shell, "language", NULL);
   if (language != NULL) printf("the shell speaks %s\n", language);
   fjage_free(language);
 
@@ -68,7 +68,25 @@ Every name in the header starts with `fjage_` or `FJAGE_`, as in `fjage_Gateway`
 
 A program whose own names clash with the short ones defines `FJAGE_NO_SHORT_NAMES` before including the header, and uses the prefixed names.
 
-A few names have no short form, because the short one would be too likely to clash: `fjage_new`, `fjage_free`, `fjage_Options`, `fjage_Options_init` and `fjage_setLogLevel`. The constants `FJAGE_OK`, `FJAGE_ERR_...`, `FJAGE_LOG_...` and `FJAGE_NO_INDEX` are always written in full.
+Some names have no short form, each for a reason:
+
+| Name | Reason |
+|---|---|
+| `fjage_free()` | `free` is the C library's function. |
+| `fjage_new()` | `new` is too general a word, and a C++ keyword. `new_ShellExecReq()` and its like are the short forms. |
+| `fjage_Options`, `fjage_Options_init()` | `Options` is a word a program is likely to use for its own settings. |
+| `FJAGE_OK`, `FJAGE_ERR_...` | Short error names are likely to clash with those of other libraries. |
+| `fjage_LogLevel`, `fjage_setLogLevel()`, `FJAGE_LOG_...` | Rarely needed, and `LOG_INFO` and `LOG_DEBUG` belong to `<syslog.h>`. |
+| `fjage_FieldType` and its values, such as `FJAGE_INT32` | Rarely needed, and names such as `BOOL` and `FLOAT` clash with common headers. |
+| `FJAGE_NO_INDEX` | Rarely needed, since the plain parameter calls take no index. |
+| `fjage_String` | Many programs define a type called `String`. The word works inside a field list. |
+| `fjage_MessageHeader`, `fjage_MessageFilter` | Needed only to write a filter for `Gateway_receiveIf()`. |
+| `fjage_MessageType` | Needed only by a library that builds on this one. |
+| `fjage_ShellExecReq_FIELDS` and its like | Needed only to define a child of one of the library's messages. |
+| `FJAGE_MESSAGE`, `FJAGE_CHILD_MESSAGE` | The same macros serve C and C++, and `MESSAGE` alone is too general. |
+| `FJAGE_NO_SHORT_NAMES` | It is the switch for short names. |
+
+Names that end in an underscore, and other names in capitals that are not listed here, are for the library's own macros.
 
 ## Errors
 
@@ -520,20 +538,22 @@ fjage_free(news);
 
 ## Parameters
 
-There is one getter and one setter for each type. `index` is `FJAGE_NO_INDEX` for a plain parameter, or the index for a parameter that has one, such as `gain` of channel 1.
+There is one getter and one setter for each type, and each has two forms. The plain form, such as `AgentID_getInt()`, is for a parameter without an index. The indexed form has `Indexed` in its name, such as `AgentID_getIndexedInt()`, and takes the index after the parameter name, for a parameter that has one, such as `gain` of channel 1. The two forms are otherwise the same, and the lists below show the plain ones.
 
 ### Getters
 
 ```c
-bool AgentID_getBool(const AgentID *aid, const char *param, int32_t index, bool *value, int *err);
-bool AgentID_getInt(const AgentID *aid, const char *param, int32_t index, int32_t *value, int *err);
-bool AgentID_getLong(const AgentID *aid, const char *param, int32_t index, int64_t *value, int *err);
-bool AgentID_getDouble(const AgentID *aid, const char *param, int32_t index, double *value, int *err);
+bool AgentID_getBool(const AgentID *aid, const char *param, bool *value, int *err);
+bool AgentID_getInt(const AgentID *aid, const char *param, int32_t *value, int *err);
+bool AgentID_getLong(const AgentID *aid, const char *param, int64_t *value, int *err);
+bool AgentID_getDouble(const AgentID *aid, const char *param, double *value, int *err);
 
-char *AgentID_getString(const AgentID *aid, const char *param, int32_t index, int *err);
+char *AgentID_getString(const AgentID *aid, const char *param, int *err);
 
-int32_t *AgentID_getInts(const AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
-char **AgentID_getStrings(const AgentID *aid, const char *param, int32_t index, size_t *count, int *err);
+int32_t *AgentID_getInts(const AgentID *aid, const char *param, size_t *count, int *err);
+char **AgentID_getStrings(const AgentID *aid, const char *param, size_t *count, int *err);
+
+bool AgentID_getIndexedInt(const AgentID *aid, const char *param, int32_t index, int32_t *value, int *err);
 ```
 
 The array getters are `AgentID_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_getDoubles` and `_getStrings`, each returning an array of its item type and storing the length in `*count`.
@@ -552,24 +572,27 @@ A value of another type than the one asked for gives `FJAGE_ERR_PROTOCOL`.
 ### All parameters
 
 ```c
-Map *AgentID_getAll(const AgentID *aid, int32_t index, int *err);
+Map *AgentID_getAll(const AgentID *aid, int *err);
+Map *AgentID_getAllIndexed(const AgentID *aid, int32_t index, int *err);
 ```
 
-`AgentID_getAll()` reads every parameter of the agent into a map, or every indexed parameter at `index`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. A getter on this map also accepts the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. Setters and `Map_key()` always use the full name. The map is released with `fjage_free()`. On failure the result is `NULL`, with the codes that the getters use.
+`AgentID_getAll()` reads every parameter of the agent into a map, and `AgentID_getAllIndexed()` every indexed parameter at `index`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. A getter on this map also accepts the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. Setters and `Map_key()` always use the full name. The map is released with `fjage_free()`. On failure the result is `NULL`, with the codes that the getters use.
 
 A parameter whose value is a Java enum is read as text with `AgentID_getString()`, and gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`. It is set with `AgentID_setString()`, if the agent accepts the name as text.
 
 ### Setters
 
 ```c
-bool AgentID_setBool(const AgentID *aid, const char *param, int32_t index, bool value, bool *actual, int *err);
-bool AgentID_setInt(const AgentID *aid, const char *param, int32_t index, int32_t value, int32_t *actual, int *err);
-bool AgentID_setLong(const AgentID *aid, const char *param, int32_t index, int64_t value, int64_t *actual, int *err);
-bool AgentID_setDouble(const AgentID *aid, const char *param, int32_t index, double value, double *actual, int *err);
+bool AgentID_setBool(const AgentID *aid, const char *param, bool value, bool *actual, int *err);
+bool AgentID_setInt(const AgentID *aid, const char *param, int32_t value, int32_t *actual, int *err);
+bool AgentID_setLong(const AgentID *aid, const char *param, int64_t value, int64_t *actual, int *err);
+bool AgentID_setDouble(const AgentID *aid, const char *param, double value, double *actual, int *err);
 
-bool AgentID_setString(const AgentID *aid, const char *param, int32_t index, const char *value, int *err);
+bool AgentID_setString(const AgentID *aid, const char *param, const char *value, int *err);
 
-bool AgentID_setInts(const AgentID *aid, const char *param, int32_t index, const int32_t *values, size_t count, int *err);
+bool AgentID_setInts(const AgentID *aid, const char *param, const int32_t *values, size_t count, int *err);
+
+bool AgentID_setIndexedDouble(const AgentID *aid, const char *param, int32_t index, double value, double *actual, int *err);
 ```
 
 The array setters are `AgentID_setBytes`, `_setInts`, `_setLongs`, `_setFloats`, `_setDoubles` and `_setStrings`, each taking an array and its length.
@@ -579,7 +602,7 @@ A setter returns `true` if the agent's answer contains the parameter. The value 
 ```c
 double actual = 0;
 int err = FJAGE_OK;
-if (AgentID_setDouble(amplifier, "gain", 1, 2.5, &actual, &err)) printf("gain is now %g\n", actual);
+if (AgentID_setIndexedDouble(amplifier, "gain", 1, 2.5, &actual, &err)) printf("gain is now %g\n", actual);
 else if (err == FJAGE_ERR_PARAM_UNAVAILABLE) printf("the agent has no gain\n");
 ```
 
