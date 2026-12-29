@@ -268,6 +268,8 @@ typedef enum {
   FJAGE_STRING_LIST,
   FJAGE_MAP,
   FJAGE_LIST, /* a list of mixed values, which has no getter */
+  /* The rest describe fields of a message struct. fjage_Map_getType() never gives them: by name,
+   * an enum value or an agent ID is a FJAGE_STRING, and an optional value has its plain type. */
   FJAGE_ENUM,
   FJAGE_AGENT_ID,
   FJAGE_MAYBE_BOOL,
@@ -340,8 +342,9 @@ void fjage_Map_setAgentID(fjage_Map *map, const char *key, const fjage_AgentID *
 /*
  * An array of float or double may hold complex numbers. fjage_Map_getFloats()
  * and fjage_Map_getDoubles() then give the real and imaginary part of each
- * number in turn. fjage_Map_setComplex() marks an array that was set that
- * way as complex, or as real again.
+ * number in turn. fjage_Map_setComplex() marks an array of float or double
+ * that was set that way as complex, or as real again. Only an array that is a
+ * field of a message is sent as complex: one inside a map is sent as its parts.
  */
 bool fjage_Map_isComplex(const fjage_Map *map, const char *key);
 void fjage_Map_setComplex(fjage_Map *map, const char *key, bool complex);

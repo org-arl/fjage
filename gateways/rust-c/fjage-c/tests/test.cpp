@@ -362,6 +362,10 @@ static void testParameters(Gateway &gw) {
   CHECK(outer.get<Priority>("priority") == Priority::HIGH);
   CHECK(outer.get<std::string>("priority") == std::string("HIGH"));
   CHECK(!outer.get<Priority>("perf") && !outer.get<Priority>("below"));
+  outer.set("link", AgentID("shell")).set("feed", AgentID("news", true));
+  CHECK(outer.get<AgentID>("link") == AgentID("shell"));
+  CHECK(outer.get<AgentID>("feed") == AgentID("news", true));
+  CHECK(!outer.get<AgentID>("missing"));
   outer.set("small", std::optional<int32_t>());
   CHECK(!outer.contains("small"));
   GenericMessage carrier;

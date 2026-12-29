@@ -619,6 +619,12 @@ static void test_between_gateways(Gateway *gw) {
   Message_setStrings(msg, "strings", names, 2);
   Message_setFloats(msg, "signal", (float[]){1, 2, 3, 4}, 4);
   Message_setComplex(msg, "signal", true);
+  Message_setComplex(msg, "ints", true);
+  CHECK(!Message_isComplex(msg, "ints"));
+  Message_setFloats(msg, "odd", (float[]){1, 2, 3}, 3);
+  Message_setComplex(msg, "odd", true);
+  size_t oddParts = 0;
+  CHECK(Message_isComplex(msg, "odd") && Message_getFloats(msg, "odd", &oddParts) && oddParts == 2);
   int32_t count = 0;
   CHECK(Message_getInt(msg, "count", &count) && count == 7);
   CHECK(Gateway_send(gw, msg));

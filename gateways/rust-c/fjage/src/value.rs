@@ -274,6 +274,17 @@ impl Value {
         matches!(self, Value::ComplexFloats(_) | Value::ComplexDoubles(_))
     }
 
+    /// Whether a complex array lies somewhere inside this map or list.
+    pub(crate) fn holds_complex(&self) -> bool {
+        match self {
+            Value::List(items) => items.iter().any(|v| v.is_complex() || v.holds_complex()),
+            Value::Map(entries) => entries
+                .values()
+                .any(|v| v.is_complex() || v.holds_complex()),
+            _ => false,
+        }
+    }
+
     /// This array of real and imaginary parts in turn as an array of complex numbers.
     pub(crate) fn into_complex(self) -> Result<Value, Value> {
         match &self {

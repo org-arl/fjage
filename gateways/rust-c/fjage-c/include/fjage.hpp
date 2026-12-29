@@ -357,7 +357,12 @@ public:
   bool get(const char *name, T &value) const {
     static_assert(HasNames<T>::value, "an enum value needs toString() and fromString()");
     const char *text = fjage_Map_getString(map_, name);
-    return text != nullptr && fromString(text, value);
+    if (text == nullptr)
+      return false;
+    if (fromString(text, value))
+      return true;
+    fjage_warn_((std::string(name) + " has the unknown enum value " + text).c_str());
+    return false;
   }
   bool get(const char *name, double &value) const {
     return fjage_Map_getDouble(map_, name, &value);
@@ -417,6 +422,19 @@ public:
 
   bool get(const char *name, Map &value) const;
   bool get(const char *name, std::optional<AgentID> &value) const;
+
+  /* A value by name, or empty if it is absent or of another type. */
+  template <class T> std::optional<T> find(const char *name) const {
+    std::optional<T> found;
+    if constexpr (std::is_default_constructible_v<T>) {
+      T value{};
+      if (get(name, value))
+        found = std::move(value);
+    } else {
+      get(name, found);
+    }
+    return found;
+  }
 
   /* Reads a field of a received message, where a field that did not arrive is unset. */
   template <class T> void received(const char *name, T &value) const {
@@ -531,10 +549,7 @@ public:
   template <class T> std::optional<T> get(const std::string &key) const {
     static_assert(!detail::IsOptional<T>::value,
                   "ask for the value type; the result is already optional");
-    T value{};
-    if (!detail::Reader(handle_.get()).get(key.c_str(), value))
-      return std::nullopt;
-    return value;
+    return detail::Reader(handle_.get()).find<T>(key.c_str());
   }
 
   template <class T> Map &set(const std::string &key, const T &value) {
@@ -770,10 +785,7 @@ public:
   template <class T> std::optional<T> get(const std::string &field) const {
     static_assert(!detail::IsOptional<T>::value,
                   "ask for the value type; the result is already optional");
-    T value{};
-    if (!detail::Reader(handle_.get()).get(field.c_str(), value))
-      return std::nullopt;
-    return value;
+    return detail::Reader(handle_.get()).find<T>(field.c_str());
   }
 
   template <class T> GenericMessage &set(const std::string &field, const T &value) {

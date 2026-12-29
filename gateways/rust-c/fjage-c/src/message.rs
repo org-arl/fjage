@@ -308,6 +308,14 @@ fn paired<T: Copy>(parts: &[T]) -> Vec<Complex<T>> {
         .collect()
 }
 
+fn whole_pairs<T>(key: &str, mut parts: Vec<T>, complex: bool) -> Vec<T> {
+    if complex && parts.len() % PARTS != 0 {
+        log::warn!("{key} has an odd number of parts, so the last one is dropped");
+        parts.pop();
+    }
+    parts
+}
+
 fn interleaved<T: Copy>(values: &[Complex<T>]) -> Vec<T> {
     values.iter().flat_map(|z| [z.re, z.im]).collect()
 }
@@ -647,7 +655,7 @@ unsafe fn to_struct(generic: GenericMessage, ty: &CType) -> *mut CCommon {
         };
         if !unsafe { write_field(block, field, value, &generic, &mut keep) } {
             log::warn!(
-                "field {name} of {} has an unexpected value, leaving it unset",
+                "field {name} of {} has an unexpected value, which is ignored",
                 generic.class_name()
             );
             unsafe { clear_field(block, field) };
@@ -1496,15 +1504,15 @@ pub unsafe extern "C" fn fjage_Map_setComplex(map: *mut CMap, key: *const c_char
             return;
         };
         let changed = match unsafe { map.value(key) } {
-            Some(value @ (Value::Floats(_) | Value::ComplexFloats(_))) => {
-                f32::parts(&value).map(|(parts, _)| f32::joined(parts, complex))
-            }
-            Some(value) => f64::parts(&value).map(|(parts, _)| f64::joined(parts, complex)),
-            None => None,
+            Some(value @ (Value::Floats(_) | Value::ComplexFloats(_))) => f32::parts(&value)
+                .map(|(parts, _)| f32::joined(whole_pairs(key, parts, complex), complex)),
+            Some(value @ (Value::Doubles(_) | Value::ComplexDoubles(_))) => f64::parts(&value)
+                .map(|(parts, _)| f64::joined(whole_pairs(key, parts, complex), complex)),
+            _ => None,
         };
         match changed {
             Some(value) => unsafe { map.set(key, Some(value)) },
-            None => log::warn!("{key} is not an array of numbers, so it cannot be complex"),
+            None => log::warn!("{key} is not an array of float or double, so it cannot be complex"),
         }
     })
 }

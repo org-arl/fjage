@@ -224,6 +224,10 @@ impl GenericMessage {
             }
             if value.is_complex() {
                 data.insert(format!("{key}{COMPLEX_MARKER}"), Json::Bool(true));
+            } else if value.holds_complex() {
+                log::warn!(
+                    "field {key} holds a complex array inside a map or list, which is sent as its real and imaginary parts in turn"
+                );
             }
         }
         data.insert("msgID".into(), Json::String(self.message_id.clone()));
@@ -339,7 +343,7 @@ pub fn is_class_or_child(class_name: &str, wanted: &str) -> bool {
 
 #[doc(hidden)]
 pub fn field_mismatch(class_name: &str, field: &str) {
-    log::warn!("field {field} of {class_name} has an unexpected value, leaving it unset");
+    log::warn!("field {field} of {class_name} has an unexpected value, which is ignored");
 }
 
 #[cfg(test)]
@@ -368,6 +372,16 @@ mod tests {
         assert_eq!(msg.get("txTime"), Some(&Value::Int(3329986666)));
         assert_eq!(msg.get("type"), Some(&Value::Int(1)));
         assert_eq!(msg.get("extra"), None);
+    }
+
+    #[test]
+    fn finds_a_complex_array_inside_a_map() {
+        let complex = Value::ComplexFloats(vec![Complex::new(1.0, 2.0)]);
+        assert!(!complex.holds_complex());
+        let map = Value::Map([("signal".to_string(), complex)].into());
+        assert!(map.holds_complex());
+        assert!(Value::List(vec![map]).holds_complex());
+        assert!(!Value::List(vec![Value::Floats(vec![1.0])]).holds_complex());
     }
 
     #[test]

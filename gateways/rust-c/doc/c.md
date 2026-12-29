@@ -297,7 +297,7 @@ The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)
   static const char *const Priority_names[] = {NULL, "NORMAL", "HIGH"};
   ```
 
-  A received name that is not in the array is logged, and the field is unset.
+  A received name that is not in the array is logged, and the field is unset. If the array has no `NULL` name, the field cannot be unset and has its default.
 - **Optional values.** `MaybeBool`, `MaybeInt` and `MaybeLong` hold a Java `Boolean`, `Integer` or `Long`, which may have no value. Each is a small struct with two members, `isSet` and `value`. `SomeBool()`, `SomeInt()` and `SomeLong()` make one that is set, and `UnsetBool()`, `UnsetInt()` and `UnsetLong()` make one that is unset. `Some(x, fallback)` gives the value of `x`, or `fallback` if `x` is unset:
 
   ```c
@@ -419,7 +419,7 @@ void Map_setComplex(Map *map, const char *key, bool complex);
 
 The array getters are `Map_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_getDoubles` and `_getStrings`. There is a setter for each getter, with `set` in place of `get`.
 
-- `Map_isComplex()` tells whether an array of float or double holds complex numbers. `Map_getFloats()` and `Map_getDoubles()` then give the real and imaginary part of each number in turn, and count those parts. To set a complex array, set the parts with `Map_setFloats()` or `Map_setDoubles()` and then call `Map_setComplex()` with `true`.
+- `Map_isComplex()` tells whether an array of float or double holds complex numbers. `Map_getFloats()` and `Map_getDoubles()` then give the real and imaginary part of each number in turn, and count those parts. To set a complex array, set the parts with `Map_setFloats()` or `Map_setDoubles()` and then call `Map_setComplex()` with `true`. The array must be of float or double and have an even number of parts. Only an array that is a field of a message is sent as complex: one inside a map is sent as its parts in turn, and a warning is logged.
 - A getter returns `false`, or `NULL`, if the value is absent or of another type. A number is read as any number type that can hold it.
 - Text, arrays, maps and keys that a map returns are borrowed, and valid until the map is changed or released.
 - A setter copies what it is given. Setting text, an array or a map to `NULL` removes the value.
