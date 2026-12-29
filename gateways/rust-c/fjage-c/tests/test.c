@@ -335,7 +335,7 @@ static void test_shell(Gateway *gw) {
   fjage_free(file);
 
   /* a typed reply can also be taken as any message and turned into its struct */
-  rsp = AgentID_request(shell, Message, new_GetFileReq(.filename = "/tmp"), 5000, NULL);
+  rsp = AgentID_request(shell, Message, new_GetFileReq(.filename = temp_dir()), 5000, NULL);
   REQUIRE(rsp != NULL);
   GetFileRsp *listing = Message_as(GetFileRsp, rsp);
   REQUIRE(listing != NULL);

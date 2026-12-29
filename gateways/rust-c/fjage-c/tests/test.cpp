@@ -357,7 +357,12 @@ static void testParameters(Gateway &gw) {
   CHECK(copy.size() == 2 &&
         copy.get<std::vector<double>>("fix") == std::vector<double>({1.5, 2.5}));
   outer.set("wide", 5000000000L).set("small", static_cast<unsigned short>(7));
-  CHECK(outer.get<long>("wide") == 5000000000L && outer.get<long long>("wide") == 5000000000LL);
+  CHECK(outer.get<long long>("wide") == 5000000000LL);
+  /* long is 64 bits on Linux and macOS, and 32 bits on Windows, where the value does not fit */
+  if (sizeof(long) == 8)
+    CHECK(outer.get<long>("wide") == static_cast<long>(5000000000LL));
+  else
+    CHECK(!outer.get<long>("wide"));
   CHECK(outer.get<unsigned short>("small") == 7 && outer.get<long>("small") == 7);
   CHECK(!outer.get<int16_t>("wide") && !outer.get<uint32_t>("wide") && !outer.get<int32_t>("wide"));
   outer.set("below", -1).set("perf", Performative::AGREE).set("priority", Priority::HIGH);
