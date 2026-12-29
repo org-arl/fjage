@@ -694,7 +694,7 @@ unsafe fn owner<'a>(hdr: *const CHeader) -> Option<&'a mut Owned> {
 }
 
 /// Reads a message struct. Gives the message an ID if it has none.
-unsafe fn from_struct(hdr: *mut CHeader) -> Option<GenericMessage> {
+pub(crate) unsafe fn from_struct(hdr: *mut CHeader) -> Option<GenericMessage> {
     if hdr.is_null() {
         log::error!("message is NULL");
         return None;

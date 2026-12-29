@@ -1,6 +1,6 @@
 //! Tests of `fjage_c::handles`, written as a library that builds on `fjage-c` would use it.
 
-use fjage::{AgentID, FjageError, GenericMessage, Options, Performative};
+use fjage::{AgentID, FjageError, GenericMessage, Message, Options, Performative};
 use fjage_c::handles::{self, CAgentID, COptions, CType, fjage_free};
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::{MaybeUninit, offset_of};
@@ -115,6 +115,30 @@ fn a_message_becomes_a_typed_struct() {
 
     let other = GenericMessage::new("org.example.OtherNtf", Performative::Inform);
     assert!(unsafe { handles::message_to_c(other, kind) }.is_null());
+}
+
+#[test]
+fn a_struct_becomes_a_message() {
+    let mut ntf = MaybeUninit::<CountNtf>::zeroed();
+    let ntf = unsafe {
+        (*ntf.as_mut_ptr()).common.type_ = count_ntf_type();
+        (*ntf.as_mut_ptr()).count = 9;
+        ntf.assume_init_mut()
+    };
+
+    let msg = unsafe { handles::message_from_c(ntf as *mut CountNtf as *mut c_void) }.unwrap();
+    assert_eq!(msg.class_name(), "org.example.CountNtf");
+    assert_eq!(msg.get_as::<i32>("count"), Some(9));
+    assert!(!msg.message_id.is_empty());
+    assert_eq!(
+        unsafe { CStr::from_ptr(ntf.common.message_id) }.to_str(),
+        Ok(msg.message_id.as_str())
+    );
+
+    let again = unsafe { handles::message_from_c(ntf as *mut CountNtf as *mut c_void) }.unwrap();
+    assert_eq!(again.message_id, msg.message_id);
+
+    assert!(unsafe { handles::message_from_c(std::ptr::null_mut()) }.is_none());
 }
 
 #[test]

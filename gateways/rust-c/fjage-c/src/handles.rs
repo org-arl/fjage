@@ -67,6 +67,19 @@ pub unsafe fn message_to_c(msg: GenericMessage, kind: *const CType) -> *mut c_vo
     unsafe { message::handed_struct(msg, kind) }
 }
 
+/// The message in a message struct, or `None` for a null pointer or for
+/// something that is not a message. The struct is read as the send functions
+/// of `fjage.h` read it: if it has no message ID, it is given one.
+///
+/// # Safety
+///
+/// `msg` must be null or point to a message struct of a type defined with the
+/// macros of `fjage.h` or `fjage.hpp`.
+pub unsafe fn message_from_c(msg: *mut c_void) -> Option<GenericMessage> {
+    logging::init();
+    unsafe { message::from_struct(msg as *mut message::CHeader) }
+}
+
 /// The options in a `fjage_Options`, or the defaults for a null pointer.
 ///
 /// # Safety

@@ -738,6 +738,18 @@ static void testNative(Gateway &gw) {
   CHECK(got->id == 42);
   CHECK(!native::takeMessage<SendMsgRsp>(nullptr));
 
+  SendMsgRsp lent;
+  lent.id = 43;
+  lent.recipient = gw.getAgentID();
+  {
+    native::MessageStruct fields(lent, handle);
+    REQUIRE(fields.get() != nullptr);
+    CHECK(fjage_Gateway_send_(handle, fields.get()));
+  }
+  auto back = gw.receive<SendMsgRsp>(2000);
+  REQUIRE(back);
+  CHECK(back->id == 43);
+
   native::check(FJAGE_OK, "nothing");
   THROWS(FjageTimeoutError, native::check(FJAGE_ERR_TIMEOUT, "waiting"));
   THROWS(GatewayClosedError, native::check(FJAGE_ERR_CLOSED, "waiting"));

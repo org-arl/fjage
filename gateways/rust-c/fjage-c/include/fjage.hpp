@@ -1315,6 +1315,20 @@ template <class T = GenericMessage> std::optional<T> takeMessage(void *msg) {
   return detail::Access::take<T>(msg);
 }
 
+/* The library's struct for a message, for the length of a call to a C function. The struct points
+ * into the message, so it is valid only while this object and the unchanged message both live.
+ * `gw` is used only for a recipient that is not from a gateway, which is left out without it. */
+class MessageStruct {
+public:
+  explicit MessageStruct(const Message &msg, fjage_Gateway *gw = nullptr) : out_(msg, gw) {}
+
+  /* Null if the struct could not be made. */
+  fjage_MessageHeader *get() const { return out_.get(); }
+
+private:
+  detail::Outgoing out_;
+};
+
 /* Does nothing for FJAGE_OK. For any other code, throws the exception that the gateway throws for
  * it, with `what` at the start of its text. */
 inline void check(int err, const std::string &what) {

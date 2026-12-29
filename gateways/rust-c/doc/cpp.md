@@ -486,11 +486,18 @@ namespace fjage::native {
   Gateway borrowGateway(fjage_Gateway *handle);
   template <class T = GenericMessage> std::optional<T> takeMessage(void *msg);
   void check(int err, const std::string &what);
+
+  class MessageStruct {
+  public:
+    explicit MessageStruct(const Message &msg, fjage_Gateway *gw = nullptr);
+    fjage_MessageHeader *get() const;
+  };
 }
 ```
 
 - `borrowGateway()` gives a `Gateway` for a handle that is owned elsewhere. It neither closes the connection nor releases the handle when it goes out of scope, and it must not be used once the owner has released the handle. `close()` on it does close the connection.
 - `takeMessage<T>()` gives a `T` from a library message and releases that message. It is empty for a null pointer. The C function that produced the message must have been given the type of the class, `T::fjageType()`, which every message class has as a public static function.
+- `MessageStruct` gives the library's struct for a message, to pass to a C function for the length of one call. The struct points into the message, so it is valid only while the `MessageStruct` and the message both live, and the message must not change in between. `get()` gives the struct, or a null pointer if it could not be made. The gateway handle is needed only when the recipient of the message is an agent ID that did not come from a gateway; without the handle, such a recipient is left out.
 - `check()` does nothing for `FJAGE_OK`. For any other code it throws the exception that the gateway throws for it (see [Errors](#errors)), with `what` at the start of its text.
 
 For an agent ID, the functions of `fjage.h` are enough. To make an `AgentID` from a `fjage_AgentID *`, read `fjage_AgentID_getName()` and `fjage_AgentID_isTopic()` and ask the gateway for that agent or topic with `agent()` or `topic()`. To get a handle for an `AgentID`, call `fjage_Gateway_agent()` or `fjage_Gateway_topic()` with its name, and release the result with `fjage_free()`.

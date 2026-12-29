@@ -635,6 +635,7 @@ pub fn borrowed_gateway(gw: &Gateway) -> *mut CGateway;
 pub fn agent_id_to_c(aid: AgentID) -> *mut CAgentID;
 pub unsafe fn agent_id_from_c<'a>(handle: *const CAgentID) -> Option<&'a AgentID>;
 pub unsafe fn message_to_c(msg: GenericMessage, kind: *const CType) -> *mut c_void;
+pub unsafe fn message_from_c(msg: *mut c_void) -> Option<GenericMessage>;
 pub unsafe fn options_from_c(options: *const COptions) -> fjage::Result<Options>;
 pub fn error_code(e: &FjageError) -> c_int;
 pub fn hand_out<T: Send + 'static>(object: Box<T>) -> *mut T;
@@ -647,6 +648,7 @@ pub unsafe extern "C" fn fjage_free(ptr: *mut c_void);
 - `borrowed_gateway()` gives a `Gateway *` for a gateway that the library owns in Rust. The handle shares the connection, so every gateway function of `fjage.h` works on it. Releasing it with `fjage_free()` does not close the connection, but `Gateway_close()` on it does. Once the owner has closed the gateway, calls on the handle fail with `FJAGE_ERR_CLOSED`.
 - `agent_id_to_c()` gives an `AgentID *` that the program releases with `fjage_free()`. `agent_id_from_c()` gives the Rust agent ID behind a handle, or `None` for `NULL`.
 - `message_to_c()` gives the struct of the given message type, as `Gateway_receiveByType()` does, for the program to release with `fjage_free()`. It gives `NULL` if the message is not of that type's class or of a child of it. A typed Rust message becomes a `GenericMessage` with `encode()`.
+- `message_from_c()` gives the message in a struct that the program built or received, read as `Gateway_send()` reads it: a struct without a message ID is given one. The struct stays the program's, and the result is a copy. It gives `None` for `NULL` or for something that is not a message.
 - `options_from_c()` reads an `Options` struct, and gives the defaults for `NULL`.
 - `error_code()` gives the `FJAGE_ERR_...` code of an error.
 - `hand_out()` hands an object of the library's own to the program, which releases it with `fjage_free()`. That drops the object. Its `Drop` may itself call `fjage_free()`, for example to release a borrowed gateway handle that it holds.
