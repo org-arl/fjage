@@ -9,19 +9,71 @@ on:
 permissions:
   contents: read
 
+# Each group of tests is a job of its own, so that the groups run side by side and a failure in
+# one does not hide the others. The core tests and the gateways that are compiled for the system
+# run on every system. The JavaScript and Python gateways are the same on every system, so they
+# run on one.
 jobs:
-  build:
+  core:
+    name: Core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ['3.10']
-        node-version: [24.x]
         os: [ubuntu-latest, windows-latest]
-        include:
-          - python-version: '3.15'
-            node-version: 24.x
-            os: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Setup JDK 1.8
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 8
+    - name: Setup Node.js 24.x
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24.x
+        cache: npm
+        cache-dependency-path: gateways/js/package-lock.json
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v6
+    - name: Test with Gradle
+      run: ./gradlew -i test encodingTest -PskipGatewayTests -x setupPyVenv
+
+  javascript:
+    name: JavaScript gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Setup JDK 1.8
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 8
+    - name: Setup Node.js 24.x
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24.x
+        cache: npm
+        cache-dependency-path: gateways/js/package-lock.json
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v6
+    - name: Test with Gradle
+      run: ./gradlew -i test --tests '*fjagejsTest*' -x setupPyVenv
+
+  python:
+    name: Python gateway (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.15']
     steps:
     - uses: actions/checkout@v7
       with:
@@ -37,12 +89,28 @@ jobs:
         python-version: ${{ matrix.python-version }}
         cache: pip
         cache-dependency-path: gateways/python/pyproject.toml
-    - name: Setup Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v7
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v6
+    - name: Test with Gradle
+      run: ./gradlew -i test --tests '*fjagepyTest*' -x buildjs
+
+  c:
+    name: C gateway (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+    - uses: actions/checkout@v7
       with:
-        node-version: ${{ matrix.node-version }}
-        cache: npm
-        cache-dependency-path: gateways/js/package-lock.json
+        persist-credentials: false
+    - name: Setup JDK 1.8
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 8
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v6
     # Runs before Gradle, so that a problem in another test does not hide the result. fjagecTest runs the other C tests.
@@ -54,4 +122,26 @@ jobs:
         cmake --build gateways/c/build --config Release --target test_connection
         ./gateways/c/test_connection.exe
     - name: Test with Gradle
-      run: ./gradlew -i test encodingTest
+      run: ./gradlew -i test --tests '*fjagecTest*' -x buildjs -x setupPyVenv
+
+  rust:
+    name: Rust, C and C++ gateway (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Setup JDK 1.8
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 8
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v6
+    - name: Test with Gradle
+      run: ./gradlew -i test --tests '*fjagersTest*' -x buildjs -x setupPyVenv

@@ -190,6 +190,10 @@ tasks.withType(Test).configureEach {
 test {
   dependsOn 'buildjs', 'setupPyVenv'
   exclude '**/loadtest/**'     // multi-container load tests run on demand via the loadTest task
+  // CI runs each gateway's test in a job of its own, and the rest with -PskipGatewayTests
+  if (project.hasProperty('skipGatewayTests')) {
+    exclude '**/fjagecTest*', '**/fjagejsTest*', '**/fjagepyTest*', '**/fjagersTest*'
+  }
   doFirst {
     // run fjagepy tests with the venv python
     if (pyvenvPython.exists()) environment 'PYTHON', pyvenvPython.path
