@@ -94,7 +94,7 @@ A master container may classify a connection presenting exactly one `gateway-`-p
 - The gateway agent's name is included in the master's directory listings from the cached classification, so it remains visible to other agents.
 - Gateway agents must not register services; the master will not route service queries to gateway connections, so any services registered by a gateway agent would not be discoverable.
 
-If a gateway's agent name collides with an existing agent known to the master, the master sends `action: shutdown` on that connection and closes it. A compliant gateway must terminate on receiving `shutdown` and must not reconnect with the same agent name. The master logs a warning identifying the collision.
+If a gateway's agent name collides with an existing agent known to the master, the master sends `action: shutdown` on that connection and closes it. If the name is that of another gateway connection, the master treats the new connection as the same gateway reconnecting: it sends `action: shutdown` on the older connection and closes that one instead. A compliant gateway must terminate on receiving `shutdown` and must not reconnect with the same agent name. The master logs a warning identifying the collision.
 
 ### `Gateway()` :: String hostname, Int port, (String settings) -> Gateway
 
