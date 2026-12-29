@@ -230,6 +230,18 @@ static void test_failed_open(void) {
 #endif
 }
 
+static void test_names(void) {
+  master_t m[20];
+  int same = 0;
+  for (int i = 0; i < 20; i++) {
+    m[i] = connect_gateway();
+    for (int j = 0; j < i; j++)
+      if (!strcmp(fjage_get_agent_id(m[i].gw), fjage_get_agent_id(m[j].gw))) same++;
+  }
+  test_assert("open (different names)", same == 0);
+  for (int i = 0; i < 20; i++) disconnect_gateway(&m[i]);
+}
+
 static void test_keepalive(void) {
   master_t m = connect_gateway();
   master_send(&m, ALIVE);
@@ -768,6 +780,7 @@ static const struct {
   void (*fn)(void);
 } tests[] = {
   { "open",       test_failed_open },
+  { "names",      test_names },
   { "keepalive",  test_keepalive },
   { "receive",    test_receive_now },
   { "forever",    test_receive_forever },

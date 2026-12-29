@@ -8,6 +8,10 @@ for full license details.
 
 ******************************************************************************/
 
+#ifdef _WIN32
+#define _CRT_RAND_S     // for rand_s()
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -136,6 +140,30 @@ static void generate_uuid7(char *uuid){
              uuid_bytes[8], uuid_bytes[9], uuid_bytes[10], uuid_bytes[11],
              uuid_bytes[12], uuid_bytes[13], uuid_bytes[14], uuid_bytes[15]);
   }
+
+// Get a random number from the operating system. rand() depends on its seed, and has only 15 bits on Windows.
+static unsigned int os_random(void) {
+  unsigned int r;
+#ifdef _WIN32
+  if (rand_s(&r) == 0) return r;
+#else
+  int fd = open("/dev/urandom", O_RDONLY);
+  if (fd >= 0) {
+    int n = read(fd, &r, sizeof(r));
+    close(fd);
+    if (n == sizeof(r)) return r;
+  }
+#endif
+  return (unsigned int)get_mono_ms();
+}
+
+// Create a name for a gateway that no other gateway is likely to have, and seed rand() for message IDs.
+static fjage_aid_t create_gateway_aid(void) {
+  char s[32];
+  sprintf(s, "gateway-%08x", os_random());
+  srand(os_random());
+  return fjage_aid_create(s);
+}
 
 static void close_fd(int fd) {
 #ifdef _WIN32
@@ -828,10 +856,7 @@ fjage_gw_t fjage_tcp_open(const char* hostname, int port) {
 #else
   fgw->intr = 0;
 #endif
-  srand(get_time_ms());
-  char s[64];
-  sprintf(s, "gateway-%08x", rand());
-  fgw->aid = fjage_aid_create(s);
+  fgw->aid = create_gateway_aid();
   fgw->head = 0;
   update_watch(fgw);
   return fgw;
@@ -899,10 +924,7 @@ fjage_gw_t fjage_rs232_open(const char* devname, int baud, const char* settings)
 #else
   fgw->intr = 0;
 #endif
-  srand(get_time_ms());
-  char s[64];
-  sprintf(s, "gateway-%08x", rand());
-  fgw->aid = fjage_aid_create(s);
+  fgw->aid = create_gateway_aid();
   fgw->head = 0;
   return fgw;
 }

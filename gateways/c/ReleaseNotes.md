@@ -24,6 +24,7 @@ The C gateway has no version number of its own and is not published as a separat
 ### Fixed
 
 - The gateway replies to the master container's alive messages, so a gateway that only listens is no longer dropped after 60 to 75 s. The application must still call a function that uses the connection at least once every 60 s.
+- Gateway names are random. They were based on the time in milliseconds, with at most 1000 different names, so two gateways could get the same one.
 - `fjage_receive()` no longer uses 100% of a CPU core when the connection is lost.
 - `fjage.dll` exports its functions on Windows. Link to its import library, `fjage_dll.lib`, to use it. `fjage.lib` is still the static library.
 - `fjage_tcp_open()` no longer calls the C runtime's `close()` on a socket on Windows when it fails.
