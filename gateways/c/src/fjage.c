@@ -326,6 +326,7 @@ typedef struct {
   int sockfd;         // -1 if not connected
   conn_state_t state;
   bool reconnect;
+  bool shut_down;     // by the master container, so never reconnect
   struct sockaddr_in addr;  // address to reconnect to, TCP only
   int64_t last_attempt;     // time of last attempt to reconnect
   int64_t last_read;  // last time we checked for incoming data
@@ -439,7 +440,7 @@ static int poll_data(_fjage_gw_t* fgw, int64_t timeout) {
       continue;
     }
   #ifdef USE_IOCTL
-    int rv;
+    int rv = 0;
     ioctl(fgw->sockfd, FIONREAD, &rv);
     // no data looks the same as a closed connection, so let the caller read to find out
     if (rv <= 0) usleep(POLL_DELAY);
@@ -614,6 +615,7 @@ static bool json_process(fjage_gw_t gw, char* json, const char* id) {
       }
     } else if (!strcmp(action, "shutdown")) {
       fgw->reconnect = false;
+      fgw->shut_down = true;
       if (fgw->state == CONNECTED) connection_lost(fgw);
     } else {
       char s[256];
@@ -789,7 +791,7 @@ bool fjage_is_connected(fjage_gw_t gw) {
 int fjage_set_reconnect(fjage_gw_t gw, bool enable) {
   if (gw == NULL) return -1;
   _fjage_gw_t* fgw = gw;
-  if (fgw->addr.sin_family != AF_INET) return enable ? -1 : 0;    // serial port
+  if (fgw->addr.sin_family != AF_INET || fgw->shut_down) return enable ? -1 : 0;    // serial port, or shut down
   fgw->reconnect = enable;
   if (enable && fgw->state == LOST) fgw->state = WAITING;
   if (!enable && fgw->state == CONNECTING) connection_lost(fgw);

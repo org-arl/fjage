@@ -508,6 +508,7 @@ static void test_shutdown(void) {
   close_fd(m.fd);
   m.fd = -1;
   sleep_ms(100);
+  test_assert("shutdown (set_reconnect)", fjage_set_reconnect(m.gw, true) == -1);
   test_assert("shutdown (send)", send_msg(m.gw) == -1);
   test_assert("shutdown (does not reconnect)", !readable(m.listener, 500));
   test_assert("shutdown (unread message kept)", received(fjage_receive(m.gw, NULL, NULL, 0), "A"));

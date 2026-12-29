@@ -108,7 +108,8 @@ bool fjage_is_connected(fjage_gw_t gw);
 ///
 /// @param gw             Gateway
 /// @param enable         true to reconnect, false otherwise
-/// @return               0 on success, error code otherwise (RS232 gateways can not reconnect)
+/// @return               0 on success, error code otherwise (RS232 gateways, and those that the master container has
+///                       shut down, can not reconnect)
 
 int fjage_set_reconnect(fjage_gw_t gw, bool enable);
 
