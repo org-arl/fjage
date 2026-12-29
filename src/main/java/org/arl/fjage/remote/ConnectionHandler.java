@@ -14,6 +14,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.arl.fjage.AgentID;
@@ -31,6 +32,7 @@ public class ConnectionHandler extends Thread {
   private final int FAILED_SIZE = 256;
   private final int PROBE_TIMEOUT = 5000;
   private static final String GATEWAY_PREFIX = "gateway-";
+  private static final AtomicLong handlersCreated = new AtomicLong();
 
   private volatile Connector conn;
   private volatile DataOutputStream out;
@@ -50,6 +52,7 @@ public class ConnectionHandler extends Thread {
   private volatile long lastRxTime;
   private volatile AgentID gatewayAgent = null;
   private volatile boolean classified = false;
+  private final long creationOrder = handlersCreated.incrementAndGet();
 
   public ConnectionHandler(Connector conn, RemoteContainer container, Firewall fw) {
     this.conn = conn;
@@ -250,6 +253,17 @@ public class ConnectionHandler extends Thread {
     }
   }
 
+  void sendAsyncAndClose(String s) {
+    try {
+      sendExecutor.execute(() -> {
+        send(s);
+        close();
+      });
+    } catch (RejectedExecutionException ex) {
+      // Connection is closing.
+    }
+  }
+
   JsonMessage request(JsonMessage msg, long timeout) {
     if (conn == null) return null;
     if (!alive && container instanceof MasterContainer) return null;
@@ -307,6 +321,10 @@ public class ConnectionHandler extends Thread {
     pending.clear();
     directoryExecutor.shutdownNow();
     container.connectionClosed(this);
+  }
+
+  boolean isOlderThan(ConnectionHandler other) {
+    return creationOrder < other.creationOrder;
   }
 
   boolean isClosed() {

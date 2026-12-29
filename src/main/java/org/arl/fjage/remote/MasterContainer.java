@@ -373,29 +373,31 @@ public class MasterContainer extends RemoteContainer implements ConnectionListen
 
   /**
    * Called by a ConnectionHandler when it classifies its connection as a lightweight gateway
-   * connection. Checks the gateway agent's name against the local directory and other gateway
-   * connections; on a collision, the offending connection is asked to shut down and closed,
-   * since two holders of one agent name would make message routing ambiguous.
+   * connection. If the gateway agent's name is held by an agent, the connection is asked to
+   * shut down and closed, since two holders of one agent name would make message routing
+   * ambiguous. If the name is held by another gateway connection, the two are the same gateway
+   * reconnecting, typically before the loss of its old connection has been detected, so the
+   * older of the two connections is asked to shut down and closed instead. The shutdown is lost
+   * on a dead connection, and stops a different gateway that is using the same name.
    */
   void gatewayClassified(ConnectionHandler handler) {
     AgentID aid = handler.getGatewayAgent();
     if (aid == null) return;
-    boolean collision = super.isDuplicate(aid);
-    if (!collision) {
-      for (ConnectionHandler slave: slaves) {
-        if (slave == handler) continue;
-        AgentID gw = slave.getGatewayAgent();
-        if (gw != null && gw.equals(aid)) {
-          collision = true;
-          break;
-        }
-      }
-    }
-    if (collision) {
+    String shutdown = JsonMessage.createActionRequest(Action.SHUTDOWN).toJson();
+    if (super.isDuplicate(aid)) {
       log.warning("Gateway agent name collision: "+aid.getName()+" on connection "+handler.getName()+
         " conflicts with an existing agent, shutting down connection");
-      handler.send(JsonMessage.createActionRequest(Action.SHUTDOWN).toJson());
+      handler.send(shutdown);
       handler.close();
+      return;
+    }
+    for (ConnectionHandler slave: slaves) {
+      if (slave == handler || !aid.equals(slave.getGatewayAgent())) continue;
+      ConnectionHandler older = slave.isOlderThan(handler) ? slave : handler;
+      ConnectionHandler newer = older == slave ? handler : slave;
+      log.info("Gateway "+aid.getName()+" reconnected on connection "+newer.getName()+
+        ", shutting down its old connection "+older.getName());
+      older.sendAsyncAndClose(shutdown);
     }
   }
 
