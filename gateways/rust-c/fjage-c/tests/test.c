@@ -81,6 +81,10 @@ static const char *const Mode_names[] = {NULL, "org.arl.fjage.test.Mode.IDLE",
 FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative_INFORM);
 #define new_StatusNtf(...) FJAGE_NEW_(StatusNtf, __VA_ARGS__)
 
+#define SignalNtf_FIELDS(F) F(array(float), signal, NULL) F(array(double), wide, NULL)
+FJAGE_MESSAGE(SignalNtf, "org.arl.fjage.test.SignalNtf", Performative_INFORM);
+#define new_SignalNtf(...) FJAGE_NEW_(SignalNtf, __VA_ARGS__)
+
 #define DetailedStatusNtf_FIELDS(F) StatusNtf_FIELDS(F) F(int32_t, detail, 0)
 FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedStatusNtf",
                     Performative_INFORM);
@@ -222,8 +226,8 @@ static void test_shell(Gateway *gw) {
   for (int i = 0; i < 256; i++)
     contents[i] = (uint8_t)i;
 
-  PutFileReq *put = new_PutFileReq(.filename = filename, .contents = contents,
-                                   .contents__length = sizeof(contents));
+  PutFileReq *put =
+      new_PutFileReq(.filename = filename, .contents = Bytes(contents, sizeof(contents)));
   CHECK(put->messageID == NULL);
   rsp = AgentID_request(shell, Message, put, 5000, NULL);
   CHECK(put->messageID != NULL && strlen(put->messageID) == 36);
@@ -235,14 +239,14 @@ static void test_shell(Gateway *gw) {
   GetFileRsp *file = AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename),
                                      DEFAULT_TIMEOUT, NULL);
   REQUIRE(file != NULL);
-  CHECK(file->contents__length == sizeof(contents));
-  CHECK(memcmp(file->contents, contents, sizeof(contents)) == 0);
+  CHECK(file->contents.length == sizeof(contents));
+  CHECK(memcmp(file->contents.data, contents, sizeof(contents)) == 0);
   CHECK(strcmp(file->filename, filename) == 0);
   CHECK(!file->directory);
   CHECK(file->perf == Performative_INFORM);
   CHECK(strcmp(Message_getClassName(file), "org.arl.fjage.shell.GetFileRsp") == 0);
   size_t n = 0;
-  CHECK(Message_getBytes(file, "contents", &n) == file->contents && n == sizeof(contents));
+  CHECK(Message_getBytes(file, "contents", &n) == file->contents.data && n == sizeof(contents));
   CHECK(Message_getString(file, "filename") == file->filename);
   fjage_free(file);
 
@@ -250,7 +254,7 @@ static void test_shell(Gateway *gw) {
       AgentID_request(shell, GetFileRsp,
                       new_GetFileReq(.filename = filename, .offset = 5, .length = 4), 5000, NULL);
   REQUIRE(file != NULL);
-  CHECK(file->offset == 5 && file->contents__length == 4 && file->contents[0] == 5);
+  CHECK(file->offset == 5 && file->contents.length == 4 && file->contents.data[0] == 5);
   fjage_free(file);
 
   /* a typed reply can also be taken as any message and turned into its struct */
@@ -259,7 +263,7 @@ static void test_shell(Gateway *gw) {
   GetFileRsp *listing = Message_as(GetFileRsp, rsp);
   REQUIRE(listing != NULL);
   CHECK(listing->directory);
-  CHECK(listing->contents__length > 0);
+  CHECK(listing->contents.length > 0);
   bool directory = false;
   CHECK(Message_getBool(rsp, "directory", &directory) && directory);
   fjage_free(rsp);
@@ -494,27 +498,28 @@ static void test_between_gateways(Gateway *gw) {
 
   /* a struct with every field type, sent with most fields set */
   const char *names[] = {"a", "bc"};
-  CHECK(AgentID_send(
-      to_other, new_StatusNtf(.count = 3, .when = 1234567890123, .rssi = -4.5f, .level = 2.5,
-                              .ok = false, .label = "hello", .data = (uint8_t[]){1, 2, 255},
-                              .data__length = 3, .counts = (int32_t[]){-1, 2}, .counts__length = 2,
-                              .times = (int64_t[]){1234567890123}, .times__length = 1,
-                              .samples = (float[]){1.5f, -2.5f}, .samples__length = 2,
-                              .levels = (double[]){0.1}, .levels__length = 1, .names = names,
-                              .names__length = 2, .priority = Priority_HIGH, .mode = Mode_ACTIVE,
-                              .link = Gateway_getAgentID(gw), .armed = SomeBool(false),
-                              .retries = SomeInt(7), .timeout = SomeLong(1234567890123))));
+  CHECK(AgentID_send(to_other, new_StatusNtf(.count = 3, .when = 1234567890123, .rssi = -4.5f,
+                                             .level = 2.5, .ok = false, .label = "hello",
+                                             .data = Bytes((uint8_t[]){1, 2, 255}, 3),
+                                             .counts = Ints((int32_t[]){-1, 2}, 2),
+                                             .times = Longs((int64_t[]){1234567890123}, 1),
+                                             .samples = Floats((float[]){1.5f, -2.5f}, 2),
+                                             .levels = Doubles((double[]){0.1}, 1),
+                                             .names = Strings(names, 2), .priority = Priority_HIGH,
+                                             .mode = Mode_ACTIVE, .link = Gateway_getAgentID(gw),
+                                             .armed = SomeBool(false), .retries = SomeInt(7),
+                                             .timeout = SomeLong(1234567890123))));
   StatusNtf *ntf = Gateway_receiveByType(other, StatusNtf, 5000, NULL);
   REQUIRE(ntf != NULL);
   CHECK(ntf->count == 3 && ntf->when == 1234567890123 && ntf->rssi == -4.5f && ntf->level == 2.5 &&
         !ntf->ok);
   CHECK(strcmp(ntf->label, "hello") == 0);
-  CHECK(ntf->data__length == 3 && ntf->data[2] == 255);
-  CHECK(ntf->counts__length == 2 && ntf->counts[0] == -1);
-  CHECK(ntf->times__length == 1 && ntf->times[0] == 1234567890123);
-  CHECK(ntf->samples__length == 2 && ntf->samples[1] == -2.5f);
-  CHECK(ntf->levels__length == 1 && ntf->levels[0] == 0.1);
-  CHECK(ntf->names__length == 2 && strcmp(ntf->names[1], "bc") == 0);
+  CHECK(ntf->data.length == 3 && ntf->data.data[2] == 255);
+  CHECK(ntf->counts.length == 2 && ntf->counts.data[0] == -1);
+  CHECK(ntf->times.length == 1 && ntf->times.data[0] == 1234567890123);
+  CHECK(ntf->samples.length == 2 && ntf->samples.data[1] == -2.5f);
+  CHECK(ntf->levels.length == 1 && ntf->levels.data[0] == 0.1);
+  CHECK(ntf->names.length == 2 && strcmp(ntf->names.data[1], "bc") == 0);
   CHECK(ntf->priority == Priority_HIGH);
   CHECK(strcmp(Message_getString(ntf, "priority"), "HIGH") == 0);
   CHECK(ntf->mode == Mode_ACTIVE);
@@ -547,7 +552,8 @@ static void test_between_gateways(Gateway *gw) {
   ntf = Gateway_receiveByType(other, StatusNtf, 5000, NULL);
   REQUIRE(ntf != NULL);
   CHECK(ntf->count == 9 && isnan(ntf->rssi) && ntf->level == 1.5 && ntf->ok);
-  CHECK(ntf->label == NULL && ntf->data == NULL && ntf->data__length == 0 && ntf->names == NULL);
+  CHECK(ntf->label == NULL && ntf->data.data == NULL && ntf->data.length == 0 &&
+        ntf->names.data == NULL);
   CHECK(ntf->priority == Priority_NORMAL && ntf->link == NULL);
   CHECK(ntf->mode == Mode_UNSET && Message_getString(ntf, "mode") == NULL);
   CHECK(!ntf->armed.isSet && !ntf->armed.value);
@@ -557,6 +563,24 @@ static void test_between_gateways(Gateway *gw) {
   double level = 0;
   CHECK(!Message_getDouble(ntf, "rssi", &level) || isnan(level));
   fjage_free(ntf);
+
+  /* a complex array counts complex numbers, and holds the two parts of each in turn */
+  CHECK(AgentID_send(to_other, new_SignalNtf(.signal = ComplexFloats((float[]){1, 2, 3, 4}, 2),
+                                             .wide = Doubles((double[]){5, 6}, 2))));
+  SignalNtf *signal = Gateway_receiveByType(other, SignalNtf, 5000, NULL);
+  REQUIRE(signal != NULL);
+  CHECK(signal->signal.isComplex && signal->signal.length == 2 && signal->signal.data[3] == 4);
+  CHECK(!signal->wide.isComplex && signal->wide.length == 2 && signal->wide.data[1] == 6);
+  CHECK(Message_isComplex(signal, "signal") && !Message_isComplex(signal, "wide"));
+  const float *parts = Message_getFloats(signal, "signal", &n);
+  CHECK(parts == signal->signal.data && n == 4);
+  fjage_free(signal);
+  CHECK(AgentID_send(to_other, new_SignalNtf(.wide = ComplexDoubles((double[]){5, 6}, 1))));
+  signal = Gateway_receiveByType(other, SignalNtf, 5000, NULL);
+  REQUIRE(signal != NULL);
+  CHECK(signal->signal.data == NULL && signal->signal.length == 0 && !signal->signal.isComplex);
+  CHECK(signal->wide.isComplex && signal->wide.length == 1 && signal->wide.data[1] == 6);
+  fjage_free(signal);
 
   /* a child class is taken by a caller asking for its parent only once it is registered */
   CHECK(AgentID_send(to_other, new_DetailedStatusNtf(.count = 5, .detail = 8)));
@@ -593,6 +617,8 @@ static void test_between_gateways(Gateway *gw) {
   Message_setFloats(msg, "floats", (float[]){0.5f}, 1);
   Message_setDoubles(msg, "doubles", (double[]){0.25, 0.5}, 2);
   Message_setStrings(msg, "strings", names, 2);
+  Message_setFloats(msg, "signal", (float[]){1, 2, 3, 4}, 4);
+  Message_setComplex(msg, "signal", true);
   int32_t count = 0;
   CHECK(Message_getInt(msg, "count", &count) && count == 7);
   CHECK(Gateway_send(gw, msg));
@@ -609,6 +635,9 @@ static void test_between_gateways(Gateway *gw) {
   CHECK(Message_getLong(msg, "when", &when) && when == 1234567890123);
   CHECK(Message_getDouble(msg, "ratio", &ratio) && ratio == 0.25);
   CHECK(strcmp(Message_getString(msg, "text"), "hello") == 0);
+  CHECK(Message_isComplex(msg, "signal") && !Message_isComplex(msg, "floats"));
+  CHECK(Message_getFloats(msg, "signal", &n) != NULL && n == 4);
+  CHECK(!Message_getBool(msg, "signal__isComplex", &flag));
   const uint8_t *bytes = Message_getBytes(msg, "bytes", &n);
   CHECK(bytes != NULL && n == 2 && bytes[0] == 9);
   const int32_t *ints = Message_getInts(msg, "ints", &n);

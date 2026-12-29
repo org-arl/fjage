@@ -185,7 +185,33 @@ impl GenericMessage {
                 }
             }
         }
+        msg.join_complex_markers();
         Some(msg)
+    }
+
+    /// A complex array arrives as an array of real and imaginary parts in turn, with a second
+    /// field that marks it. This makes the two into one value.
+    fn join_complex_markers(&mut self) {
+        let marked: Vec<String> = self
+            .fields
+            .iter()
+            .filter(|(key, value)| key.ends_with(COMPLEX_MARKER) && **value == Value::Bool(true))
+            .map(|(key, _)| key[..key.len() - COMPLEX_MARKER.len()].to_string())
+            .collect();
+        for name in marked {
+            let Some(parts) = self.fields.remove(&name) else {
+                continue;
+            };
+            match parts.into_complex() {
+                Ok(complex) => {
+                    self.fields.insert(name.clone(), complex);
+                    self.fields.remove(&format!("{name}{COMPLEX_MARKER}"));
+                }
+                Err(parts) => {
+                    self.fields.insert(name, parts);
+                }
+            }
+        }
     }
 
     // The protocol requires `clazz` to come before `data`, so the text is put
@@ -195,6 +221,9 @@ impl GenericMessage {
         for (key, value) in &self.fields {
             if !value.is_absent() {
                 data.insert(key.clone(), value.to_json());
+            }
+            if value.is_complex() {
+                data.insert(format!("{key}{COMPLEX_MARKER}"), Json::Bool(true));
             }
         }
         data.insert("msgID".into(), Json::String(self.message_id.clone()));
@@ -235,6 +264,8 @@ impl Message for GenericMessage {
         true
     }
 }
+
+const COMPLEX_MARKER: &str = "__isComplex";
 
 static PARENTS: RwLock<Option<HashMap<&'static str, &'static str>>> = RwLock::new(None);
 
@@ -314,6 +345,7 @@ pub fn field_mismatch(class_name: &str, field: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Complex;
 
     fn parse(text: &str) -> GenericMessage {
         GenericMessage::from_json(serde_json::from_str(text).unwrap()).unwrap()
@@ -336,6 +368,34 @@ mod tests {
         assert_eq!(msg.get("txTime"), Some(&Value::Int(3329986666)));
         assert_eq!(msg.get("type"), Some(&Value::Int(1)));
         assert_eq!(msg.get("extra"), None);
+    }
+
+    #[test]
+    fn joins_a_complex_array_with_its_marker() {
+        let msg = parse(
+            r##"{"clazz": "X", "data": {"signal": {"clazz": "[F", "data": "AACAPwAAAEA="}, "signal__isComplex": true, "plain": [1, 2, 3, 4], "plain__isComplex": true, "real": [1, 2], "real__isComplex": false, "lone__isComplex": true}}"##,
+        );
+        assert_eq!(
+            msg.get("signal"),
+            Some(&Value::ComplexFloats(vec![Complex::new(1.0, 2.0)]))
+        );
+        assert_eq!(
+            msg.get("plain"),
+            Some(&Value::ComplexDoubles(vec![
+                Complex::new(1.0, 2.0),
+                Complex::new(3.0, 4.0)
+            ]))
+        );
+        assert_eq!(msg.get("signal__isComplex"), None);
+        assert_eq!(msg.get("plain__isComplex"), None);
+        assert!(matches!(msg.get("real"), Some(Value::List(_))));
+        assert_eq!(msg.get("real__isComplex"), Some(&Value::Bool(false)));
+        assert_eq!(msg.get("lone__isComplex"), Some(&Value::Bool(true)));
+
+        let text = msg.to_json_text();
+        assert!(text.contains(r#""signal__isComplex":true"#));
+        assert!(text.contains(r#""plain__isComplex":true"#));
+        assert_eq!(parse(&text).get("signal"), msg.get("signal"));
     }
 
     #[test]

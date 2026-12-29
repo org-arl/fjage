@@ -38,7 +38,8 @@ FJAGE_MESSAGE(WeatherForecastReq, "org.example.WeatherForecastReq", Performative
 #define new_WeatherForecastReq(...) FJAGE_NEW_(WeatherForecastReq, __VA_ARGS__)
 
 /*
- * An array field `outlook` comes with its length in `outlook__length`.
+ * An array field `outlook` has its items in `outlook.data` and their number
+ * in `outlook.length`.
  * MaybeInt and MaybeBool hold a Java Integer and Boolean, which may be unset.
  */
 #define WeatherForecastRsp_FIELDS(F)       \
@@ -67,8 +68,8 @@ int main(int argc, char **argv) {
 
   if (rsp != NULL) {
     printf("between %g and %g degrees\n", rsp->minTemp, rsp->maxTemp);
-    for (size_t i = 0; i < rsp->outlook__length; i++)
-      printf("  %s\n", rsp->outlook[i]);
+    for (size_t i = 0; i < rsp->outlook.length; i++)
+      printf("  %s\n", rsp->outlook.data[i]);
 
     /* A field that the agent did not send is unset. */
     if (rsp->humidity.isSet) printf("humidity %d%%\n", rsp->humidity.value);

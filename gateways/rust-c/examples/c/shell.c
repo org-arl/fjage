@@ -37,8 +37,7 @@ int main(int argc, char **argv) {
       Message,
       new_PutFileReq(
           .filename = filename,
-          .contents = (const uint8_t *)text,
-          .contents__length = strlen(text)),
+          .contents = Bytes((const uint8_t *)text, strlen(text))),
       DEFAULT_TIMEOUT,
       NULL);
   if (rsp != NULL) printf("write %s: %s\n", filename, Performative_name(rsp->perf));
@@ -53,9 +52,9 @@ int main(int argc, char **argv) {
       NULL);
   if (file != NULL) {
     printf("read %zu bytes: %.*s",
-           file->contents__length,
-           (int)file->contents__length,
-           file->contents);
+           file->contents.length,
+           (int)file->contents.length,
+           file->contents.data);
   }
   fjage_free(file);
 

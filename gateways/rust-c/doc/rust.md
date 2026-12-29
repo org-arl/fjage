@@ -210,6 +210,7 @@ The attribute adds the six common fields to the struct and implements `Message`,
 
 - **Field names.** A field `min_temp` is sent as `minTemp`, the name the Java class uses. `#[name("type")]` on a field gives another name, for a name that is a Rust keyword or does not follow the pattern.
 - **Field types.** A field is a `bool`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Vec<i16>`, `Vec<i32>`, `Vec<i64>`, `Vec<f32>`, `Vec<f64>`, `Vec<String>`, `Vec<Value>`, `BTreeMap<String, Value>` or `Value`, or an `Option` of any of these. An agent ID is held as an `Option<AgentID>`. One in a received message belongs to the gateway the message came through, so it can be used to reach that agent. An enum marked with `#[fjage::enumeration]` is also a field type.
+- **Complex arrays.** `FloatArray` and `DoubleArray` are for an array of `f32` or `f64` that may hold complex numbers. Each is an enum with two cases, `Real(Vec<f32>)` and `Complex(Vec<Complex<f32>>)` (or the same of `f64`). `Complex<T>` is a small struct with the members `re` and `im`. A field that is a plain `Vec<f32>` or `Vec<f64>` is always real: if a complex array arrives for it, a warning is logged and the field is unset.
 - **Optional values.** A Java `Boolean`, `Integer` or `Long`, or an enum that may have no value, is held as an `Option`.
 - **Defaults.** A field starts with its `Default` value, or with the value given in `#[default(...)]`.
 - **Absent fields.** A field is unset if it is `None`, or an `f32` or `f64` that is `NaN`. An unset field is not sent. A field that is missing from a received message is unset, whatever its default, as a Java field that is `null`. A received value that does not fit the type of the field, such as an enum name that is not known, is logged, and the field is unset. A field of a type that cannot be unset, such as an `i32`, keeps its default.
@@ -301,6 +302,8 @@ pub enum Value {
     Longs(Vec<i64>),
     Floats(Vec<f32>),
     Doubles(Vec<f64>),
+    ComplexFloats(Vec<Complex<f32>>),
+    ComplexDoubles(Vec<Complex<f64>>),
     List(Vec<Value>),
     Map(BTreeMap<String, Value>),
 }

@@ -316,7 +316,25 @@ The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)
 
   A value that is unset is not sent, and its `value` is `false` or 0. The default in the field list is written with one of the six functions and a constant. Setting `value` alone does not set the field; use the functions.
 - **Agent IDs.** An `AgentID` field works as `sender` and `recipient` do. In a received message it belongs to the message, and can be used to reach that agent, for example with `AgentID_request()`. To send one, point the field at any agent ID; the library copies it.
-- **Arrays.** An array field `outlook` is a pointer, and comes with a second field `outlook__length` that holds the number of items.
+- **Arrays.** An array field is a small struct with two members, `data` and `length`: `outlook.data[i]` is an item, and `outlook.length` is the number of items. The types are `ByteArray`, `IntArray`, `LongArray`, `FloatArray`, `DoubleArray` and `StringArray`. `Bytes()`, `Ints()`, `Longs()`, `Floats()`, `Doubles()` and `Strings()` make one from a pointer and a count:
+
+  ```c
+  StatusNtf *ntf = fjage_new(StatusNtf, .data = Bytes(buffer, 3));
+  ntf->samples = Floats(signal, n);
+  ```
+
+  An array whose `data` is `NULL` is unset. The default of an array field is always an unset array, written `NULL` in the field list.
+- **Complex arrays.** A `FloatArray` or `DoubleArray` may hold complex numbers, and has a third member, `isComplex`, that says so. `data` then holds the real and imaginary part of each number in turn, and `length` counts the complex numbers, so `data` has twice as many entries. The pointer can be cast to a pointer to complex numbers:
+
+  ```c
+  if (ntf->samples.isComplex) {
+    const float complex *z = (const float complex *)ntf->samples.data;
+    for (size_t i = 0; i < ntf->samples.length; i++)
+      printf("%g%+gi\n", crealf(z[i]), cimagf(z[i]));
+  }
+  ```
+
+  `ComplexFloats()` and `ComplexDoubles()` make a complex array from a pointer to complex numbers, or to their parts in turn, and the count of complex numbers. A program that reads `data[i]` up to `length` without looking at `isComplex` sees only the first half of the numbers.
 - **Defaults.** The default in the field list is the value a new message starts with.
 - **Absent fields.** A field is unset if it is a `String`, `AgentID` or array that is `NULL`, a `float` or `double` that is `NaN`, an enum value whose name is `NULL`, or a `MaybeBool`, `MaybeInt` or `MaybeLong` that is not set. An unset field is not sent. A field that is missing from a received message is unset, whatever its default, as a Java field that is `null`. A field of a type that cannot be unset, such as an `int32_t`, has its default.
 
@@ -389,16 +407,19 @@ const char *Map_getString(const Map *map, const char *key);
 const int32_t *Map_getInts(const Map *map, const char *key, size_t *count);
 const Map *Map_getMap(const Map *map, const char *key);
 AgentID *Map_getAgentID(const Map *map, const char *key);
+bool Map_isComplex(const Map *map, const char *key);
 
 void Map_setInt(Map *map, const char *key, int32_t value);
 void Map_setString(Map *map, const char *key, const char *value);
 void Map_setInts(Map *map, const char *key, const int32_t *values, size_t count);
 void Map_setMap(Map *map, const char *key, const Map *value);
 void Map_setAgentID(Map *map, const char *key, const AgentID *value);
+void Map_setComplex(Map *map, const char *key, bool complex);
 ```
 
 The array getters are `Map_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_getDoubles` and `_getStrings`. There is a setter for each getter, with `set` in place of `get`.
 
+- `Map_isComplex()` tells whether an array of float or double holds complex numbers. `Map_getFloats()` and `Map_getDoubles()` then give the real and imaginary part of each number in turn, and count those parts. To set a complex array, set the parts with `Map_setFloats()` or `Map_setDoubles()` and then call `Map_setComplex()` with `true`.
 - A getter returns `false`, or `NULL`, if the value is absent or of another type. A number is read as any number type that can hold it.
 - Text, arrays, maps and keys that a map returns are borrowed, and valid until the map is changed or released.
 - A setter copies what it is given. Setting text, an array or a map to `NULL` removes the value.

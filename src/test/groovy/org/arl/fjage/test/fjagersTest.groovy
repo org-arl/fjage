@@ -99,6 +99,14 @@ class StatusNtf extends Message {
   Long timeout
 }
 
+// an array of complex numbers travels with a second field that marks it
+class SignalNtf extends Message {
+  float[] signal
+  Boolean signal__isComplex
+  double[] wide
+  Boolean wide__isComplex
+}
+
 enum Priority { NORMAL, HIGH }
 
 // registered with EnumTypeAdapter, so its values travel with the class name

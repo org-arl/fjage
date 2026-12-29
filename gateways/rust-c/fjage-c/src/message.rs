@@ -11,7 +11,8 @@ use crate::gateway::{CGateway, agent, argument, finish, gateway, invalid, timeou
 use crate::memory::{Handed, hand_out};
 use crate::{guarded, text};
 use fjage::{
-    AgentID, FjageError, FromValue, GenericMessage, Message, Parameters, Performative, Value,
+    AgentID, Complex, FjageError, FromValue, GenericMessage, Message, Parameters, Performative,
+    Value,
 };
 use std::alloc::Layout;
 use std::any::Any;
@@ -70,7 +71,6 @@ pub struct CField {
     name: *const c_char,
     kind: u32,
     offset: usize,
-    length_offset: usize,
     names: *const *const c_char,
     name_count: usize,
     size: usize,
@@ -276,13 +276,113 @@ unsafe fn write<T>(block: *mut u8, offset: usize, value: T) {
     unsafe { std::ptr::write_unaligned(block.add(offset) as *mut T, value) };
 }
 
+const POINTER: usize = size_of::<usize>();
+
+/// The numbers a complex array holds for each of its items.
+const PARTS: usize = 2;
+
+unsafe fn is_complex(block: *const u8, field: &CField) -> bool {
+    matches!(field.kind, FLOAT_ARRAY | DOUBLE_ARRAY)
+        && unsafe { read::<u8>(block, field.offset + 2 * POINTER) } != 0
+}
+
+/// The contents of an array field, or `None` if its pointer is null.
 unsafe fn read_array<T: Copy>(block: *const u8, field: &CField) -> Option<Vec<T>> {
     let ptr: *const T = unsafe { read(block, field.offset) };
     if ptr.is_null() {
         return None;
     }
-    let length: usize = unsafe { read(block, field.length_offset) };
-    Some(unsafe { std::slice::from_raw_parts(ptr, length) }.to_vec())
+    let length: usize = unsafe { read(block, field.offset + POINTER) };
+    let count = if unsafe { is_complex(block, field) } {
+        length * PARTS
+    } else {
+        length
+    };
+    Some(unsafe { std::slice::from_raw_parts(ptr, count) }.to_vec())
+}
+
+fn paired<T: Copy>(parts: &[T]) -> Vec<Complex<T>> {
+    parts
+        .chunks_exact(PARTS)
+        .map(|pair| Complex::new(pair[0], pair[1]))
+        .collect()
+}
+
+fn interleaved<T: Copy>(values: &[Complex<T>]) -> Vec<T> {
+    values.iter().flat_map(|z| [z.re, z.im]).collect()
+}
+
+/// The numbers of an array of float or double, with whether they are the parts of complex numbers.
+trait Parts: Sized {
+    fn parts(value: &Value) -> Option<(Vec<Self>, bool)>;
+    fn joined(parts: Vec<Self>, complex: bool) -> Value;
+}
+
+impl Parts for f32 {
+    fn parts(value: &Value) -> Option<(Vec<f32>, bool)> {
+        match value {
+            Value::ComplexFloats(v) => Some((interleaved(v), true)),
+            Value::ComplexDoubles(v) => {
+                Some((interleaved(v).iter().map(|&x| x as f32).collect(), true))
+            }
+            _ => Some((Vec::<f32>::from_value(value)?, false)),
+        }
+    }
+
+    fn joined(parts: Vec<f32>, complex: bool) -> Value {
+        if complex {
+            Value::ComplexFloats(paired(&parts))
+        } else {
+            Value::Floats(parts)
+        }
+    }
+}
+
+impl Parts for f64 {
+    fn parts(value: &Value) -> Option<(Vec<f64>, bool)> {
+        match value {
+            Value::ComplexDoubles(v) => Some((interleaved(v), true)),
+            Value::ComplexFloats(v) => {
+                Some((interleaved(v).iter().map(|&x| f64::from(x)).collect(), true))
+            }
+            _ => Some((Vec::<f64>::from_value(value)?, false)),
+        }
+    }
+
+    fn joined(parts: Vec<f64>, complex: bool) -> Value {
+        if complex {
+            Value::ComplexDoubles(paired(&parts))
+        } else {
+            Value::Doubles(parts)
+        }
+    }
+}
+
+unsafe fn read_parts<T: Parts + Copy>(block: *const u8, field: &CField) -> Option<Value> {
+    let parts = unsafe { read_array::<T>(block, field) }?;
+    Some(T::joined(parts, unsafe { is_complex(block, field) }))
+}
+
+unsafe fn write_parts<T: Parts + 'static>(
+    block: *mut u8,
+    field: &CField,
+    keep: &mut Vec<Box<dyn Any>>,
+    value: &Value,
+) -> bool {
+    let Some((parts, complex)) = T::parts(value) else {
+        return false;
+    };
+    let (ptr, count) = keep_array(keep, parts);
+    unsafe {
+        write(block, field.offset, ptr);
+        write(
+            block,
+            field.offset + POINTER,
+            if complex { count / PARTS } else { count },
+        );
+        write(block, field.offset + 2 * POINTER, u8::from(complex));
+    }
+    true
 }
 
 unsafe fn enum_names<'a>(field: &CField) -> &'a [*const c_char] {
@@ -345,9 +445,14 @@ unsafe fn clear_field(block: *mut u8, field: &CField) {
             FLOAT => write(block, field.offset, f32::NAN),
             DOUBLE => write(block, field.offset, f64::NAN),
             STRING | AGENT_ID => write(block, field.offset, std::ptr::null::<c_void>()),
-            BYTE_ARRAY | INT_ARRAY | LONG_ARRAY | FLOAT_ARRAY | DOUBLE_ARRAY | STRING_LIST => {
+            BYTE_ARRAY | INT_ARRAY | LONG_ARRAY | STRING_LIST => {
                 write(block, field.offset, std::ptr::null::<c_void>());
-                write(block, field.length_offset, 0usize);
+                write(block, field.offset + POINTER, 0usize);
+            }
+            FLOAT_ARRAY | DOUBLE_ARRAY => {
+                write(block, field.offset, std::ptr::null::<c_void>());
+                write(block, field.offset + POINTER, 0usize);
+                write(block, field.offset + 2 * POINTER, 0u8);
             }
             ENUM => {
                 let unnamed = enum_names(field).iter().position(|name| name.is_null());
@@ -381,8 +486,8 @@ unsafe fn read_field(block: *const u8, field: &CField) -> Option<Value> {
             BYTE_ARRAY => Value::from(read_array::<u8>(block, field)?),
             INT_ARRAY => Value::from(read_array::<i32>(block, field)?),
             LONG_ARRAY => Value::from(read_array::<i64>(block, field)?),
-            FLOAT_ARRAY => Value::from(read_array::<f32>(block, field)?),
-            DOUBLE_ARRAY => Value::from(read_array::<f64>(block, field)?),
+            FLOAT_ARRAY => read_parts::<f32>(block, field)?,
+            DOUBLE_ARRAY => read_parts::<f64>(block, field)?,
             STRING_LIST => {
                 let pointers = read_array::<*const c_char>(block, field)?;
                 Value::from(
@@ -422,7 +527,7 @@ unsafe fn write_array<T: 'static>(
     let (ptr, length) = keep_array(keep, values);
     unsafe {
         write(block, field.offset, ptr);
-        write(block, field.length_offset, length);
+        write(block, field.offset + POINTER, length);
     }
     true
 }
@@ -495,8 +600,8 @@ unsafe fn write_field(
             BYTE_ARRAY => write_array(block, field, keep, Vec::<u8>::from_value(value)),
             INT_ARRAY => write_array(block, field, keep, Vec::<i32>::from_value(value)),
             LONG_ARRAY => write_array(block, field, keep, Vec::<i64>::from_value(value)),
-            FLOAT_ARRAY => write_array(block, field, keep, Vec::<f32>::from_value(value)),
-            DOUBLE_ARRAY => write_array(block, field, keep, Vec::<f64>::from_value(value)),
+            FLOAT_ARRAY => write_parts::<f32>(block, field, keep, value),
+            DOUBLE_ARRAY => write_parts::<f64>(block, field, keep, value),
             STRING_LIST => {
                 let pointers = Vec::<String>::from_value(value).map(|items| {
                     items
@@ -1050,12 +1155,12 @@ impl CMap {
         let ty = unsafe { checked_type((*msg).type_) }?;
         let field = unsafe { find_field(ty, name) }.filter(|f| f.kind == kind)?;
         let ptr: *const T = unsafe { read(msg as *const u8, field.offset) };
-        let length = if kind == STRING {
-            0
-        } else {
-            unsafe { read(msg as *const u8, field.length_offset) }
-        };
-        Some((ptr, length))
+        if kind == STRING {
+            return Some((ptr, 0));
+        }
+        let length: usize = unsafe { read(msg as *const u8, field.offset + POINTER) };
+        let complex = unsafe { is_complex(msg as *const u8, field) };
+        Some((ptr, if complex { length * PARTS } else { length }))
     }
 
     /// Keeps a converted value with the map, so that the pointer handed to C stays valid.
@@ -1168,8 +1273,8 @@ fn kind_of(value: &Value) -> u32 {
         Value::Bytes(_) => BYTE_ARRAY,
         Value::Shorts(_) | Value::Ints(_) => INT_ARRAY,
         Value::Longs(_) => LONG_ARRAY,
-        Value::Floats(_) => FLOAT_ARRAY,
-        Value::Doubles(_) => DOUBLE_ARRAY,
+        Value::Floats(_) | Value::ComplexFloats(_) => FLOAT_ARRAY,
+        Value::Doubles(_) | Value::ComplexDoubles(_) => DOUBLE_ARRAY,
         Value::List(items) if items.iter().all(|v| matches!(v, Value::String(_))) => STRING_LIST,
         Value::Map(_) => MAP,
         Value::List(_) | Value::Null => LIST,
@@ -1322,13 +1427,87 @@ macro_rules! array_value {
 array_value!(fjage_Map_getBytes, fjage_Map_setBytes, u8, BYTE_ARRAY);
 array_value!(fjage_Map_getInts, fjage_Map_setInts, i32, INT_ARRAY);
 array_value!(fjage_Map_getLongs, fjage_Map_setLongs, i64, LONG_ARRAY);
-array_value!(fjage_Map_getFloats, fjage_Map_setFloats, f32, FLOAT_ARRAY);
-array_value!(
+macro_rules! parts_value {
+    ($get:ident, $set:ident, $t:ty, $kind:expr) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $get(
+            map: *const CMap,
+            key: *const c_char,
+            count: *mut usize,
+        ) -> *const $t {
+            guarded!(std::ptr::null(), {
+                let found = unsafe { map_and_key(map, key) }.and_then(|(map, key)| unsafe {
+                    map.direct::<$t>(key, $kind).or_else(|| {
+                        map.cached(key, $kind, |value, keep| {
+                            <$t>::parts(value).map(|(v, _)| keep_array(keep, v))
+                        })
+                    })
+                });
+                unsafe { give(found, count) }
+            })
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $set(
+            map: *mut CMap,
+            key: *const c_char,
+            values: *const $t,
+            count: usize,
+        ) {
+            guarded!((), {
+                let value = if values.is_null() {
+                    None
+                } else {
+                    Some(Value::from(
+                        unsafe { std::slice::from_raw_parts(values, count) }.to_vec(),
+                    ))
+                };
+                if let Some((map, key)) = unsafe { map_and_key(map, key) } {
+                    unsafe { map.set(key, value) }
+                }
+            })
+        }
+    };
+}
+
+parts_value!(fjage_Map_getFloats, fjage_Map_setFloats, f32, FLOAT_ARRAY);
+parts_value!(
     fjage_Map_getDoubles,
     fjage_Map_setDoubles,
     f64,
     DOUBLE_ARRAY
 );
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_isComplex(map: *const CMap, key: *const c_char) -> bool {
+    guarded!(false, {
+        unsafe { map_and_key(map, key) }
+            .and_then(|(map, key)| unsafe { map.value(key) })
+            .is_some_and(|value| {
+                matches!(value, Value::ComplexFloats(_) | Value::ComplexDoubles(_))
+            })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_setComplex(map: *mut CMap, key: *const c_char, complex: bool) {
+    guarded!((), {
+        let Some((map, key)) = (unsafe { map_and_key(map, key) }) else {
+            return;
+        };
+        let changed = match unsafe { map.value(key) } {
+            Some(value @ (Value::Floats(_) | Value::ComplexFloats(_))) => {
+                f32::parts(&value).map(|(parts, _)| f32::joined(parts, complex))
+            }
+            Some(value) => f64::parts(&value).map(|(parts, _)| f64::joined(parts, complex)),
+            None => None,
+        };
+        match changed {
+            Some(value) => unsafe { map.set(key, Some(value)) },
+            None => log::warn!("{key} is not an array of numbers, so it cannot be complex"),
+        }
+    })
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_Map_getStrings(

@@ -3,6 +3,62 @@ use crate::base64;
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 
+/// A complex number.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Complex<T> {
+    pub re: T,
+    pub im: T,
+}
+
+impl<T> Complex<T> {
+    pub fn new(re: T, im: T) -> Complex<T> {
+        Complex { re, im }
+    }
+}
+
+/// Real and imaginary parts in turn, as a complex array travels.
+pub(crate) fn interleaved<T: Copy>(values: &[Complex<T>]) -> Vec<T> {
+    values.iter().flat_map(|z| [z.re, z.im]).collect()
+}
+
+/// The complex numbers that an array of real and imaginary parts in turn holds.
+pub(crate) fn paired<T: Copy>(parts: &[T]) -> Vec<Complex<T>> {
+    if parts.len() % 2 != 0 {
+        log::warn!("a complex array has an odd number of parts, dropping the last");
+    }
+    parts
+        .chunks_exact(2)
+        .map(|pair| Complex::new(pair[0], pair[1]))
+        .collect()
+}
+
+/// An array of `f32` that holds either real or complex numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FloatArray {
+    Real(Vec<f32>),
+    Complex(Vec<Complex<f32>>),
+}
+
+/// An array of `f64` that holds either real or complex numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DoubleArray {
+    Real(Vec<f64>),
+    Complex(Vec<Complex<f64>>),
+}
+
+impl Default for FloatArray {
+    fn default() -> Self {
+        FloatArray::Real(Vec::new())
+    }
+}
+
+impl Default for DoubleArray {
+    fn default() -> Self {
+        DoubleArray::Real(Vec::new())
+    }
+}
+
 /// A value of any type that a message field or an agent parameter can hold.
 ///
 /// Numeric arrays have their own cases, so that large arrays stay compact and
@@ -21,6 +77,8 @@ pub enum Value {
     Longs(Vec<i64>),
     Floats(Vec<f32>),
     Doubles(Vec<f64>),
+    ComplexFloats(Vec<Complex<f32>>),
+    ComplexDoubles(Vec<Complex<f64>>),
     List(Vec<Value>),
     Map(BTreeMap<String, Value>),
 }
@@ -193,6 +251,8 @@ impl Value {
             Value::Longs(v) => packed("[J", pack_longs(v)),
             Value::Floats(v) => packed("[F", pack_floats(v)),
             Value::Doubles(v) => packed("[D", pack_doubles(v)),
+            Value::ComplexFloats(v) => packed("[F", pack_floats(&interleaved(v))),
+            Value::ComplexDoubles(v) => packed("[D", pack_doubles(&interleaved(v))),
             Value::List(items) => Json::Array(items.iter().map(Value::to_json).collect()),
             Value::Map(map) => {
                 Json::Object(map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect())
@@ -206,6 +266,24 @@ impl Value {
             Value::Null => true,
             Value::Float(f) => f.is_nan(),
             _ => false,
+        }
+    }
+
+    /// True for an array of complex numbers, which a message marks with a field of its own.
+    pub(crate) fn is_complex(&self) -> bool {
+        matches!(self, Value::ComplexFloats(_) | Value::ComplexDoubles(_))
+    }
+
+    /// This array of real and imaginary parts in turn as an array of complex numbers.
+    pub(crate) fn into_complex(self) -> Result<Value, Value> {
+        match &self {
+            Value::Floats(parts) => Ok(Value::ComplexFloats(paired(parts))),
+            Value::Doubles(parts) => Ok(Value::ComplexDoubles(paired(parts))),
+            Value::List(_) => match self.numbers() {
+                Some(parts) => Ok(Value::ComplexDoubles(paired(&parts))),
+                None => Err(self),
+            },
+            _ => Err(self),
         }
     }
 
@@ -259,6 +337,16 @@ value_from!(Vec<i32>, v => Value::Ints(v));
 value_from!(Vec<i64>, v => Value::Longs(v));
 value_from!(Vec<f32>, v => Value::Floats(v));
 value_from!(Vec<f64>, v => Value::Doubles(v));
+value_from!(Vec<Complex<f32>>, v => Value::ComplexFloats(v));
+value_from!(Vec<Complex<f64>>, v => Value::ComplexDoubles(v));
+value_from!(FloatArray, v => match v {
+    FloatArray::Real(values) => Value::Floats(values),
+    FloatArray::Complex(values) => Value::ComplexFloats(values),
+});
+value_from!(DoubleArray, v => match v {
+    DoubleArray::Real(values) => Value::Doubles(values),
+    DoubleArray::Complex(values) => Value::ComplexDoubles(values),
+});
 value_from!(Vec<String>, v => Value::List(v.into_iter().map(Value::String).collect()));
 value_from!(Vec<Value>, v => Value::List(v));
 value_from!(BTreeMap<String, Value>, v => Value::Map(v));
@@ -398,6 +486,34 @@ impl FromValue for Vec<f32> {
 impl FromValue for Vec<f64> {
     fn from_value(value: &Value) -> Option<Self> {
         value.numbers()
+    }
+}
+
+impl FromValue for FloatArray {
+    fn from_value(value: &Value) -> Option<Self> {
+        Some(match value {
+            Value::ComplexFloats(v) => FloatArray::Complex(v.clone()),
+            Value::ComplexDoubles(v) => FloatArray::Complex(
+                v.iter()
+                    .map(|z| Complex::new(z.re as f32, z.im as f32))
+                    .collect(),
+            ),
+            _ => FloatArray::Real(Vec::<f32>::from_value(value)?),
+        })
+    }
+}
+
+impl FromValue for DoubleArray {
+    fn from_value(value: &Value) -> Option<Self> {
+        Some(match value {
+            Value::ComplexDoubles(v) => DoubleArray::Complex(v.clone()),
+            Value::ComplexFloats(v) => DoubleArray::Complex(
+                v.iter()
+                    .map(|z| Complex::new(f64::from(z.re), f64::from(z.im)))
+                    .collect(),
+            ),
+            _ => DoubleArray::Real(Vec::<f64>::from_value(value)?),
+        })
     }
 }
 

@@ -39,7 +39,7 @@ pub use gateway::{Gateway, Options, Timeout};
 pub use message::{GenericMessage, Message, Performative};
 pub use parameters::Parameters;
 pub use util::new_message_id;
-pub use value::{FromValue, Value};
+pub use value::{Complex, DoubleArray, FloatArray, FromValue, Value};
 
 /// Names of the services that fjåge agents provide.
 pub mod services {

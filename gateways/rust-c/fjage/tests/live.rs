@@ -7,7 +7,10 @@
 use fjage::messages::{
     DeleteFileReq, GetFileReq, GetFileRsp, ParameterReq, ParameterRsp, PutFileReq, ShellExecReq,
 };
-use fjage::{AgentID, FjageError, Gateway, GenericMessage, Message, Performative, Timeout, Value};
+use fjage::{
+    AgentID, Complex, DoubleArray, FjageError, FloatArray, Gateway, GenericMessage, Message,
+    Performative, Timeout, Value,
+};
 use std::time::Duration;
 
 const TEST_SERVICE: &str = "org.arl.fjage.test.Services.TEST";
@@ -259,6 +262,48 @@ fn enums_and_optional_fields() {
     assert_eq!(got.count, 2);
     assert_eq!((got.priority, got.mode, got.link), (None, None, None));
     assert_eq!((got.armed, got.retries, got.timeout), (None, None, None));
+}
+
+#[fjage::message("org.arl.fjage.test.SignalNtf", perf = Inform)]
+struct SignalNtf {
+    signal: Option<FloatArray>,
+    wide: Option<DoubleArray>,
+}
+
+#[fjage::message("org.arl.fjage.test.SignalNtf", perf = Inform)]
+struct RealSignalNtf {
+    signal: Option<Vec<f32>>,
+}
+
+#[test]
+fn complex_arrays() {
+    let first = gateway_or_skip!();
+    let second = gateway().unwrap();
+    second.services().unwrap();
+    let to_second = first.agent(second.agent_id().name());
+
+    let complex = vec![Complex::new(1.0, 2.0), Complex::new(3.0, 4.0)];
+    let sent = SignalNtf {
+        signal: Some(FloatArray::Complex(complex.clone())),
+        wide: Some(DoubleArray::Real(vec![5.0, 6.0])),
+        ..Default::default()
+    };
+    assert!(to_second.send(&sent));
+    let got: SignalNtf = second.receive_by_type(5000).unwrap().unwrap();
+    assert_eq!(got.signal, Some(FloatArray::Complex(complex)));
+    assert_eq!(got.wide, Some(DoubleArray::Real(vec![5.0, 6.0])));
+
+    assert!(to_second.send(&sent));
+    let got: RealSignalNtf = second.receive_by_type(5000).unwrap().unwrap();
+    assert_eq!(got.signal, None);
+
+    let real = SignalNtf {
+        signal: Some(FloatArray::Real(vec![7.0, 8.0])),
+        ..Default::default()
+    };
+    assert!(to_second.send(&real));
+    let got: RealSignalNtf = second.receive_by_type(5000).unwrap().unwrap();
+    assert_eq!(got.signal, Some(vec![7.0, 8.0]));
 }
 
 #[test]

@@ -18,6 +18,7 @@
 
 #include <fjage.h>
 
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -31,6 +32,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace fjage {
@@ -212,6 +214,29 @@ struct HasNames<
                    decltype(fromString(std::declval<const char *>(), std::declval<T &>()))>>
     : std::true_type {};
 
+/*
+ * An array of float or double that holds either real or complex numbers. Use it as
+ * fjage::FloatArray or fjage::DoubleArray. real() and complex() throw std::bad_variant_access
+ * if the array is of the other kind.
+ */
+template <class T> class RealOrComplex {
+public:
+  RealOrComplex() = default;
+  RealOrComplex(std::vector<T> values) : values_(std::move(values)) {}
+  RealOrComplex(std::vector<std::complex<T>> values) : values_(std::move(values)) {}
+
+  bool isComplex() const { return values_.index() == 1; }
+  const std::vector<T> &real() const { return std::get<0>(values_); }
+  const std::vector<std::complex<T>> &complex() const { return std::get<1>(values_); }
+  size_t size() const { return isComplex() ? complex().size() : real().size(); }
+
+  bool operator==(const RealOrComplex &other) const { return values_ == other.values_; }
+  bool operator!=(const RealOrComplex &other) const { return !(*this == other); }
+
+private:
+  std::variant<std::vector<T>, std::vector<std::complex<T>>> values_;
+};
+
 /* Puts a field in the state that means it has no value. A field whose type has no such state is
  * left alone. */
 template <class T> void unset(T &) {}
@@ -265,6 +290,12 @@ public:
   void put(const char *name, const std::vector<double> &values) const {
     fjage_Map_setDoubles(map_, name, dataOf(values), values.size());
   }
+  void put(const char *name, const RealOrComplex<float> &values) const {
+    parts(name, values, fjage_Map_setFloats);
+  }
+  void put(const char *name, const RealOrComplex<double> &values) const {
+    parts(name, values, fjage_Map_setDoubles);
+  }
   void put(const char *name, const std::vector<std::string> &values) const {
     std::vector<fjage_String> pointers;
     for (const auto &value : values)
@@ -282,6 +313,20 @@ public:
   void put(const char *name, const AgentID &value) const;
 
 private:
+  /* std::complex<T> is laid out as two T, the real part first. */
+  template <class T, class F>
+  void parts(const char *name, const RealOrComplex<T> &values, F setter) const {
+    if (!values.isComplex()) {
+      setter(map_, name, dataOf(values.real()), values.real().size());
+      return;
+    }
+    const auto &complex = values.complex();
+    static const T none{};
+    const T *data = complex.empty() ? &none : reinterpret_cast<const T *>(complex.data());
+    setter(map_, name, data, 2 * complex.size());
+    fjage_Map_setComplex(map_, name, true);
+  }
+
   fjage_Map *map_;
 };
 
@@ -341,10 +386,16 @@ public:
     return array(values, name, fjage_Map_getLongs);
   }
   bool get(const char *name, std::vector<float> &values) const {
-    return array(values, name, fjage_Map_getFloats);
+    return isReal(name) && array(values, name, fjage_Map_getFloats);
   }
   bool get(const char *name, std::vector<double> &values) const {
-    return array(values, name, fjage_Map_getDoubles);
+    return isReal(name) && array(values, name, fjage_Map_getDoubles);
+  }
+  bool get(const char *name, RealOrComplex<float> &values) const {
+    return parts(values, name, fjage_Map_getFloats);
+  }
+  bool get(const char *name, RealOrComplex<double> &values) const {
+    return parts(values, name, fjage_Map_getDoubles);
   }
   bool get(const char *name, std::vector<std::string> &values) const {
     size_t count = 0;
@@ -374,6 +425,30 @@ public:
   }
 
 private:
+  bool isReal(const char *name) const {
+    if (!fjage_Map_isComplex(map_, name))
+      return true;
+    fjage_warn_((std::string(name) + " is a complex array, but a real one was asked for").c_str());
+    return false;
+  }
+
+  template <class T, class F>
+  bool parts(RealOrComplex<T> &values, const char *name, F getter) const {
+    size_t count = 0;
+    const T *found = getter(map_, name, &count);
+    if (found == nullptr)
+      return false;
+    if (!fjage_Map_isComplex(map_, name)) {
+      values = std::vector<T>(found, found + count);
+      return true;
+    }
+    std::vector<std::complex<T>> complex(count / 2);
+    for (size_t i = 0; i < complex.size(); i++)
+      complex[i] = std::complex<T>(found[2 * i], found[2 * i + 1]);
+    values = std::move(complex);
+    return true;
+  }
+
   template <class T, class F> bool array(std::vector<T> &values, const char *name, F getter) const {
     size_t count = 0;
     const T *found = getter(map_, name, &count);
@@ -419,6 +494,9 @@ std::optional<T> parameter(const fjage_AgentID *aid, const std::string &param, i
 }
 
 } // namespace detail
+
+using FloatArray = detail::RealOrComplex<float>;
+using DoubleArray = detail::RealOrComplex<double>;
 
 /*
  * Values held by name: all the parameters of an agent, or a map that a message or another map

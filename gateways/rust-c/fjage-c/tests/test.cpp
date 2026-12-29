@@ -122,6 +122,17 @@ struct StatusNtf : Message {
                 armed, retries, timeout)
 };
 
+struct SignalNtf : Message {
+  std::optional<FloatArray> signal;
+  DoubleArray wide;
+  FJAGE_MESSAGE(SignalNtf, "org.arl.fjage.test.SignalNtf", Performative::INFORM, signal, wide)
+};
+
+struct RealSignalNtf : Message {
+  std::optional<std::vector<float>> signal;
+  FJAGE_MESSAGE(RealSignalNtf, "org.arl.fjage.test.SignalNtf", Performative::INFORM, signal)
+};
+
 struct DetailedStatusNtf : StatusNtf {
   int32_t detail = 0;
   FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedStatusNtf",
@@ -502,6 +513,28 @@ static void testBetweenGateways(Gateway &gw) {
   CHECK(ntf->sender == gw.getAgentID());
   CHECK(ntf->messageID == sent.messageID);
   CHECK(std::string(ntf->getClassName()) == "org.arl.fjage.test.StatusNtf");
+
+  /* an array of float or double is real or complex */
+  SignalNtf signal;
+  signal.signal = FloatArray(std::vector<std::complex<float>>{{1, 2}, {3, 4}});
+  signal.wide = std::vector<double>{5, 6};
+  CHECK(toOther.send(signal));
+  auto heard = other.receive<SignalNtf>(5000);
+  REQUIRE(heard);
+  REQUIRE(heard->signal && heard->signal->isComplex());
+  CHECK(heard->signal->size() == 2 && heard->signal->complex()[1] == std::complex<float>(3, 4));
+  const std::vector<double> wide{5, 6};
+  CHECK(!heard->wide.isComplex() && heard->wide.real() == wide);
+  CHECK(heard->wide == signal.wide && heard->signal == signal.signal);
+  THROWS(std::bad_variant_access, heard->wide.complex());
+  CHECK(toOther.send(signal));
+  auto asReal = other.receive<RealSignalNtf>(5000);
+  CHECK(asReal && !asReal->signal);
+  signal.signal = FloatArray(std::vector<float>{7, 8});
+  CHECK(toOther.send(signal));
+  asReal = other.receive<RealSignalNtf>(5000);
+  const std::vector<float> narrow{7, 8};
+  CHECK(asReal && asReal->signal == narrow);
 
   /* a field that is not sent keeps its initial value, unless it can be unset */
   StatusNtf bare;

@@ -337,11 +337,19 @@ void fjage_Map_setMap(fjage_Map *map, const char *key, const fjage_Map *value);
 fjage_AgentID *fjage_Map_getAgentID(const fjage_Map *map, const char *key);
 void fjage_Map_setAgentID(fjage_Map *map, const char *key, const fjage_AgentID *value);
 
+/*
+ * An array of float or double may hold complex numbers. fjage_Map_getFloats()
+ * and fjage_Map_getDoubles() then give the real and imaginary part of each
+ * number in turn. fjage_Map_setComplex() marks an array that was set that
+ * way as complex, or as real again.
+ */
+bool fjage_Map_isComplex(const fjage_Map *map, const char *key);
+void fjage_Map_setComplex(fjage_Map *map, const char *key, bool complex);
+
 typedef struct {
   const char *name;
   fjage_FieldType type;
   size_t offset;
-  size_t lengthOffset;      /* arrays only */
   const char *const *names; /* enums only: the name of each value, from 0 up */
   size_t nameCount;
   size_t size; /* enums only */
@@ -407,6 +415,7 @@ void *fjage_AgentID_parameter_(const fjage_AgentID *aid, const char *param, int3
 void *fjage_Message_as_(const fjage_MessageHeader *msg, const fjage_MessageType *type);
 const char *fjage_Message_getClassName_(const fjage_MessageHeader *msg);
 void *fjage_Message_copy_(const fjage_MessageHeader *msg);
+void fjage_warn_(const char *text);
 fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
 
 #ifdef __cplusplus
@@ -433,7 +442,9 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
  * MaybeLong and array(T), where T is uint8_t, int32_t, int64_t, float, double
  * or String. String and AgentID
  * are written only in a field list, and make fields of type const char * and
- * const fjage_AgentID *. An array `x` comes with a length field `x__length`.
+ * const fjage_AgentID *. array(T) makes a field of type ByteArray, IntArray,
+ * LongArray, FloatArray, DoubleArray or StringArray, whose default is always
+ * an unset array, written NULL.
  *
  * An enum travels as the name of its value. enum(E) needs the names in an
  * array called E_names, in the order of the values, which count from 0:
@@ -467,6 +478,89 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
  * FJAGE_CHILD_MESSAGE(T, Parent, clazz, perf) does the same for a child
  * class. Its field list starts with Parent_FIELDS(F).
  */
+
+/*
+ * An array field. `data` is NULL for an array that is unset, which is not
+ * sent. Bytes(), Ints(), Longs(), Floats(), Doubles() and Strings() make one
+ * from a pointer and a count.
+ *
+ * An array of float or double may hold complex numbers. `data` then has the
+ * real and imaginary part of each number in turn, and `length` counts the
+ * complex numbers, so `data` has twice as many entries. The pointer can be
+ * cast to a pointer to float complex or double complex. ComplexFloats() and
+ * ComplexDoubles() make one from a pointer to complex numbers and a count.
+ */
+typedef struct {
+  const uint8_t *data;
+  size_t length;
+} fjage_ByteArray;
+
+typedef struct {
+  const int32_t *data;
+  size_t length;
+} fjage_IntArray;
+
+typedef struct {
+  const int64_t *data;
+  size_t length;
+} fjage_LongArray;
+
+typedef struct {
+  const fjage_String *data;
+  size_t length;
+} fjage_StringArray;
+
+typedef struct {
+  const float *data;
+  size_t length;
+  bool isComplex;
+} fjage_FloatArray;
+
+typedef struct {
+  const double *data;
+  size_t length;
+  bool isComplex;
+} fjage_DoubleArray;
+
+static inline fjage_ByteArray fjage_Bytes(const uint8_t *data, size_t length) {
+  fjage_ByteArray array = {data, length};
+  return array;
+}
+
+static inline fjage_IntArray fjage_Ints(const int32_t *data, size_t length) {
+  fjage_IntArray array = {data, length};
+  return array;
+}
+
+static inline fjage_LongArray fjage_Longs(const int64_t *data, size_t length) {
+  fjage_LongArray array = {data, length};
+  return array;
+}
+
+static inline fjage_StringArray fjage_Strings(const fjage_String *data, size_t length) {
+  fjage_StringArray array = {data, length};
+  return array;
+}
+
+static inline fjage_FloatArray fjage_Floats(const float *data, size_t length) {
+  fjage_FloatArray array = {data, length, false};
+  return array;
+}
+
+static inline fjage_DoubleArray fjage_Doubles(const double *data, size_t length) {
+  fjage_DoubleArray array = {data, length, false};
+  return array;
+}
+
+static inline fjage_FloatArray fjage_ComplexFloats(const void *data, size_t length) {
+  fjage_FloatArray array = {(const float *)data, length, true};
+  return array;
+}
+
+static inline fjage_DoubleArray fjage_ComplexDoubles(const void *data, size_t length) {
+  fjage_DoubleArray array = {(const double *)data, length, true};
+  return array;
+}
 
 /*
  * A value that may be unset, for a Java Boolean, Integer or Long field. An
@@ -533,17 +627,15 @@ static inline fjage_MaybeLong fjage_UnsetLong(void) {
 #define FJAGE_DECL_MaybeLong(n) fjage_MaybeLong n;
 #define FJAGE_DECL_enum(t) t FJAGE_DECL_ENUM_NAME_
 #define FJAGE_DECL_ENUM_NAME_(n) n;
-#define FJAGE_DECL_ARRAY_uint8_t(n) const uint8_t *n; size_t n##__length;
-#define FJAGE_DECL_ARRAY_int32_t(n) const int32_t *n; size_t n##__length;
-#define FJAGE_DECL_ARRAY_int64_t(n) const int64_t *n; size_t n##__length;
-#define FJAGE_DECL_ARRAY_float(n) const float *n; size_t n##__length;
-#define FJAGE_DECL_ARRAY_double(n) const double *n; size_t n##__length;
+#define FJAGE_DECL_ARRAY_uint8_t(n) fjage_ByteArray n;
+#define FJAGE_DECL_ARRAY_int32_t(n) fjage_IntArray n;
+#define FJAGE_DECL_ARRAY_int64_t(n) fjage_LongArray n;
+#define FJAGE_DECL_ARRAY_float(n) fjage_FloatArray n;
+#define FJAGE_DECL_ARRAY_double(n) fjage_DoubleArray n;
 #define FJAGE_DECL_array(t) FJAGE_DECL_ARRAY_##t
-#define FJAGE_DECL_ARRAY_String(n) const fjage_String *n; size_t n##__length;
+#define FJAGE_DECL_ARRAY_String(n) fjage_StringArray n;
 
-#define FJAGE_ROW_SCALAR_(n, sent, t) { sent, t, offsetof(fjage_T_, n), 0, NULL, 0, 0 },
-#define FJAGE_ROW_ARRAY_(n, sent, t) \
-  { sent, t, offsetof(fjage_T_, n), offsetof(fjage_T_, n##__length), NULL, 0, 0 },
+#define FJAGE_ROW_SCALAR_(n, sent, t) { sent, t, offsetof(fjage_T_, n), NULL, 0, 0 },
 #define FJAGE_ROW_int32_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT32)
 #define FJAGE_ROW_int64_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT64)
 #define FJAGE_ROW_float(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_FLOAT)
@@ -556,16 +648,16 @@ static inline fjage_MaybeLong fjage_UnsetLong(void) {
 #define FJAGE_ROW_MaybeLong(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_MAYBE_LONG)
 #define FJAGE_ROW_enum(t)                                                      \
   { .names = t##_names, .nameCount = sizeof(t##_names) / sizeof(t##_names[0]), \
-    .size = sizeof(t), .lengthOffset = 0, FJAGE_ROW_ENUM_REST_
+    .size = sizeof(t), FJAGE_ROW_ENUM_REST_
 #define FJAGE_ROW_ENUM_REST_(n, sent) \
   .name = sent, .type = FJAGE_ENUM, .offset = offsetof(fjage_T_, n) },
-#define FJAGE_ROW_ARRAY_uint8_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_BYTE_ARRAY)
-#define FJAGE_ROW_ARRAY_int32_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_INT_ARRAY)
-#define FJAGE_ROW_ARRAY_int64_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_LONG_ARRAY)
-#define FJAGE_ROW_ARRAY_float(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_FLOAT_ARRAY)
-#define FJAGE_ROW_ARRAY_double(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_DOUBLE_ARRAY)
+#define FJAGE_ROW_ARRAY_uint8_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_BYTE_ARRAY)
+#define FJAGE_ROW_ARRAY_int32_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT_ARRAY)
+#define FJAGE_ROW_ARRAY_int64_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_LONG_ARRAY)
+#define FJAGE_ROW_ARRAY_float(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_FLOAT_ARRAY)
+#define FJAGE_ROW_ARRAY_double(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_DOUBLE_ARRAY)
 #define FJAGE_ROW_array(t) FJAGE_ROW_ARRAY_##t
-#define FJAGE_ROW_ARRAY_String(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_STRING_LIST)
+#define FJAGE_ROW_ARRAY_String(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_STRING_LIST)
 
 #define FJAGE_HEAD_(first, ...) first
 #define FJAGE_NEXT_(first, next, ...) next
@@ -585,7 +677,13 @@ static inline fjage_MaybeLong fjage_UnsetLong(void) {
 #define FJAGE_INIT_String FJAGE_INIT_PLAIN_
 #define FJAGE_INIT_AgentID FJAGE_INIT_PLAIN_
 #define FJAGE_INIT_enum(t) FJAGE_INIT_PLAIN_
-#define FJAGE_INIT_array(t) FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_array(t) FJAGE_INIT_ARRAY_##t
+#define FJAGE_INIT_ARRAY_uint8_t(n, ...) .n = { NULL, 0 },
+#define FJAGE_INIT_ARRAY_int32_t(n, ...) .n = { NULL, 0 },
+#define FJAGE_INIT_ARRAY_int64_t(n, ...) .n = { NULL, 0 },
+#define FJAGE_INIT_ARRAY_String(n, ...) .n = { NULL, 0 },
+#define FJAGE_INIT_ARRAY_float(n, ...) .n = { NULL, 0, false },
+#define FJAGE_INIT_ARRAY_double(n, ...) .n = { NULL, 0, false },
 
 /* The default of a Maybe field is one of the words below, which stands for a fixed value here. */
 #define FJAGE_INIT_MAYBE_(n, ...) .n = FJAGE_MAYBE_HEAD_(__VA_ARGS__, unused),
@@ -622,7 +720,7 @@ static inline fjage_MaybeLong fjage_UnsetLong(void) {
     typedef T fjage_T_;                                                        \
     static const fjage_Field fields[] = {                                      \
       FIELDS(FJAGE_FIELD_ROW_)                                                 \
-      { NULL, FJAGE_INT32, 0, 0, NULL, 0, 0 }                                            \
+      { NULL, FJAGE_INT32, 0, NULL, 0, 0 }                                               \
     };                                                                         \
     static const fjage_T_ defaults = { .perf = PERF, FIELDS(FJAGE_FIELD_INIT_) }; \
     static const fjage_MessageType type = {                                    \
@@ -705,6 +803,10 @@ FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE);
 #define fjage_Message_getStrings(msg, ...)                                                         \
   fjage_Map_getStrings(fjage_Message_fields(msg), __VA_ARGS__)
 #define fjage_Message_getMap(msg, ...) fjage_Map_getMap(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_isComplex(msg, ...)                                                          \
+  fjage_Map_isComplex(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setComplex(msg, ...)                                                         \
+  fjage_Map_setComplex(fjage_Message_fields(msg), __VA_ARGS__)
 #define fjage_Message_getAgentID(msg, ...)                                                         \
   fjage_Map_getAgentID(fjage_Message_fields(msg), __VA_ARGS__)
 #define fjage_Message_setBool(msg, ...) fjage_Map_setBool(fjage_Message_fields(msg), __VA_ARGS__)
@@ -779,6 +881,20 @@ typedef fjage_Message Message;
 #define Message_PERF fjage_Message_PERF
 #define Message_FIELDS fjage_Message_FIELDS
 
+#define ByteArray fjage_ByteArray
+#define IntArray fjage_IntArray
+#define LongArray fjage_LongArray
+#define StringArray fjage_StringArray
+#define FloatArray fjage_FloatArray
+#define DoubleArray fjage_DoubleArray
+#define Bytes fjage_Bytes
+#define Ints fjage_Ints
+#define Longs fjage_Longs
+#define Strings fjage_Strings
+#define Floats fjage_Floats
+#define Doubles fjage_Doubles
+#define ComplexFloats fjage_ComplexFloats
+#define ComplexDoubles fjage_ComplexDoubles
 #define MaybeBool fjage_MaybeBool
 #define MaybeInt fjage_MaybeInt
 #define MaybeLong fjage_MaybeLong
@@ -878,6 +994,10 @@ typedef fjage_Message Message;
 #define Map_getDoubles fjage_Map_getDoubles
 #define Map_getStrings fjage_Map_getStrings
 #define Map_getMap fjage_Map_getMap
+#define Map_isComplex fjage_Map_isComplex
+#define Map_setComplex fjage_Map_setComplex
+#define Message_isComplex fjage_Message_isComplex
+#define Message_setComplex fjage_Message_setComplex
 #define Map_getAgentID fjage_Map_getAgentID
 #define Map_setBool fjage_Map_setBool
 #define Map_setInt fjage_Map_setInt

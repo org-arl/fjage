@@ -35,6 +35,15 @@ pub(crate) fn init() {
     });
 }
 
+/// Logs a warning from the C++ header, which has no log of its own.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_warn_(text: *const std::ffi::c_char) {
+    init();
+    if let Some(text) = unsafe { crate::text(text) } {
+        log::warn!("{text}");
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn fjage_setLogLevel(level: u32) {
     init();
