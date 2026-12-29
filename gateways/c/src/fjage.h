@@ -51,6 +51,9 @@ typedef enum {
 /// is disconnected are lost. The host name is looked up only once. Use fjage_set_reconnect() to turn
 /// this off.
 ///
+/// If the master container asks the gateway to shut down, which it also does when it is shut down itself,
+/// the gateway disconnects and does not reconnect. Unread messages can still be received.
+///
 /// @param hostname       Host name or IP address
 /// @param port           TCP port number
 /// @return               Gateway, or NULL if the connection fails

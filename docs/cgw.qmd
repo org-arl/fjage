@@ -57,7 +57,9 @@ However, a successfully sent message should not be freed by the caller.
 
 The C gateway has no thread of its own, and only uses the connection while your program is in one of its functions. The master container drops a connection that is silent for over 60 seconds, so call a function that uses the connection, such as `fjage_receive()`, `fjage_send()` or `fjage_is_connected()`, more often than that. A program that is busy with other work can call `fjage_is_connected(gw)` every 15 to 30 seconds.
 
-If a TCP connection is lost, for example because the master container restarts, the gateway reconnects during these calls and restores its subscriptions. Until then, `fjage_receive()` keeps waiting for its timeout, `fjage_send()` returns an error, and `fjage_is_connected()` returns false. Messages sent to the gateway while it is disconnected are lost.
+If a TCP connection is lost, for example because of a network failure or because the master container crashes and restarts, the gateway reconnects during these calls and restores its subscriptions. Until then, `fjage_receive()` keeps waiting for its timeout, `fjage_send()` returns an error, and `fjage_is_connected()` returns false. Messages sent to the gateway while it is disconnected are lost.
+
+The gateway does not reconnect if the master container asks it to shut down. This happens when the master container is shut down on purpose, for example with `shutdown` in its shell. Close the gateway and open a new one to connect again.
 
 If your program handles a lost connection itself, turn reconnecting off. `fjage_receive()` then returns NULL as soon as the connection is lost, so check the connection in the loop:
 
@@ -72,7 +74,7 @@ while (fjage_is_connected(gw)) {
 fjage_close(gw);
 ```
 
-Gateways over a serial port do not reconnect. They notice when the serial device is lost, but not when the master container restarts.
+Gateways over a serial port do not reconnect. They notice when the serial device is lost or when the master container is shut down on purpose, but not when it crashes and restarts.
 
 ## Close a connection
 

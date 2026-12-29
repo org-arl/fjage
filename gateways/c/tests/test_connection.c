@@ -486,6 +486,22 @@ static void restart_master(void* p) {
   master_send_msg(m, "B", "#topic");
 }
 
+static void test_shutdown(void) {
+  master_t m = connect_gateway();
+  master_send_msg(&m, "A", fjage_get_agent_id(m.gw));
+  master_send(&m, "{\"action\": \"shutdown\"}");
+  double t0 = current_time();
+  test_assert("shutdown (receive)", fjage_receive(m.gw, "B", NULL, 3000) == NULL && current_time()-t0 < 1);
+  test_assert("shutdown (is_connected)", !fjage_is_connected(m.gw));
+  close_fd(m.fd);
+  m.fd = -1;
+  sleep_ms(100);
+  test_assert("shutdown (send)", send_msg(m.gw) == -1);
+  test_assert("shutdown (does not reconnect)", !readable(m.listener, 500));
+  test_assert("shutdown (unread message kept)", received(fjage_receive(m.gw, NULL, NULL, 0), "A"));
+  disconnect_gateway(&m);
+}
+
 static void test_restart(void) {
   master_t m = connect_gateway();
   fjage_aid_t topic = fjage_aid_topic("topic");
@@ -764,6 +780,7 @@ static const struct {
   { "loss",       test_lost_connection },
   { "large",      test_large_message },
   { "stalled",    test_stalled_master },
+  { "shutdown",   test_shutdown },
   { "restart",    test_restart },
   { "idledrop",   test_idle_drop },
   { "reconnect",  test_reconnecting },

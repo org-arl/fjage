@@ -584,6 +584,9 @@ static bool json_process(fjage_gw_t gw, char* json, const char* id) {
           if (id == NULL) rv = true;
         }
       }
+    } else if (!strcmp(action, "shutdown")) {
+      fgw->reconnect = false;
+      if (fgw->state == CONNECTED) connection_lost(fgw);
     } else {
       char s[256];
       sprintf(s, "{\"id\": \"%s\", \"inResponseTo\": \"%s\", \"answer\": false}\n", json_gets(json, tokens, "id"), action);

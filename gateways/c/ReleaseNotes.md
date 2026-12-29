@@ -18,6 +18,7 @@ The C gateway has no version number of its own and is not published as a separat
 - `fjage_agents_for_service()` returns -1 if the gateway is not connected.
 - `fjage_receive()` and `fjage_receive_any()` with a timeout of 0 return messages that have arrived but were not read yet.
 - `fjage_close()` tells the master container that the gateway is closing.
+- The gateway disconnects and does not reconnect if the master container asks it to shut down, which also happens when the master container is shut down from its shell.
 - Subscribing to a topic twice has no further effect, so unsubscribing once is enough.
 
 ### Fixed
