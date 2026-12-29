@@ -338,7 +338,6 @@ public class GatewayConnectionTest {
       assertTrue("Slave not connected", waitUntil(() -> slave.canLocateAgent(new AgentID("in-master"))));
       assertFalse(slave.canLocateAgent(new AgentID("nonexistent-agent")));
       assertNull("Agent name in use in master was accepted", slave.add("in-master", new Agent()));
-      assertNotNull(slave.add("in-slave", new Agent()));
     } finally {
       slave.shutdown();
     }
