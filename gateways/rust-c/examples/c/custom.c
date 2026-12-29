@@ -12,14 +12,22 @@
 #include <stdlib.h>
 
 /*
+ * An enum is sent as the name of its value, so it needs the names. A value
+ * whose name is NULL means that the field is unset, and is not sent.
+ */
+typedef enum { Units_UNSET, Units_CELSIUS, Units_FAHRENHEIT } Units;
+static const char *const Units_names[] = {NULL, "CELSIUS", "FAHRENHEIT"};
+
+/*
  * A message is defined by a list of its fields: type, name and default.
  * FJAGE_MESSAGE turns the list into a struct, and takes the fully qualified
  * class name and the performative that a new message starts with.
  */
 #define WeatherForecastReq_FIELDS(F) \
-  F(String,  city,    NULL)          \
-  F(String,  country, NULL)          \
-  F(int32_t, days,    1)
+  F(String,      city,    NULL)      \
+  F(String,      country, NULL)      \
+  F(int32_t,     days,    1)         \
+  F(enum(Units), units,   Units_UNSET)
 
 FJAGE_MESSAGE(WeatherForecastReq, "org.example.WeatherForecastReq", Performative_REQUEST);
 
@@ -29,11 +37,16 @@ FJAGE_MESSAGE(WeatherForecastReq, "org.example.WeatherForecastReq", Performative
  */
 #define new_WeatherForecastReq(...) FJAGE_NEW_(WeatherForecastReq, __VA_ARGS__)
 
-/* An array field `outlook` comes with its length in `outlook_length`. */
-#define WeatherForecastRsp_FIELDS(F) \
-  F(double,        minTemp, 0)       \
-  F(double,        maxTemp, 0)       \
-  F(array(String), outlook, NULL)
+/*
+ * An array field `outlook` comes with its length in `outlook__length`.
+ * MaybeInt and MaybeBool hold a Java Integer and Boolean, which may be unset.
+ */
+#define WeatherForecastRsp_FIELDS(F)       \
+  F(double,        minTemp,  0)            \
+  F(double,        maxTemp,  0)            \
+  F(array(String), outlook,  NULL)         \
+  F(MaybeInt,      humidity, UnsetInt())   \
+  F(MaybeBool,     rain,     UnsetBool())
 
 FJAGE_MESSAGE(WeatherForecastRsp, "org.example.WeatherForecastRsp", Performative_INFORM);
 
@@ -48,14 +61,18 @@ int main(int argc, char **argv) {
   WeatherForecastRsp *rsp = AgentID_request(
       weather,
       WeatherForecastRsp,
-      new_WeatherForecastReq(.city = "London", .days = 3),
+      new_WeatherForecastReq(.city = "London", .days = 3, .units = Units_CELSIUS),
       DEFAULT_TIMEOUT,
       NULL);
 
   if (rsp != NULL) {
     printf("between %g and %g degrees\n", rsp->minTemp, rsp->maxTemp);
-    for (size_t i = 0; i < rsp->outlook_length; i++)
+    for (size_t i = 0; i < rsp->outlook__length; i++)
       printf("  %s\n", rsp->outlook[i]);
+
+    /* A field that the agent did not send is unset. */
+    if (rsp->humidity.isSet) printf("humidity %d%%\n", rsp->humidity.value);
+    printf("rain: %s\n", Some(rsp->rain, false) ? "yes" : "no or not known");
   } else {
     printf("no reply: is there a weather agent in the container?\n");
   }

@@ -52,6 +52,13 @@ FJAGE_MESSAGE(SendMsgReq, "org.arl.fjage.test.SendMsgReq", Performative_REQUEST)
 #define SendMsgRsp_FIELDS(F) F(int32_t, id, 0) F(int32_t, kind, 0, "type")
 FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative_INFORM);
 
+typedef enum { Priority_NORMAL, Priority_HIGH } Priority;
+static const char *const Priority_names[] = {"NORMAL", "HIGH"};
+
+typedef enum { Mode_UNSET, Mode_IDLE, Mode_ACTIVE } Mode;
+static const char *const Mode_names[] = {NULL, "org.arl.fjage.test.Mode.IDLE",
+                                         "org.arl.fjage.test.Mode.ACTIVE"};
+
 #define StatusNtf_FIELDS(F)                                                                        \
   F(int32_t, count, -1)                                                                            \
   F(int64_t, when, 0)                                                                              \
@@ -64,7 +71,13 @@ FJAGE_MESSAGE(SendMsgRsp, "org.arl.fjage.test.SendMsgRsp", Performative_INFORM);
   F(array(int64_t), times, NULL)                                                                   \
   F(array(float), samples, NULL)                                                                   \
   F(array(double), levels, NULL)                                                                   \
-  F(array(String), names, NULL)
+  F(array(String), names, NULL)                                                                    \
+  F(enum(Priority), priority, Priority_NORMAL)                                                     \
+  F(enum(Mode), mode, Mode_IDLE)                                                                   \
+  F(AgentID, link, NULL)                                                                           \
+  F(MaybeBool, armed, UnsetBool())                                                                 \
+  F(MaybeInt, retries, SomeInt(3))                                                                 \
+  F(MaybeLong, timeout, UnsetLong())
 FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative_INFORM);
 #define new_StatusNtf(...) FJAGE_NEW_(StatusNtf, __VA_ARGS__)
 
@@ -210,7 +223,7 @@ static void test_shell(Gateway *gw) {
     contents[i] = (uint8_t)i;
 
   PutFileReq *put = new_PutFileReq(.filename = filename, .contents = contents,
-                                   .contents_length = sizeof(contents));
+                                   .contents__length = sizeof(contents));
   CHECK(put->messageID == NULL);
   rsp = AgentID_request(shell, Message, put, 5000, NULL);
   CHECK(put->messageID != NULL && strlen(put->messageID) == 36);
@@ -222,7 +235,7 @@ static void test_shell(Gateway *gw) {
   GetFileRsp *file = AgentID_request(shell, GetFileRsp, new_GetFileReq(.filename = filename),
                                      DEFAULT_TIMEOUT, NULL);
   REQUIRE(file != NULL);
-  CHECK(file->contents_length == sizeof(contents));
+  CHECK(file->contents__length == sizeof(contents));
   CHECK(memcmp(file->contents, contents, sizeof(contents)) == 0);
   CHECK(strcmp(file->filename, filename) == 0);
   CHECK(!file->directory);
@@ -237,7 +250,7 @@ static void test_shell(Gateway *gw) {
       AgentID_request(shell, GetFileRsp,
                       new_GetFileReq(.filename = filename, .offset = 5, .length = 4), 5000, NULL);
   REQUIRE(file != NULL);
-  CHECK(file->offset == 5 && file->contents_length == 4 && file->contents[0] == 5);
+  CHECK(file->offset == 5 && file->contents__length == 4 && file->contents[0] == 5);
   fjage_free(file);
 
   /* a typed reply can also be taken as any message and turned into its struct */
@@ -246,7 +259,7 @@ static void test_shell(Gateway *gw) {
   GetFileRsp *listing = Message_as(GetFileRsp, rsp);
   REQUIRE(listing != NULL);
   CHECK(listing->directory);
-  CHECK(listing->contents_length > 0);
+  CHECK(listing->contents__length > 0);
   bool directory = false;
   CHECK(Message_getBool(rsp, "directory", &directory) && directory);
   fjage_free(rsp);
@@ -407,6 +420,16 @@ static void test_parameters(Gateway *gw) {
   CHECK(AgentID_getInt(server, "y", FJAGE_NO_INDEX, &i, &err) && err == FJAGE_OK);
   fjage_setLogLevel(FJAGE_LOG_WARN);
 
+  /* an enum parameter is read as its name, in the form that Java sends for that enum */
+  AgentID *modes = Gateway_agent(gw, "mode");
+  char *priority = AgentID_getString(modes, "priority", FJAGE_NO_INDEX, &err);
+  CHECK(priority != NULL && strcmp(priority, "NORMAL") == 0);
+  fjage_free(priority);
+  char *mode = AgentID_getString(modes, "mode", FJAGE_NO_INDEX, &err);
+  CHECK(mode != NULL && strcmp(mode, Mode_names[Mode_IDLE]) == 0);
+  fjage_free(mode);
+  fjage_free(modes);
+
   fjage_free(server);
 }
 
@@ -471,25 +494,43 @@ static void test_between_gateways(Gateway *gw) {
 
   /* a struct with every field type, sent with most fields set */
   const char *names[] = {"a", "bc"};
-  CHECK(AgentID_send(to_other,
-                     new_StatusNtf(.count = 3, .when = 1234567890123, .rssi = -4.5f, .level = 2.5,
-                                   .ok = false, .label = "hello", .data = (uint8_t[]){1, 2, 255},
-                                   .data_length = 3, .counts = (int32_t[]){-1, 2},
-                                   .counts_length = 2, .times = (int64_t[]){1234567890123},
-                                   .times_length = 1, .samples = (float[]){1.5f, -2.5f},
-                                   .samples_length = 2, .levels = (double[]){0.1},
-                                   .levels_length = 1, .names = names, .names_length = 2)));
+  CHECK(AgentID_send(
+      to_other, new_StatusNtf(.count = 3, .when = 1234567890123, .rssi = -4.5f, .level = 2.5,
+                              .ok = false, .label = "hello", .data = (uint8_t[]){1, 2, 255},
+                              .data__length = 3, .counts = (int32_t[]){-1, 2}, .counts__length = 2,
+                              .times = (int64_t[]){1234567890123}, .times__length = 1,
+                              .samples = (float[]){1.5f, -2.5f}, .samples__length = 2,
+                              .levels = (double[]){0.1}, .levels__length = 1, .names = names,
+                              .names__length = 2, .priority = Priority_HIGH, .mode = Mode_ACTIVE,
+                              .link = Gateway_getAgentID(gw), .armed = SomeBool(false),
+                              .retries = SomeInt(7), .timeout = SomeLong(1234567890123))));
   StatusNtf *ntf = Gateway_receiveByType(other, StatusNtf, 5000, NULL);
   REQUIRE(ntf != NULL);
   CHECK(ntf->count == 3 && ntf->when == 1234567890123 && ntf->rssi == -4.5f && ntf->level == 2.5 &&
         !ntf->ok);
   CHECK(strcmp(ntf->label, "hello") == 0);
-  CHECK(ntf->data_length == 3 && ntf->data[2] == 255);
-  CHECK(ntf->counts_length == 2 && ntf->counts[0] == -1);
-  CHECK(ntf->times_length == 1 && ntf->times[0] == 1234567890123);
-  CHECK(ntf->samples_length == 2 && ntf->samples[1] == -2.5f);
-  CHECK(ntf->levels_length == 1 && ntf->levels[0] == 0.1);
-  CHECK(ntf->names_length == 2 && strcmp(ntf->names[1], "bc") == 0);
+  CHECK(ntf->data__length == 3 && ntf->data[2] == 255);
+  CHECK(ntf->counts__length == 2 && ntf->counts[0] == -1);
+  CHECK(ntf->times__length == 1 && ntf->times[0] == 1234567890123);
+  CHECK(ntf->samples__length == 2 && ntf->samples[1] == -2.5f);
+  CHECK(ntf->levels__length == 1 && ntf->levels[0] == 0.1);
+  CHECK(ntf->names__length == 2 && strcmp(ntf->names[1], "bc") == 0);
+  CHECK(ntf->priority == Priority_HIGH);
+  CHECK(strcmp(Message_getString(ntf, "priority"), "HIGH") == 0);
+  CHECK(ntf->mode == Mode_ACTIVE);
+  CHECK(strcmp(Message_getString(ntf, "mode"), "org.arl.fjage.test.Mode.ACTIVE") == 0);
+  CHECK(ntf->armed.isSet && !ntf->armed.value);
+  CHECK(ntf->retries.isSet && ntf->retries.value == 7 && Some(ntf->retries, 1) == 7);
+  CHECK(ntf->timeout.isSet && ntf->timeout.value == 1234567890123);
+  REQUIRE(ntf->link != NULL);
+  CHECK(strcmp(AgentID_getName(ntf->link), AgentID_getName(Gateway_getAgentID(gw))) == 0);
+  CHECK(AgentID_send(ntf->link, new_StatusNtf(.count = 4)));
+  StatusNtf *back = Gateway_receiveByType(gw, StatusNtf, 5000, NULL);
+  CHECK(back != NULL && back->count == 4);
+  fjage_free(back);
+  AgentID *link = Message_getAgentID(ntf, "link");
+  CHECK(link != NULL && strcmp(AgentID_getName(link), AgentID_getName(ntf->link)) == 0);
+  fjage_free(link);
   CHECK(strcmp(AgentID_getName(ntf->sender), AgentID_getName(Gateway_getAgentID(gw))) == 0);
   size_t n = 0;
   const double *as_doubles = Message_getDoubles(ntf, "samples", &n);
@@ -497,12 +538,22 @@ static void test_between_gateways(Gateway *gw) {
   CHECK(Message_getDoubles(ntf, "samples", &n) == as_doubles);
   fjage_free(ntf);
 
-  /* a field that is not sent arrives with its default */
-  CHECK(AgentID_send(to_other, new_StatusNtf(.count = 9)));
+  /* a new message starts with its defaults; a field that can be unset arrives unset if not sent */
+  StatusNtf *fresh = new_StatusNtf(.count = 9);
+  CHECK(fresh->mode == Mode_IDLE && fresh->retries.isSet && fresh->retries.value == 3);
+  CHECK(!fresh->armed.isSet && !fresh->timeout.isSet && Some(fresh->timeout, 5) == 5);
+  CHECK(
+      AgentID_send(to_other, new_StatusNtf(.count = 9, .mode = Mode_UNSET, .retries = UnsetInt())));
   ntf = Gateway_receiveByType(other, StatusNtf, 5000, NULL);
   REQUIRE(ntf != NULL);
   CHECK(ntf->count == 9 && isnan(ntf->rssi) && ntf->level == 1.5 && ntf->ok);
-  CHECK(ntf->label == NULL && ntf->data == NULL && ntf->data_length == 0 && ntf->names == NULL);
+  CHECK(ntf->label == NULL && ntf->data == NULL && ntf->data__length == 0 && ntf->names == NULL);
+  CHECK(ntf->priority == Priority_NORMAL && ntf->link == NULL);
+  CHECK(ntf->mode == Mode_UNSET && Message_getString(ntf, "mode") == NULL);
+  CHECK(!ntf->armed.isSet && !ntf->armed.value);
+  CHECK(!ntf->retries.isSet && ntf->retries.value == 0 && Some(ntf->retries, 1) == 1);
+  CHECK(!ntf->timeout.isSet);
+  CHECK(Message_getAgentID(ntf, "link") == NULL);
   double level = 0;
   CHECK(!Message_getDouble(ntf, "rssi", &level) || isnan(level));
   fjage_free(ntf);

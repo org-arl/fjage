@@ -257,10 +257,14 @@ The fields that are not named keep their defaults. The message is an ordinary lo
 A program defines a message class of its own from a list of its fields:
 
 ```c
+typedef enum { Units_UNSET, Units_CELSIUS, Units_FAHRENHEIT } Units;
+static const char *const Units_names[] = {NULL, "CELSIUS", "FAHRENHEIT"};
+
 #define WeatherForecastReq_FIELDS(F) \
-  F(String,  city,    NULL)          \
-  F(String,  country, NULL)          \
-  F(int32_t, days,    1)
+  F(String,      city,    NULL)      \
+  F(String,      country, NULL)      \
+  F(int32_t,     days,    1)         \
+  F(enum(Units), units,   Units_UNSET)
 
 FJAGE_MESSAGE(WeatherForecastReq, "org.example.WeatherForecastReq", Performative_REQUEST);
 
@@ -272,9 +276,49 @@ Each line of the list gives the type, the name and the default of one field. The
 The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)`. Without it, the message is built with `fjage_new(WeatherForecastReq, ...)`.
 
 - **Field names.** A field is sent under the name it has in the list, so the names are those of the Java class. A fourth item on the line gives another name to send the field under, for a name that C does not allow: `F(bool, auto_, false, "auto")`.
-- **Field types.** A field is an `int32_t`, `int64_t`, `float`, `double`, `bool` or `String`, or an `array(E)` where `E` is `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `String`. `String` is written only in a field list, and makes a field of type `const char *`.
-- **Arrays.** An array field `outlook` is a pointer, and comes with a second field `outlook_length` that holds the number of items.
-- **Absent fields.** A `String` or array that is `NULL`, or a `float` or `double` that is `NaN`, is not sent. A field that is missing from a received message has its default.
+- **Field types.** A field is an `int32_t`, `int64_t`, `float`, `double`, `bool`, `String`, `AgentID`, `enum(E)`, `MaybeBool`, `MaybeInt` or `MaybeLong`, or an `array(T)` where `T` is `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `String`. `String` and `AgentID` are written only in a field list, and make fields of type `const char *` and `const AgentID *`.
+- **Enums.** An enum travels as the name of its value, as fjåge sends enums. A field `enum(Priority)` needs the names in an array called `Priority_names`, in the order of the values, which count from 0:
+
+  ```c
+  typedef enum { Priority_NORMAL, Priority_HIGH } Priority;
+  static const char *const Priority_names[] = {"NORMAL", "HIGH"};
+  ```
+
+  The names are those that Java sends for that enum. A plain Java enum is sent by its short name, as above. An enum that implements `Parameter`, or whose class is registered with `EnumTypeAdapter`, is sent with its class name, so its names are written in full:
+
+  ```c
+  static const char *const Mode_names[] = {"org.example.Mode.IDLE", "org.example.Mode.ACTIVE"};
+  ```
+
+  An enum field that may have no value has one more value for that, with `NULL` as its name. That value is not sent:
+
+  ```c
+  typedef enum { Priority_UNSET, Priority_NORMAL, Priority_HIGH } Priority;
+  static const char *const Priority_names[] = {NULL, "NORMAL", "HIGH"};
+  ```
+
+  A received name that is not in the array is logged, and the field is unset.
+- **Optional values.** `MaybeBool`, `MaybeInt` and `MaybeLong` hold a Java `Boolean`, `Integer` or `Long`, which may have no value. Each is a small struct with two members, `isSet` and `value`. `SomeBool()`, `SomeInt()` and `SomeLong()` make one that is set, and `UnsetBool()`, `UnsetInt()` and `UnsetLong()` make one that is unset. `Some(x, fallback)` gives the value of `x`, or `fallback` if `x` is unset:
+
+  ```c
+  #define StatusNtf_FIELDS(F)       \
+    F(MaybeBool, armed, UnsetBool()) \
+    F(MaybeInt, retries, SomeInt(3)) \
+    F(MaybeLong, timeout, UnsetLong())
+  FJAGE_MESSAGE(StatusNtf, "org.example.StatusNtf", Performative_INFORM);
+
+  StatusNtf *ntf = fjage_new(StatusNtf, .armed = SomeBool(true), .timeout = SomeLong(5000));
+  ntf->retries = UnsetInt();
+
+  if (ntf->timeout.isSet) printf("%lld\n", (long long)ntf->timeout.value);
+  int32_t retries = Some(ntf->retries, 1);
+  ```
+
+  A value that is unset is not sent, and its `value` is `false` or 0. The default in the field list is written with one of the six functions and a constant. Setting `value` alone does not set the field; use the functions.
+- **Agent IDs.** An `AgentID` field works as `sender` and `recipient` do. In a received message it belongs to the message, and can be used to reach that agent, for example with `AgentID_request()`. To send one, point the field at any agent ID; the library copies it.
+- **Arrays.** An array field `outlook` is a pointer, and comes with a second field `outlook__length` that holds the number of items.
+- **Defaults.** The default in the field list is the value a new message starts with.
+- **Absent fields.** A field is unset if it is a `String`, `AgentID` or array that is `NULL`, a `float` or `double` that is `NaN`, an enum value whose name is `NULL`, or a `MaybeBool`, `MaybeInt` or `MaybeLong` that is not set. An unset field is not sent. A field that is missing from a received message is unset, whatever its default, as a Java field that is `null`. A field of a type that cannot be unset, such as an `int32_t`, has its default.
 
 A child class is defined with `FJAGE_CHILD_MESSAGE`, which also takes the parent. Its field list starts with the parent's list:
 
@@ -344,11 +388,13 @@ bool Map_getDouble(const Map *map, const char *key, double *value);
 const char *Map_getString(const Map *map, const char *key);
 const int32_t *Map_getInts(const Map *map, const char *key, size_t *count);
 const Map *Map_getMap(const Map *map, const char *key);
+AgentID *Map_getAgentID(const Map *map, const char *key);
 
 void Map_setInt(Map *map, const char *key, int32_t value);
 void Map_setString(Map *map, const char *key, const char *value);
 void Map_setInts(Map *map, const char *key, const int32_t *values, size_t count);
 void Map_setMap(Map *map, const char *key, const Map *value);
+void Map_setAgentID(Map *map, const char *key, const AgentID *value);
 ```
 
 The array getters are `Map_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_getDoubles` and `_getStrings`. There is a setter for each getter, with `set` in place of `get`.
@@ -356,6 +402,7 @@ The array getters are `Map_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_g
 - A getter returns `false`, or `NULL`, if the value is absent or of another type. A number is read as any number type that can hold it.
 - Text, arrays, maps and keys that a map returns are borrowed, and valid until the map is changed or released.
 - A setter copies what it is given. Setting text, an array or a map to `NULL` removes the value.
+- `Map_getAgentID()` returns a new agent ID, to release with `fjage_free()`. One from the fields of a received message can be used to reach that agent.
 - A map from `Map_getMap()` is a copy. Changing it does not change the map it came from, until it is put back with `Map_setMap()`.
 
 This prints every value of a map that is text or a number:
@@ -488,6 +535,8 @@ Map *AgentID_getAll(const AgentID *aid, int32_t index, int *err);
 ```
 
 `AgentID_getAll()` reads every parameter of the agent into a map, or every indexed parameter at `index`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. A getter on this map also accepts the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. Setters and `Map_key()` always use the full name. The map is released with `fjage_free()`. On failure the result is `NULL`, with the codes that the getters use.
+
+A parameter whose value is a Java enum is read as text with `AgentID_getString()`, and gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`. It is set with `AgentID_setString()`, if the agent accepts the name as text.
 
 ### Setters
 

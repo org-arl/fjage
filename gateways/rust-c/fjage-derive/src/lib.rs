@@ -1,4 +1,4 @@
-//! The `#[fjage::message]` attribute. Use it through the `fjage` crate.
+//! The `#[fjage::message]` and `#[fjage::enumeration]` attributes. Use them through the `fjage` crate.
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
@@ -151,11 +151,18 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
         json_names.push(json_name.clone());
         encoders.push(quote! { msg.set(#json_name, ::core::clone::Clone::clone(&self.#ident)); });
         decoders.push(quote! {
-            if let ::core::option::Option::Some(value) = msg.get(#json_name) {
-                match ::fjage::FromValue::from_value(value) {
-                    ::core::option::Option::Some(v) => out.#ident = v,
-                    ::core::option::Option::None => ::fjage::__private::field_mismatch(Self::CLASS, #json_name),
+            let found = match msg.get(#json_name) {
+                ::core::option::Option::Some(value) => {
+                    let found = ::fjage::FromValue::from_field(value, msg);
+                    if found.is_none() {
+                        ::fjage::__private::field_mismatch(Self::CLASS, #json_name);
+                    }
+                    found
                 }
+                ::core::option::Option::None => ::core::option::Option::None,
+            };
+            if let ::core::option::Option::Some(v) = found.or_else(::fjage::FromValue::unset) {
+                out.#ident = v;
             }
         });
     }
@@ -232,6 +239,120 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
 
             fn register() {
                 ::fjage::__private::register_class(Self::CLASS, #parent);
+            }
+        }
+    })
+}
+
+fn java_constant(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        let after_lower = i > 0 && (chars[i - 1].is_lowercase() || chars[i - 1].is_ascii_digit());
+        let before_lower = i > 0 && chars.get(i + 1).is_some_and(|next| next.is_lowercase());
+        if c.is_uppercase() && (after_lower || before_lower) {
+            out.push('_');
+        }
+        out.extend(c.to_uppercase());
+    }
+    out
+}
+
+/// Turns an enum into a value that a message field or a parameter can hold.
+///
+/// ```ignore
+/// #[fjage::enumeration]
+/// pub enum Priority {
+///     Normal,
+///     VeryHigh,
+/// }
+///
+/// #[fjage::enumeration("com.example.Mode")]
+/// pub enum Mode {
+///     Idle,
+///     Active,
+/// }
+/// ```
+///
+/// fjåge sends an enum as the name of its value. `Priority::VeryHigh` is sent
+/// as `VERY_HIGH`, which is how Java sends a plain enum. With a Java class
+/// name, `Mode::Active` is sent as `com.example.Mode.ACTIVE`, which is how
+/// Java sends an enum that implements `Parameter` or is registered with
+/// `EnumTypeAdapter`.
+///
+/// A value can give another name with `#[name("...")]`.
+///
+/// The attribute implements `Clone`, `Copy`, `Debug`, `PartialEq` and `Eq`.
+#[proc_macro_attribute]
+pub fn enumeration(args: TokenStream, input: TokenStream) -> TokenStream {
+    let class_name = parse_macro_input!(args as Option<LitStr>);
+    let input = parse_macro_input!(input as DeriveInput);
+    expand_enumeration(class_name, input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+fn expand_enumeration(
+    class_name: Option<LitStr>,
+    input: DeriveInput,
+) -> syn::Result<proc_macro2::TokenStream> {
+    let Data::Enum(data) = &input.data else {
+        return Err(syn::Error::new(
+            input.span(),
+            "an enumeration must be an enum",
+        ));
+    };
+    let prefix = class_name.map_or(String::new(), |c| format!("{}.", c.value()));
+    let mut declarations = Vec::new();
+    let mut idents = Vec::new();
+    let mut names = Vec::new();
+    for variant in &data.variants {
+        if !matches!(variant.fields, Fields::Unit) {
+            return Err(syn::Error::new(
+                variant.span(),
+                "a value of an enumeration cannot hold data",
+            ));
+        }
+        let ident = &variant.ident;
+        let mut name = java_constant(&ident.to_string());
+        let mut kept = Vec::new();
+        for attr in &variant.attrs {
+            if attr.path().is_ident("name") {
+                name = attr.parse_args::<LitStr>()?.value();
+            } else {
+                kept.push(attr);
+            }
+        }
+        let discriminant = variant
+            .discriminant
+            .as_ref()
+            .map(|(eq, expr)| quote! { #eq #expr });
+        declarations.push(quote! { #(#kept)* #ident #discriminant });
+        idents.push(ident);
+        names.push(format!("{prefix}{name}"));
+    }
+    let (attrs, vis, name) = (&input.attrs, &input.vis, &input.ident);
+    Ok(quote! {
+        #(#attrs)*
+        #[derive(::core::clone::Clone, ::core::marker::Copy, ::core::fmt::Debug, ::core::cmp::PartialEq, ::core::cmp::Eq)]
+        #vis enum #name {
+            #(#declarations),*
+        }
+
+        impl ::core::convert::From<#name> for ::fjage::Value {
+            fn from(value: #name) -> ::fjage::Value {
+                ::fjage::Value::from(match value {
+                    #(#name::#idents => #names),*
+                })
+            }
+        }
+
+        impl ::fjage::FromValue for #name {
+            fn from_value(value: &::fjage::Value) -> ::core::option::Option<Self> {
+                match <::std::string::String as ::fjage::FromValue>::from_value(value)?.as_str() {
+                    #(#names => ::core::option::Option::Some(#name::#idents),)*
+                    _ => ::core::option::Option::None,
+                }
             }
         }
     })

@@ -37,6 +37,32 @@ const DOUBLE_ARRAY: u32 = 10;
 const STRING_LIST: u32 = 11;
 const MAP: u32 = 12;
 const LIST: u32 = 13;
+const ENUM: u32 = 14;
+const AGENT_ID: u32 = 15;
+const MAYBE_BOOL: u32 = 16;
+const MAYBE_INT: u32 = 17;
+const MAYBE_LONG: u32 = 18;
+
+/// Mirrors `fjage_MaybeBool`, `fjage_MaybeInt` and `fjage_MaybeLong` in the header.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Maybe<T> {
+    is_set: u8,
+    value: T,
+}
+
+impl<T: Copy + Default> Maybe<T> {
+    fn unset() -> Maybe<T> {
+        Maybe {
+            is_set: 0,
+            value: T::default(),
+        }
+    }
+
+    fn get(self) -> Option<T> {
+        (self.is_set != 0).then_some(self.value)
+    }
+}
 
 /// Mirrors `fjage_Field` in the header.
 #[repr(C)]
@@ -45,6 +71,9 @@ pub struct CField {
     kind: u32,
     offset: usize,
     length_offset: usize,
+    names: *const *const c_char,
+    name_count: usize,
+    size: usize,
 }
 
 /// Mirrors `fjage_MessageType` in the header.
@@ -256,6 +285,84 @@ unsafe fn read_array<T: Copy>(block: *const u8, field: &CField) -> Option<Vec<T>
     Some(unsafe { std::slice::from_raw_parts(ptr, length) }.to_vec())
 }
 
+unsafe fn enum_names<'a>(field: &CField) -> &'a [*const c_char] {
+    if field.names.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(field.names, field.name_count) }
+    }
+}
+
+unsafe fn read_enum(block: *const u8, field: &CField) -> Option<Value> {
+    let number = unsafe {
+        match field.size {
+            1 => u64::from(read::<u8>(block, field.offset)),
+            2 => u64::from(read::<u16>(block, field.offset)),
+            4 => u64::from(read::<u32>(block, field.offset)),
+            8 => read::<u64>(block, field.offset),
+            _ => return None,
+        }
+    };
+    let known = usize::try_from(number)
+        .ok()
+        .and_then(|index| unsafe { enum_names(field) }.get(index));
+    match known {
+        Some(&name) => unsafe { text(name) }.map(Value::from),
+        None => {
+            log::warn!("enum value {number} has no name");
+            None
+        }
+    }
+}
+
+unsafe fn write_enum_index(block: *mut u8, field: &CField, index: usize) -> bool {
+    unsafe {
+        match field.size {
+            1 => write(block, field.offset, index as u8),
+            2 => write(block, field.offset, index as u16),
+            4 => write(block, field.offset, index as u32),
+            8 => write(block, field.offset, index as u64),
+            _ => return false,
+        }
+    }
+    true
+}
+
+unsafe fn write_enum(block: *mut u8, field: &CField, name: &str) -> bool {
+    let index = unsafe { enum_names(field) }
+        .iter()
+        .position(|&known| unsafe { text(known) } == Some(name));
+    match index {
+        Some(index) => unsafe { write_enum_index(block, field, index) },
+        None => false,
+    }
+}
+
+/// Puts a field in the state that means it has no value. A field whose type has no such state is left alone.
+unsafe fn clear_field(block: *mut u8, field: &CField) {
+    unsafe {
+        match field.kind {
+            FLOAT => write(block, field.offset, f32::NAN),
+            DOUBLE => write(block, field.offset, f64::NAN),
+            STRING | AGENT_ID => write(block, field.offset, std::ptr::null::<c_void>()),
+            BYTE_ARRAY | INT_ARRAY | LONG_ARRAY | FLOAT_ARRAY | DOUBLE_ARRAY | STRING_LIST => {
+                write(block, field.offset, std::ptr::null::<c_void>());
+                write(block, field.length_offset, 0usize);
+            }
+            ENUM => {
+                let unnamed = enum_names(field).iter().position(|name| name.is_null());
+                if let Some(index) = unnamed {
+                    write_enum_index(block, field, index);
+                }
+            }
+            MAYBE_BOOL => write(block, field.offset, Maybe::<u8>::unset()),
+            MAYBE_INT => write(block, field.offset, Maybe::<i32>::unset()),
+            MAYBE_LONG => write(block, field.offset, Maybe::<i64>::unset()),
+            _ => {}
+        }
+    }
+}
+
 /// The value of a struct field, or `None` if it is a null pointer.
 unsafe fn read_field(block: *const u8, field: &CField) -> Option<Value> {
     unsafe {
@@ -266,6 +373,11 @@ unsafe fn read_field(block: *const u8, field: &CField) -> Option<Value> {
             DOUBLE => Value::from(read::<f64>(block, field.offset)),
             BOOL => Value::from(read::<u8>(block, field.offset) != 0),
             STRING => Value::from(text(read::<*const c_char>(block, field.offset))?),
+            ENUM => read_enum(block, field)?,
+            AGENT_ID => Value::from(&read::<*const CAgentID>(block, field.offset).as_ref()?.aid),
+            MAYBE_BOOL => Value::from(read::<Maybe<u8>>(block, field.offset).get()? != 0),
+            MAYBE_INT => Value::from(read::<Maybe<i32>>(block, field.offset).get()?),
+            MAYBE_LONG => Value::from(read::<Maybe<i64>>(block, field.offset).get()?),
             BYTE_ARRAY => Value::from(read_array::<u8>(block, field)?),
             INT_ARRAY => Value::from(read_array::<i32>(block, field)?),
             LONG_ARRAY => Value::from(read_array::<i64>(block, field)?),
@@ -320,6 +432,7 @@ unsafe fn write_field(
     block: *mut u8,
     field: &CField,
     value: &Value,
+    from: &GenericMessage,
     keep: &mut Vec<Box<dyn Any>>,
 ) -> bool {
     macro_rules! scalar {
@@ -327,6 +440,18 @@ unsafe fn write_field(
             match <$t>::from_value(value) {
                 Some(v) => {
                     write(block, field.offset, v);
+                    true
+                }
+                None => false,
+            }
+        };
+    }
+    macro_rules! maybe {
+        ($t:ty, $stored:ty) => {
+            match <$t>::from_value(value) {
+                Some(v) => {
+                    let value = <$stored>::from(v);
+                    write(block, field.offset, Maybe { is_set: 1, value });
                     true
                 }
                 None => false,
@@ -353,6 +478,20 @@ unsafe fn write_field(
                 }
                 _ => false,
             },
+            MAYBE_BOOL => maybe!(bool, u8),
+            MAYBE_INT => maybe!(i32, i32),
+            MAYBE_LONG => maybe!(i64, i64),
+            ENUM => match value {
+                Value::String(name) => write_enum(block, field, name),
+                _ => false,
+            },
+            AGENT_ID => {
+                let agent = fjage::__private::agent_in(from, value);
+                if agent.is_some() {
+                    write(block, field.offset, keep_agent(keep, &agent));
+                }
+                agent.is_some()
+            }
             BYTE_ARRAY => write_array(block, field, keep, Vec::<u8>::from_value(value)),
             INT_ARRAY => write_array(block, field, keep, Vec::<i32>::from_value(value)),
             LONG_ARRAY => write_array(block, field, keep, Vec::<i64>::from_value(value)),
@@ -398,13 +537,15 @@ unsafe fn to_struct(generic: GenericMessage, ty: &CType) -> *mut CCommon {
             continue;
         };
         let Some(value) = generic.get(name) else {
+            unsafe { clear_field(block, field) };
             continue;
         };
-        if !unsafe { write_field(block, field, value, &mut keep) } {
+        if !unsafe { write_field(block, field, value, &generic, &mut keep) } {
             log::warn!(
-                "field {name} of {} has an unexpected type, keeping its default",
+                "field {name} of {} has an unexpected value, leaving it unset",
                 generic.class_name()
             );
+            unsafe { clear_field(block, field) };
         }
     }
     let common = block as *mut CCommon;
@@ -766,7 +907,15 @@ unsafe fn set_message_value(msg: *mut CHeader, name: &str, value: Option<Value>)
     };
     match (unsafe { find_field(ty, name) }, value) {
         (Some(field), Some(value)) => {
-            if !unsafe { write_field(msg as *mut u8, field, &value, &mut owned.keep) } {
+            if !unsafe {
+                write_field(
+                    msg as *mut u8,
+                    field,
+                    &value,
+                    &owned.generic,
+                    &mut owned.keep,
+                )
+            } {
                 log::warn!("field {name} was not set: the value is of another type");
             }
         }
@@ -1224,6 +1373,40 @@ pub unsafe extern "C" fn fjage_Map_setStrings(
         };
         if let Some((map, key)) = unsafe { map_and_key(map, key) } {
             unsafe { map.set(key, value) }
+        }
+    })
+}
+
+/// An agent ID held under a name. In the fields of a received message, it is tied to the
+/// gateway that the message came through. The caller releases it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_getAgentID(
+    map: *const CMap,
+    key: *const c_char,
+) -> *mut CAgentID {
+    guarded!(std::ptr::null_mut(), {
+        let found = unsafe { map_and_key(map, key) }.and_then(|(map, key)| {
+            let value = unsafe { map.value(key) }?;
+            match map.source {
+                Source::Message(msg) => {
+                    fjage::__private::agent_in(&unsafe { owner(msg) }?.generic, &value)
+                }
+                _ => AgentID::from_value(&value),
+            }
+        });
+        found.map_or(std::ptr::null_mut(), CAgentID::handed)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Map_setAgentID(
+    map: *mut CMap,
+    key: *const c_char,
+    value: *const CAgentID,
+) {
+    guarded!((), {
+        if let Some((map, key)) = unsafe { map_and_key(map, key) } {
+            unsafe { map.set(key, value.as_ref().map(|agent| Value::from(&agent.aid))) }
         }
     })
 }

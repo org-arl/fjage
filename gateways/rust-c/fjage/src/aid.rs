@@ -49,6 +49,11 @@ impl AgentID {
         self
     }
 
+    fn with_gateway_of(mut self, other: &AgentID) -> AgentID {
+        self.owner = other.owner.clone();
+        self
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -201,4 +206,14 @@ impl std::fmt::Debug for AgentID {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "AgentID({self})")
     }
+}
+
+/// An agent ID held in a field of a message, tied to the gateway that the message came through.
+#[doc(hidden)]
+pub fn agent_in(msg: &GenericMessage, value: &Value) -> Option<AgentID> {
+    let agent = AgentID::from_value(value)?;
+    Some(match msg.sender.as_ref().or(msg.recipient.as_ref()) {
+        Some(known) => agent.with_gateway_of(known),
+        None => agent,
+    })
 }

@@ -12,10 +12,27 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <thread>
 
 using namespace fjage;
+
+enum class Priority { NORMAL, HIGH };
+
+static const char *toString(Priority value) {
+  return value == Priority::HIGH ? "HIGH" : "NORMAL";
+}
+
+static bool fromString(const char *name, Priority &value) {
+  for (Priority known : {Priority::NORMAL, Priority::HIGH}) {
+    if (std::strcmp(name, toString(known)) != 0)
+      continue;
+    value = known;
+    return true;
+  }
+  return false;
+}
 
 static const char *TEST_SERVICE = "org.arl.fjage.test.Services.TEST";
 
@@ -65,6 +82,22 @@ struct SendMsgRsp : Message {
                 FJAGE_NAMED(kind, "type"))
 };
 
+enum class Mode { IDLE, ACTIVE };
+
+static const char *toString(Mode value) {
+  return value == Mode::ACTIVE ? "org.arl.fjage.test.Mode.ACTIVE" : "org.arl.fjage.test.Mode.IDLE";
+}
+
+static bool fromString(const char *name, Mode &value) {
+  for (Mode known : {Mode::IDLE, Mode::ACTIVE}) {
+    if (std::strcmp(name, toString(known)) != 0)
+      continue;
+    value = known;
+    return true;
+  }
+  return false;
+}
+
 struct StatusNtf : Message {
   int32_t count = -1;
   int64_t when = 0;
@@ -78,8 +111,15 @@ struct StatusNtf : Message {
   std::vector<float> samples;
   std::vector<double> levels;
   std::optional<std::vector<std::string>> names;
+  Priority priority = Priority::NORMAL;
+  std::optional<AgentID> link;
+  std::optional<Mode> mode = Mode::IDLE;
+  std::optional<bool> armed;
+  std::optional<int32_t> retries = 3;
+  std::optional<int64_t> timeout;
   FJAGE_MESSAGE(StatusNtf, "org.arl.fjage.test.StatusNtf", Performative::INFORM, count, when, rssi,
-                level, ok, label, data, counts, times, samples, levels, names)
+                level, ok, label, data, counts, times, samples, levels, names, priority, link, mode,
+                armed, retries, timeout)
 };
 
 struct DetailedStatusNtf : StatusNtf {
@@ -304,9 +344,13 @@ static void testParameters(Gateway &gw) {
   CHECK(outer.get<long>("wide") == 5000000000L && outer.get<long long>("wide") == 5000000000LL);
   CHECK(outer.get<unsigned short>("small") == 7 && outer.get<long>("small") == 7);
   CHECK(!outer.get<int16_t>("wide") && !outer.get<uint32_t>("wide") && !outer.get<int32_t>("wide"));
-  outer.set("below", -1).set("perf", Performative::AGREE);
+  outer.set("below", -1).set("perf", Performative::AGREE).set("priority", Priority::HIGH);
   CHECK(!outer.get<uint32_t>("below") && outer.get<int8_t>("below") == -1);
   CHECK(outer.get<Performative>("perf") == Performative::AGREE);
+  CHECK(outer.get<std::string>("perf") == std::string("AGREE"));
+  CHECK(outer.get<Priority>("priority") == Priority::HIGH);
+  CHECK(outer.get<std::string>("priority") == std::string("HIGH"));
+  CHECK(!outer.get<Priority>("perf") && !outer.get<Priority>("below"));
   outer.set("small", std::optional<int32_t>());
   CHECK(!outer.contains("small"));
   GenericMessage carrier;
@@ -338,6 +382,11 @@ static void testParameters(Gateway &gw) {
   THROWS(FjageTimeoutError, gw.agent("nobody").get<int32_t>("x"));
   gw.setTimeout(1000);
   setLogLevel(FJAGE_LOG_WARN);
+
+  AgentID modes = gw.agent("mode");
+  CHECK(modes.get<std::string>("priority") == "NORMAL");
+  CHECK(modes.get<Priority>("priority") == Priority::NORMAL);
+  CHECK(modes.get<Mode>("mode") == Mode::IDLE);
 }
 
 static void testCustomMessages(Gateway &gw) {
@@ -422,6 +471,12 @@ static void testBetweenGateways(Gateway &gw) {
   sent.samples = {1.5f, -2.5f};
   sent.levels = {0.1};
   sent.names = std::vector<std::string>{"a", "bc"};
+  sent.priority = Priority::HIGH;
+  sent.link = gw.getAgentID();
+  sent.mode = Mode::ACTIVE;
+  sent.armed = false;
+  sent.retries = 7;
+  sent.timeout = 1234567890123;
   CHECK(toOther.send(sent));
   auto ntf = other.receive<StatusNtf>(5000);
   REQUIRE(ntf);
@@ -434,18 +489,33 @@ static void testBetweenGateways(Gateway &gw) {
   CHECK(ntf->samples == sent.samples);
   CHECK(ntf->levels == sent.levels);
   CHECK(ntf->names == sent.names);
+  CHECK(ntf->priority == Priority::HIGH);
+  CHECK(ntf->mode == Mode::ACTIVE && ntf->armed == false && ntf->retries == 7);
+  CHECK(ntf->timeout == 1234567890123);
+  REQUIRE(ntf->link);
+  CHECK(ntf->link == gw.getAgentID());
+  StatusNtf answer;
+  answer.count = 4;
+  CHECK(ntf->link->send(answer));
+  auto echoed = gw.receive<StatusNtf>(5000);
+  CHECK(echoed && echoed->count == 4);
   CHECK(ntf->sender == gw.getAgentID());
   CHECK(ntf->messageID == sent.messageID);
   CHECK(std::string(ntf->getClassName()) == "org.arl.fjage.test.StatusNtf");
 
-  /* a field that is not sent keeps its initial value */
+  /* a field that is not sent keeps its initial value, unless it can be unset */
   StatusNtf bare;
   bare.count = 9;
+  CHECK(bare.mode == Mode::IDLE && bare.retries == 3);
+  bare.mode.reset();
+  bare.retries.reset();
   CHECK(toOther.send(bare));
   ntf = other.receive<StatusNtf>(5000);
   REQUIRE(ntf);
   CHECK(ntf->count == 9 && std::isnan(ntf->rssi) && ntf->level == 1.5 && ntf->ok);
   CHECK(!ntf->label && !ntf->data && !ntf->names);
+  CHECK(ntf->priority == Priority::NORMAL && !ntf->link);
+  CHECK(!ntf->mode && !ntf->armed && !ntf->retries && !ntf->timeout);
 
   /* a child class is also given to a caller who asks for its parent */
   DetailedStatusNtf detailed;

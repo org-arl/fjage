@@ -195,6 +195,85 @@ fn shell_commands_and_files() {
     );
 }
 
+#[fjage::enumeration]
+enum Priority {
+    Normal,
+    High,
+}
+
+#[fjage::enumeration("org.arl.fjage.test.Mode")]
+enum Mode {
+    Idle,
+    Active,
+}
+
+#[fjage::message("org.arl.fjage.test.StatusNtf", perf = Inform)]
+struct StatusNtf {
+    count: i32,
+    priority: Option<Priority>,
+    #[default(Some(Mode::Idle))]
+    mode: Option<Mode>,
+    link: Option<AgentID>,
+    armed: Option<bool>,
+    #[default(Some(3))]
+    retries: Option<i32>,
+    timeout: Option<i64>,
+}
+
+#[test]
+fn enums_and_optional_fields() {
+    let first = gateway_or_skip!();
+    let second = gateway().unwrap();
+    second.services().unwrap();
+    let to_second = first.agent(second.agent_id().name());
+
+    let sent = StatusNtf {
+        count: 1,
+        priority: Some(Priority::High),
+        mode: Some(Mode::Active),
+        link: Some(first.agent_id().clone()),
+        armed: Some(false),
+        retries: Some(7),
+        timeout: Some(1234567890123),
+        ..Default::default()
+    };
+    assert!(to_second.send(&sent));
+    let got: StatusNtf = second.receive_by_type(5000).unwrap().unwrap();
+    assert_eq!(got.priority, Some(Priority::High));
+    assert_eq!(got.mode, Some(Mode::Active));
+    assert_eq!(got.armed, Some(false));
+    assert_eq!(got.retries, Some(7));
+    assert_eq!(got.timeout, Some(1234567890123));
+    assert!(got.link.unwrap().send(&StatusNtf::default()));
+    let back: StatusNtf = first.receive_by_type(5000).unwrap().unwrap();
+    assert_eq!((back.mode, back.retries), (Some(Mode::Idle), Some(3)));
+
+    let bare = StatusNtf {
+        count: 2,
+        mode: None,
+        retries: None,
+        ..Default::default()
+    };
+    assert!(to_second.send(&bare));
+    let got: StatusNtf = second.receive_by_type(5000).unwrap().unwrap();
+    assert_eq!(got.count, 2);
+    assert_eq!((got.priority, got.mode, got.link), (None, None, None));
+    assert_eq!((got.armed, got.retries, got.timeout), (None, None, None));
+}
+
+#[test]
+fn enum_parameters() {
+    let gw = gateway_or_skip!();
+    let agent = gw.agent("mode");
+    assert_eq!(agent.get::<String>("priority").unwrap(), "NORMAL");
+    assert_eq!(agent.get::<Priority>("priority").unwrap(), Priority::Normal);
+    assert_eq!(
+        agent.get::<String>("mode").unwrap(),
+        "org.arl.fjage.test.Mode.IDLE"
+    );
+    assert_eq!(agent.get::<Mode>("mode").unwrap(), Mode::Idle);
+}
+
 #[test]
 fn parameters() {
     let gw = gateway_or_skip!();

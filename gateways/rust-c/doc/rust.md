@@ -198,17 +198,21 @@ struct WeatherForecastReq {
     country: Option<String>,
     #[default(1)]
     days: i32,
+    units: Option<Units>,
 }
 ```
+
+`Units` is an enum, described under [Enums](#enums).
 
 The attribute takes the fully qualified Java class name and the performative that a new message starts with. The master container must have the Java or Groovy class of that name.
 
 The attribute adds the six common fields to the struct and implements `Message`, `Default`, `Clone` and `Debug` for it.
 
 - **Field names.** A field `min_temp` is sent as `minTemp`, the name the Java class uses. `#[name("type")]` on a field gives another name, for a name that is a Rust keyword or does not follow the pattern.
-- **Field types.** A field is a `bool`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Vec<i16>`, `Vec<i32>`, `Vec<i64>`, `Vec<f32>`, `Vec<f64>`, `Vec<String>`, `Vec<Value>`, `BTreeMap<String, Value>` or `Value`, or an `Option` of any of these. An agent ID is held as an `Option<AgentID>`.
+- **Field types.** A field is a `bool`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Vec<i16>`, `Vec<i32>`, `Vec<i64>`, `Vec<f32>`, `Vec<f64>`, `Vec<String>`, `Vec<Value>`, `BTreeMap<String, Value>` or `Value`, or an `Option` of any of these. An agent ID is held as an `Option<AgentID>`. One in a received message belongs to the gateway the message came through, so it can be used to reach that agent. An enum marked with `#[fjage::enumeration]` is also a field type.
+- **Optional values.** A Java `Boolean`, `Integer` or `Long`, or an enum that may have no value, is held as an `Option`.
 - **Defaults.** A field starts with its `Default` value, or with the value given in `#[default(...)]`.
-- **Absent fields.** A field that is `None`, or an `f32` or `f64` that is `NaN`, is not sent. A field that is missing from a received message keeps its default. A received value of the wrong type is logged, and the field keeps its default.
+- **Absent fields.** A field is unset if it is `None`, or an `f32` or `f64` that is `NaN`. An unset field is not sent. A field that is missing from a received message is unset, whatever its default, as a Java field that is `null`. A received value that does not fit the type of the field, such as an enum name that is not known, is logged, and the field is unset. A field of a type that cannot be unset, such as an `i32`, keeps its default.
 
 A child class names its parent, and lists every field it carries, including those of the parent:
 
@@ -225,6 +229,35 @@ Gateway::register_message::<DetailedForecastReq>();
 After `register_message()`, a caller who asks to receive the parent class also receives the child class. A class with no parent does not need to be registered.
 
 A child class received as its parent is still the child: `class_name()` gives the child's class name, and sending the message on sends the child's class and all of its fields. The parent struct only shows the parent's fields; receive the child type, or a `GenericMessage`, to read the others. The attribute keeps what it needs for this in a hidden field named `received_as`, so a message cannot have a field of that name.
+
+### Enums
+
+fjåge sends an enum as the name of its value. `#[fjage::enumeration]` on a Rust enum makes it a value that a message field can hold.
+
+```rust
+#[fjage::enumeration]
+pub enum Priority {
+    Normal,
+    VeryHigh,
+}
+
+#[fjage::enumeration("org.example.Mode")]
+pub enum Mode {
+    Idle,
+    Active,
+}
+
+#[fjage::message("org.example.StatusNtf", perf = Inform)]
+pub struct StatusNtf {
+    pub priority: Option<Priority>,
+    pub mode: Option<Mode>,
+}
+```
+
+- **Names.** A value `VeryHigh` is sent as `VERY_HIGH`, the name the Java enum uses. `#[name("...")]` on a value gives another name.
+- **Class name.** Java sends a plain enum by its short name, and `#[fjage::enumeration]` alone does the same. Java sends an enum that implements `Parameter`, or whose class is registered with `EnumTypeAdapter`, with its class name, as in `org.example.Mode.ACTIVE`. Such an enum gives its Java class name in the attribute.
+- **Traits.** The attribute implements `Clone`, `Copy`, `Debug`, `PartialEq` and `Eq`. A field that is not an `Option` also needs `Default`, which can be derived.
+- **Generic messages.** `msg.set("mode", Mode::Active)` and `msg.get_as::<Mode>("mode")` work as for other values.
 
 ### Generic messages
 
@@ -359,6 +392,8 @@ A parameter that has no value reads as `None` when an `Option` is asked for, and
 `set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for.
 
 The `_indexed` forms reach a parameter with an index, such as `gain` of channel 1. `get_all()` reads every parameter of the agent into a `Parameters`, which works as a `BTreeMap<String, Value>`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. Its `get()`, `get_as()` and `contains_key()` also accept the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. `key()` gives the full name for a short one, and `into_map()` gives the plain map.
+
+A parameter whose value is a Java enum is read with `get::<String>()`, which gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`, or with `get::<E>()` for an enum `E` marked with `#[fjage::enumeration]`. It is set the same way, if the agent accepts the name as text.
 
 ```rust
 let all = amplifier.get_all()?;

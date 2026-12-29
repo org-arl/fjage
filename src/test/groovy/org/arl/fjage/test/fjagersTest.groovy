@@ -1,9 +1,13 @@
 package org.arl.fjage.test
 
 import org.arl.fjage.Agent
+import org.arl.fjage.AgentID
 import org.arl.fjage.Message
 import org.arl.fjage.MessageBehavior
 import org.arl.fjage.RealTimePlatform
+import org.arl.fjage.param.Parameter
+import org.arl.fjage.param.ParameterMessageBehavior
+import org.arl.fjage.remote.EnumTypeAdapter
 import org.arl.fjage.remote.MasterContainer
 import org.arl.fjage.shell.EchoScriptEngine
 import org.arl.fjage.shell.ShellAgent
@@ -43,6 +47,7 @@ class fjagersTest {
   @Test
   void fjageRustTest() {
     assumeTrue('cargo is not installed', available('cargo', '--version'))
+    EnumTypeAdapter.enable(Mode)
     def platform = new RealTimePlatform()
     def container = new MasterContainer(platform, PORT)
     container.add('shell', new ShellAgent(new EchoScriptEngine()))
@@ -50,6 +55,7 @@ class fjagersTest {
     container.add('echo', new EchoServerAgent())
     container.add('S', new ParamServerAgent())
     container.add('pub', new PublishServerAgent())
+    container.add('mode', new ModeAgent())
     container.add('test', new Agent() {
       @Override
       protected void init() {
@@ -85,6 +91,29 @@ class StatusNtf extends Message {
   float[] samples
   double[] levels
   String[] names
+  Priority priority
+  Mode mode
+  AgentID link
+  Boolean armed
+  Integer retries
+  Long timeout
+}
+
+enum Priority { NORMAL, HIGH }
+
+// registered with EnumTypeAdapter, so its values travel with the class name
+enum Mode { IDLE, ACTIVE }
+
+enum ModeParams implements Parameter { mode, priority }
+
+class ModeAgent extends Agent {
+  Mode mode = Mode.IDLE
+  Priority priority = Priority.NORMAL
+
+  @Override
+  void init() {
+    add(new ParameterMessageBehavior(ModeParams))
+  }
 }
 
 class DetailedStatusNtf extends StatusNtf {

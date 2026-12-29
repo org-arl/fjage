@@ -229,6 +229,7 @@ struct WeatherForecastReq : Message {
   std::optional<std::string> city;
   std::optional<std::string> country;
   int32_t days = 1;
+  std::optional<Units> units;
 
   FJAGE_MESSAGE(
       WeatherForecastReq,
@@ -236,16 +237,21 @@ struct WeatherForecastReq : Message {
       Performative::REQUEST,
       city,
       country,
-      days)
+      days,
+      units)
 };
 ```
 
-The macro takes the struct, the fully qualified Java class name, the performative that a new message starts with, and the fields to carry. The master container must have the Java or Groovy class of that name. A message can carry up to 32 fields.
+`Units` is an enum, described under field types below.
+
+The macro takes the struct, the fully qualified Java class name, the performative that a new message starts with, and the fields to carry. The master container must have the Java or Groovy class of that name. A message can carry up to 64 fields.
 
 - **Field names.** A field is sent under its member name, so the names are those of the Java class. `FJAGE_NAMED(auto_, "auto")` in the list of fields gives another name to send a member under, for a name that C++ does not allow.
-- **Field types.** A field is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::optional` of any of these. Any other whole-number type, such as `uint16_t` or `long`, or an enum, also works where `int32_t` does, but not inside a `std::vector`; reading a number that does not fit the type gives no value.
+- **Field types.** A field is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::optional` of any of these. Any other whole-number type, such as `uint16_t` or `long`, also works where `int32_t` does, but not inside a `std::vector`; reading a number that does not fit the type gives no value. An agent ID is held as a `std::optional<AgentID>`; one in a received message can be used to reach that agent.
+- **Enums.** An enum is also a field type, and travels as the name of its value, as fjåge sends enums. It needs two functions declared next to it, `const char *toString(E value)` and `bool fromString(const char *name, E &value)`; without them it does not compile. The names are those that Java sends for that enum: the short name, such as `HIGH`, for a plain Java enum, and the name with its class, such as `org.example.Mode.ACTIVE`, for an enum that implements `Parameter` or whose class is registered with `EnumTypeAdapter`.
+- **Optional values.** A Java `Boolean`, `Integer` or `Long`, or an enum that may have no value, is held as a `std::optional`.
 - **Defaults.** A field starts with the value its member is given in the struct.
-- **Absent fields.** An empty `std::optional`, or a `float` or `double` that is `NaN`, is not sent. A field that is missing from a received message keeps its initial value.
+- **Absent fields.** A field is unset if it is an empty `std::optional`, or a `float` or `double` that is `NaN`. An unset field is not sent. A field that is missing from a received message is unset, whatever value its member starts with, as a Java field that is `null`. So is a field whose received value does not fit its type, such as an enum name that `fromString()` does not know. A field of a type that cannot be unset, such as an `int32_t`, keeps its initial value.
 
 A child class derives from its parent and lists only its own fields:
 
@@ -421,6 +427,8 @@ Map aid.getAll(int32_t index = NO_INDEX) const;
 `get<T>()` reads a parameter. The result is empty only if the parameter has no value.
 
 `getAll()` reads every parameter of the agent into a `Map`, or every indexed parameter when given an index. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. `get<T>()` and `contains()` on this map also accept the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. `set()` and `keys()` always use the full name.
+
+A parameter whose value is a Java enum is read with `get<std::string>()`, which gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`, or with `get<E>()` for an enum `E` that has `toString()` and `fromString()`. It is set the same way, if the agent accepts the name as text.
 
 `set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for. Text given as a string literal comes back as a `std::string`.
 

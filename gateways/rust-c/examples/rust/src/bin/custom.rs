@@ -7,13 +7,22 @@
 
 use fjage::{Gateway, Timeout};
 
+// An enum is sent as the name of its value: `Units::Celsius` as `CELSIUS`.
+#[fjage::enumeration]
+enum Units {
+    Celsius,
+    Fahrenheit,
+}
+
 // The attribute gives the fully qualified class name and the performative
 // that a new message starts with. A field that may be absent is an Option.
 #[fjage::message("org.example.WeatherForecastReq", perf = Request)]
 struct WeatherForecastReq {
     city: Option<String>,
     country: Option<String>,
+    #[default(1)]
     days: i32,
+    units: Option<Units>,
 }
 
 #[fjage::message("org.example.WeatherForecastRsp", perf = Inform)]
@@ -21,6 +30,8 @@ struct WeatherForecastRsp {
     min_temp: f64,
     max_temp: f64,
     outlook: Option<Vec<String>>,
+    humidity: Option<i32>,
+    rain: Option<bool>,
 }
 
 fn main() -> fjage::Result<()> {
@@ -34,6 +45,7 @@ fn main() -> fjage::Result<()> {
     let req = WeatherForecastReq {
         city: Some("London".into()),
         days: 3,
+        units: Some(Units::Celsius),
         ..Default::default()
     };
 
@@ -41,6 +53,17 @@ fn main() -> fjage::Result<()> {
         Some(rsp) => {
             println!("between {} and {} degrees", rsp.min_temp, rsp.max_temp);
             println!("outlook: {:?}", rsp.outlook);
+
+            // A field that the agent did not send is `None`.
+            if let Some(humidity) = rsp.humidity {
+                println!("humidity {humidity}%");
+            }
+            let rain = if rsp.rain.unwrap_or(false) {
+                "yes"
+            } else {
+                "no or not known"
+            };
+            println!("rain: {rain}");
         }
         None => println!("no reply: is there a weather agent in the container?"),
     }

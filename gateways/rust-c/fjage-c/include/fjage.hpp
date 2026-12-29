@@ -61,6 +61,16 @@ inline const char *toString(Performative perf) {
   return fjage_Performative_name(static_cast<fjage_Performative>(perf));
 }
 
+inline bool fromString(const char *name, Performative &perf) {
+  for (int value = fjage_Performative_NONE; value <= fjage_Performative_CANCEL; value++) {
+    if (std::strcmp(name, fjage_Performative_name(static_cast<fjage_Performative>(value))) != 0)
+      continue;
+    perf = static_cast<Performative>(value);
+    return true;
+  }
+  return false;
+}
+
 namespace Services {
 inline constexpr const char *SHELL = fjage_Services_SHELL;
 }
@@ -190,6 +200,31 @@ template <class T>
 constexpr bool FitsInt =
     sizeof(T) < sizeof(int32_t) || (sizeof(T) == sizeof(int32_t) && std::is_signed_v<T>);
 
+/* fjåge sends an enum as its name, so an enum used as a value needs two functions next to it:
+ *
+ *   const char *toString(E value);
+ *   bool fromString(const char *name, E &value);
+ */
+template <class T, class = void> struct HasNames : std::false_type {};
+template <class T>
+struct HasNames<
+    T, std::void_t<decltype(toString(std::declval<T>())),
+                   decltype(fromString(std::declval<const char *>(), std::declval<T &>()))>>
+    : std::true_type {};
+
+/* Puts a field in the state that means it has no value. A field whose type has no such state is
+ * left alone. */
+template <class T> void unset(T &) {}
+template <class T> void unset(std::optional<T> &value) {
+  value.reset();
+}
+inline void unset(float &value) {
+  value = std::numeric_limits<float>::quiet_NaN();
+}
+inline void unset(double &value) {
+  value = std::numeric_limits<double>::quiet_NaN();
+}
+
 /* Sets the fields of a library message by name. */
 class Writer {
 public:
@@ -206,7 +241,8 @@ public:
   }
   template <class T, std::enable_if_t<std::is_enum_v<T>, int> = 0>
   void put(const char *name, T value) const {
-    put(name, static_cast<std::underlying_type_t<T>>(value));
+    static_assert(HasNames<T>::value, "an enum value needs toString() and fromString()");
+    fjage_Map_setString(map_, name, toString(value));
   }
   void put(const char *name, float value) const { fjage_Map_setDouble(map_, name, value); }
   void put(const char *name, double value) const { fjage_Map_setDouble(map_, name, value); }
@@ -243,6 +279,7 @@ public:
   }
 
   void put(const char *name, const Map &value) const;
+  void put(const char *name, const AgentID &value) const;
 
 private:
   fjage_Map *map_;
@@ -273,11 +310,9 @@ public:
   }
   template <class T, std::enable_if_t<std::is_enum_v<T>, int> = 0>
   bool get(const char *name, T &value) const {
-    std::underlying_type_t<T> number{};
-    if (!get(name, number))
-      return false;
-    value = static_cast<T>(number);
-    return true;
+    static_assert(HasNames<T>::value, "an enum value needs toString() and fromString()");
+    const char *text = fjage_Map_getString(map_, name);
+    return text != nullptr && fromString(text, value);
   }
   bool get(const char *name, double &value) const {
     return fjage_Map_getDouble(map_, name, &value);
@@ -330,6 +365,13 @@ public:
   }
 
   bool get(const char *name, Map &value) const;
+  bool get(const char *name, std::optional<AgentID> &value) const;
+
+  /* Reads a field of a received message, where a field that did not arrive is unset. */
+  template <class T> void received(const char *name, T &value) const {
+    if (!get(name, value))
+      unset(value);
+  }
 
 private:
   template <class T, class F> bool array(std::vector<T> &values, const char *name, F getter) const {
@@ -541,8 +583,9 @@ private:
  * int64_t, float, double, std::string, a std::vector of uint8_t, int32_t,
  * int64_t, float, double or std::string, or a std::optional of any of these.
  *
- * An empty std::optional, or a float or double that is NaN, is not sent. A
- * field missing from a received message keeps its initial value.
+ * An empty std::optional, or a float or double that is NaN, is unset, and is
+ * not sent. A field missing from a received message is unset; one of a type
+ * that cannot be unset keeps its initial value.
  *
  * A child class names its parent and lists only its own fields:
  *
@@ -770,6 +813,18 @@ struct Access {
     }
   }
 };
+
+inline void Writer::put(const char *name, const AgentID &value) const {
+  fjage_Map_setString(map_, name, value.toString().c_str());
+}
+
+inline bool Reader::get(const char *name, std::optional<AgentID> &value) const {
+  fjage_AgentID *found = fjage_Map_getAgentID(map_, name);
+  if (found == nullptr)
+    return false;
+  value = Access::adopt(found);
+  return true;
+}
 
 /* A message in the form the library sends: the caller's own library message, or a temporary one
  * filled from it. */
@@ -1139,7 +1194,9 @@ private:
 
 #define FJAGE_PICK_(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17,    \
                     a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32,     \
-                    a33, name, ...)                                                                \
+                    a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47,     \
+                    a48, a49, a50, a51, a52, a53, a54, a55, a56, a57, a58, a59, a60, a61, a62,     \
+                    a63, a64, a65, name, ...)                                                      \
   name
 #define FJAGE_EACH_1_(F, perf)
 #define FJAGE_EACH_2_(F, perf, a) F(a)
@@ -1174,17 +1231,56 @@ private:
 #define FJAGE_EACH_31_(F, perf, a, ...) F(a) FJAGE_EACH_30_(F, perf, __VA_ARGS__)
 #define FJAGE_EACH_32_(F, perf, a, ...) F(a) FJAGE_EACH_31_(F, perf, __VA_ARGS__)
 #define FJAGE_EACH_33_(F, perf, a, ...) F(a) FJAGE_EACH_32_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_34_(F, perf, a, ...) F(a) FJAGE_EACH_33_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_35_(F, perf, a, ...) F(a) FJAGE_EACH_34_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_36_(F, perf, a, ...) F(a) FJAGE_EACH_35_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_37_(F, perf, a, ...) F(a) FJAGE_EACH_36_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_38_(F, perf, a, ...) F(a) FJAGE_EACH_37_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_39_(F, perf, a, ...) F(a) FJAGE_EACH_38_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_40_(F, perf, a, ...) F(a) FJAGE_EACH_39_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_41_(F, perf, a, ...) F(a) FJAGE_EACH_40_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_42_(F, perf, a, ...) F(a) FJAGE_EACH_41_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_43_(F, perf, a, ...) F(a) FJAGE_EACH_42_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_44_(F, perf, a, ...) F(a) FJAGE_EACH_43_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_45_(F, perf, a, ...) F(a) FJAGE_EACH_44_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_46_(F, perf, a, ...) F(a) FJAGE_EACH_45_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_47_(F, perf, a, ...) F(a) FJAGE_EACH_46_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_48_(F, perf, a, ...) F(a) FJAGE_EACH_47_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_49_(F, perf, a, ...) F(a) FJAGE_EACH_48_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_50_(F, perf, a, ...) F(a) FJAGE_EACH_49_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_51_(F, perf, a, ...) F(a) FJAGE_EACH_50_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_52_(F, perf, a, ...) F(a) FJAGE_EACH_51_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_53_(F, perf, a, ...) F(a) FJAGE_EACH_52_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_54_(F, perf, a, ...) F(a) FJAGE_EACH_53_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_55_(F, perf, a, ...) F(a) FJAGE_EACH_54_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_56_(F, perf, a, ...) F(a) FJAGE_EACH_55_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_57_(F, perf, a, ...) F(a) FJAGE_EACH_56_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_58_(F, perf, a, ...) F(a) FJAGE_EACH_57_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_59_(F, perf, a, ...) F(a) FJAGE_EACH_58_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_60_(F, perf, a, ...) F(a) FJAGE_EACH_59_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_61_(F, perf, a, ...) F(a) FJAGE_EACH_60_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_62_(F, perf, a, ...) F(a) FJAGE_EACH_61_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_63_(F, perf, a, ...) F(a) FJAGE_EACH_62_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_64_(F, perf, a, ...) F(a) FJAGE_EACH_63_(F, perf, __VA_ARGS__)
+#define FJAGE_EACH_65_(F, perf, a, ...) F(a) FJAGE_EACH_64_(F, perf, __VA_ARGS__)
 
-/* Applies F to each field name. The arguments are the performative and then up to 32 field names.
+/* Applies F to each field name. The arguments are the performative and then up to 64 field names.
  */
 #define FJAGE_EACH_(F, ...)                                                                        \
-  FJAGE_PICK_(__VA_ARGS__, FJAGE_EACH_33_, FJAGE_EACH_32_, FJAGE_EACH_31_, FJAGE_EACH_30_,         \
-              FJAGE_EACH_29_, FJAGE_EACH_28_, FJAGE_EACH_27_, FJAGE_EACH_26_, FJAGE_EACH_25_,      \
-              FJAGE_EACH_24_, FJAGE_EACH_23_, FJAGE_EACH_22_, FJAGE_EACH_21_, FJAGE_EACH_20_,      \
-              FJAGE_EACH_19_, FJAGE_EACH_18_, FJAGE_EACH_17_, FJAGE_EACH_16_, FJAGE_EACH_15_,      \
-              FJAGE_EACH_14_, FJAGE_EACH_13_, FJAGE_EACH_12_, FJAGE_EACH_11_, FJAGE_EACH_10_,      \
-              FJAGE_EACH_9_, FJAGE_EACH_8_, FJAGE_EACH_7_, FJAGE_EACH_6_, FJAGE_EACH_5_,           \
-              FJAGE_EACH_4_, FJAGE_EACH_3_, FJAGE_EACH_2_, FJAGE_EACH_1_, unused)                  \
+  FJAGE_PICK_(__VA_ARGS__, FJAGE_EACH_65_, FJAGE_EACH_64_, FJAGE_EACH_63_, FJAGE_EACH_62_,         \
+              FJAGE_EACH_61_, FJAGE_EACH_60_, FJAGE_EACH_59_, FJAGE_EACH_58_, FJAGE_EACH_57_,      \
+              FJAGE_EACH_56_, FJAGE_EACH_55_, FJAGE_EACH_54_, FJAGE_EACH_53_, FJAGE_EACH_52_,      \
+              FJAGE_EACH_51_, FJAGE_EACH_50_, FJAGE_EACH_49_, FJAGE_EACH_48_, FJAGE_EACH_47_,      \
+              FJAGE_EACH_46_, FJAGE_EACH_45_, FJAGE_EACH_44_, FJAGE_EACH_43_, FJAGE_EACH_42_,      \
+              FJAGE_EACH_41_, FJAGE_EACH_40_, FJAGE_EACH_39_, FJAGE_EACH_38_, FJAGE_EACH_37_,      \
+              FJAGE_EACH_36_, FJAGE_EACH_35_, FJAGE_EACH_34_, FJAGE_EACH_33_, FJAGE_EACH_32_,      \
+              FJAGE_EACH_31_, FJAGE_EACH_30_, FJAGE_EACH_29_, FJAGE_EACH_28_, FJAGE_EACH_27_,      \
+              FJAGE_EACH_26_, FJAGE_EACH_25_, FJAGE_EACH_24_, FJAGE_EACH_23_, FJAGE_EACH_22_,      \
+              FJAGE_EACH_21_, FJAGE_EACH_20_, FJAGE_EACH_19_, FJAGE_EACH_18_, FJAGE_EACH_17_,      \
+              FJAGE_EACH_16_, FJAGE_EACH_15_, FJAGE_EACH_14_, FJAGE_EACH_13_, FJAGE_EACH_12_,      \
+              FJAGE_EACH_11_, FJAGE_EACH_10_, FJAGE_EACH_9_, FJAGE_EACH_8_, FJAGE_EACH_7_,         \
+              FJAGE_EACH_6_, FJAGE_EACH_5_, FJAGE_EACH_4_, FJAGE_EACH_3_, FJAGE_EACH_2_,           \
+              FJAGE_EACH_1_, unused)                                                               \
   (F, __VA_ARGS__)
 
 #define FJAGE_FIRST_(first, ...) first
@@ -1198,7 +1294,7 @@ private:
 #define FJAGE_IS_NAMED_(field) FJAGE_IS_NAMED_CHECK_(FJAGE_NAMED_PROBE_ field, 0, unused)
 
 #define FJAGE_PUT_AS_(field, sent) writer.put(sent, this->field);
-#define FJAGE_GET_AS_(field, sent) reader.get(sent, this->field);
+#define FJAGE_GET_AS_(field, sent) reader.received(sent, this->field);
 #define FJAGE_PUT_0(field) FJAGE_PUT_AS_(field, #field)
 #define FJAGE_GET_0(field) FJAGE_GET_AS_(field, #field)
 #define FJAGE_PUT_1(named) FJAGE_PUT_AS_ named

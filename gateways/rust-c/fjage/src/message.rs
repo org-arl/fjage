@@ -129,7 +129,9 @@ impl GenericMessage {
     /// The value of a field as a Rust type, or `None` if the field is absent
     /// or of another type.
     pub fn get_as<T: FromValue>(&self, field: &str) -> Option<T> {
-        self.fields.get(field).and_then(T::from_value)
+        self.fields
+            .get(field)
+            .and_then(|value| T::from_field(value, self))
     }
 
     pub fn set(&mut self, field: &str, value: impl Into<Value>) {
@@ -306,7 +308,7 @@ pub fn is_class_or_child(class_name: &str, wanted: &str) -> bool {
 
 #[doc(hidden)]
 pub fn field_mismatch(class_name: &str, field: &str) {
-    log::warn!("field {field} of {class_name} has an unexpected type, keeping its default");
+    log::warn!("field {field} of {class_name} has an unexpected value, leaving it unset");
 }
 
 #[cfg(test)]

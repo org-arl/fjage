@@ -267,7 +267,12 @@ typedef enum {
   FJAGE_DOUBLE_ARRAY,
   FJAGE_STRING_LIST,
   FJAGE_MAP,
-  FJAGE_LIST /* a list of mixed values, which has no getter */
+  FJAGE_LIST, /* a list of mixed values, which has no getter */
+  FJAGE_ENUM,
+  FJAGE_AGENT_ID,
+  FJAGE_MAYBE_BOOL,
+  FJAGE_MAYBE_INT,
+  FJAGE_MAYBE_LONG
 } fjage_FieldType;
 
 /* ---- Maps -------------------------------------------------------------- */
@@ -325,11 +330,21 @@ void fjage_Map_setStrings(fjage_Map *map, const char *key, const fjage_String *v
                           size_t count);
 void fjage_Map_setMap(fjage_Map *map, const char *key, const fjage_Map *value);
 
+/*
+ * An agent ID held under a name, to release with fjage_free(). One from the
+ * fields of a received message can be used to reach that agent.
+ */
+fjage_AgentID *fjage_Map_getAgentID(const fjage_Map *map, const char *key);
+void fjage_Map_setAgentID(fjage_Map *map, const char *key, const fjage_AgentID *value);
+
 typedef struct {
   const char *name;
   fjage_FieldType type;
   size_t offset;
-  size_t lengthOffset; /* arrays only */
+  size_t lengthOffset;      /* arrays only */
+  const char *const *names; /* enums only: the name of each value, from 0 up */
+  size_t nameCount;
+  size_t size; /* enums only */
 } fjage_Field;
 
 #define FJAGE_TYPE_VERSION 1
@@ -414,16 +429,37 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
  *   FJAGE_MESSAGE(MyNtf, "com.example.MyNtf", fjage_Performative_INFORM);
  *
  * Each line gives a field's type, name and default. The types are int32_t,
- * int64_t, float, double, bool, String and array(E) where E is
- * uint8_t, int32_t, int64_t, float, double or String. String is written only
- * in a field list, and makes a field of type const char *. An array `x` comes
- * with a length field `x_length`.
+ * int64_t, float, double, bool, String, AgentID, enum(E), MaybeBool, MaybeInt,
+ * MaybeLong and array(T), where T is uint8_t, int32_t, int64_t, float, double
+ * or String. String and AgentID
+ * are written only in a field list, and make fields of type const char * and
+ * const fjage_AgentID *. An array `x` comes with a length field `x__length`.
+ *
+ * An enum travels as the name of its value. enum(E) needs the names in an
+ * array called E_names, in the order of the values, which count from 0:
+ *
+ *   typedef enum { Priority_NORMAL, Priority_HIGH } Priority;
+ *   static const char *const Priority_names[] = { "NORMAL", "HIGH" };
+ *
+ * The names are those that Java sends for that enum, which include the class
+ * name for some enums. A value whose name is NULL means that the field is
+ * unset.
+ *
+ * MaybeBool, MaybeInt and MaybeLong hold a Java Boolean, Integer or Long,
+ * which may be unset. The default of such a field is written SomeInt(3) or
+ * UnsetInt(), and likewise for the other two, with a constant.
+ *
+ * An agent ID in a received message can be used to reach that agent. Like the
+ * text and arrays of the message, it is valid until the message is released.
  *
  * A field is sent under its own name. A fourth item on the line gives another
  * name to send it under, for a name that C does not allow.
  *
- * A String or array that is NULL, or a float or double that is NaN, is not
- * sent. A field missing from a received message has its default.
+ * A field is unset if it is a String, AgentID or array that is NULL, a float
+ * or double that is NaN, an enum value whose name is NULL, or a Maybe value
+ * that is not set. An unset field is not sent. A field missing from a
+ * received message is unset; one of a type that cannot be unset has its
+ * default.
  *
  * Every message also has the fields messageID, perf, recipient, sender,
  * inReplyTo and sentAt.
@@ -432,6 +468,58 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
  * class. Its field list starts with Parent_FIELDS(F).
  */
 
+/*
+ * A value that may be unset, for a Java Boolean, Integer or Long field. An
+ * unset value is not sent, and its `value` is false or 0.
+ */
+typedef struct {
+  bool isSet;
+  bool value;
+} fjage_MaybeBool;
+
+typedef struct {
+  bool isSet;
+  int32_t value;
+} fjage_MaybeInt;
+
+typedef struct {
+  bool isSet;
+  int64_t value;
+} fjage_MaybeLong;
+
+static inline fjage_MaybeBool fjage_SomeBool(bool value) {
+  fjage_MaybeBool maybe = {true, value};
+  return maybe;
+}
+
+static inline fjage_MaybeInt fjage_SomeInt(int32_t value) {
+  fjage_MaybeInt maybe = {true, value};
+  return maybe;
+}
+
+static inline fjage_MaybeLong fjage_SomeLong(int64_t value) {
+  fjage_MaybeLong maybe = {true, value};
+  return maybe;
+}
+
+static inline fjage_MaybeBool fjage_UnsetBool(void) {
+  fjage_MaybeBool maybe = {false, false};
+  return maybe;
+}
+
+static inline fjage_MaybeInt fjage_UnsetInt(void) {
+  fjage_MaybeInt maybe = {false, 0};
+  return maybe;
+}
+
+static inline fjage_MaybeLong fjage_UnsetLong(void) {
+  fjage_MaybeLong maybe = {false, 0};
+  return maybe;
+}
+
+/* The value of a MaybeBool, MaybeInt or MaybeLong, or `fallback` if it is unset. */
+#define fjage_Some(maybe, fallback) ((maybe).isSet ? (maybe).value : (fallback))
+
 /* clang-format off */
 #define FJAGE_DECL_int32_t(n) int32_t n;
 #define FJAGE_DECL_int64_t(n) int64_t n;
@@ -439,22 +527,38 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
 #define FJAGE_DECL_double(n) double n;
 #define FJAGE_DECL_bool(n) bool n;
 #define FJAGE_DECL_String(n) fjage_String n;
-#define FJAGE_DECL_ARRAY_uint8_t(n) const uint8_t *n; size_t n##_length;
-#define FJAGE_DECL_ARRAY_int32_t(n) const int32_t *n; size_t n##_length;
-#define FJAGE_DECL_ARRAY_int64_t(n) const int64_t *n; size_t n##_length;
-#define FJAGE_DECL_ARRAY_float(n) const float *n; size_t n##_length;
-#define FJAGE_DECL_ARRAY_double(n) const double *n; size_t n##_length;
+#define FJAGE_DECL_AgentID(n) const fjage_AgentID *n;
+#define FJAGE_DECL_MaybeBool(n) fjage_MaybeBool n;
+#define FJAGE_DECL_MaybeInt(n) fjage_MaybeInt n;
+#define FJAGE_DECL_MaybeLong(n) fjage_MaybeLong n;
+#define FJAGE_DECL_enum(t) t FJAGE_DECL_ENUM_NAME_
+#define FJAGE_DECL_ENUM_NAME_(n) n;
+#define FJAGE_DECL_ARRAY_uint8_t(n) const uint8_t *n; size_t n##__length;
+#define FJAGE_DECL_ARRAY_int32_t(n) const int32_t *n; size_t n##__length;
+#define FJAGE_DECL_ARRAY_int64_t(n) const int64_t *n; size_t n##__length;
+#define FJAGE_DECL_ARRAY_float(n) const float *n; size_t n##__length;
+#define FJAGE_DECL_ARRAY_double(n) const double *n; size_t n##__length;
 #define FJAGE_DECL_array(t) FJAGE_DECL_ARRAY_##t
-#define FJAGE_DECL_ARRAY_String(n) const fjage_String *n; size_t n##_length;
+#define FJAGE_DECL_ARRAY_String(n) const fjage_String *n; size_t n##__length;
 
-#define FJAGE_ROW_SCALAR_(n, sent, t) { sent, t, offsetof(fjage_T_, n), 0 },
-#define FJAGE_ROW_ARRAY_(n, sent, t) { sent, t, offsetof(fjage_T_, n), offsetof(fjage_T_, n##_length) },
+#define FJAGE_ROW_SCALAR_(n, sent, t) { sent, t, offsetof(fjage_T_, n), 0, NULL, 0, 0 },
+#define FJAGE_ROW_ARRAY_(n, sent, t) \
+  { sent, t, offsetof(fjage_T_, n), offsetof(fjage_T_, n##__length), NULL, 0, 0 },
 #define FJAGE_ROW_int32_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT32)
 #define FJAGE_ROW_int64_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT64)
 #define FJAGE_ROW_float(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_FLOAT)
 #define FJAGE_ROW_double(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_DOUBLE)
 #define FJAGE_ROW_bool(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_BOOL)
 #define FJAGE_ROW_String(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_STRING)
+#define FJAGE_ROW_AgentID(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_AGENT_ID)
+#define FJAGE_ROW_MaybeBool(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_MAYBE_BOOL)
+#define FJAGE_ROW_MaybeInt(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_MAYBE_INT)
+#define FJAGE_ROW_MaybeLong(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_MAYBE_LONG)
+#define FJAGE_ROW_enum(t)                                                      \
+  { .names = t##_names, .nameCount = sizeof(t##_names) / sizeof(t##_names[0]), \
+    .size = sizeof(t), .lengthOffset = 0, FJAGE_ROW_ENUM_REST_
+#define FJAGE_ROW_ENUM_REST_(n, sent) \
+  .name = sent, .type = FJAGE_ENUM, .offset = offsetof(fjage_T_, n) },
 #define FJAGE_ROW_ARRAY_uint8_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_BYTE_ARRAY)
 #define FJAGE_ROW_ARRAY_int32_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_INT_ARRAY)
 #define FJAGE_ROW_ARRAY_int64_t(n, sent) FJAGE_ROW_ARRAY_(n, sent, FJAGE_LONG_ARRAY)
@@ -470,7 +574,37 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
 #define FJAGE_FIELD_DECL_(type, name, ...) FJAGE_DECL_##type(name)
 #define FJAGE_FIELD_ROW_(type, name, ...) \
   FJAGE_ROW_##type(name, FJAGE_NEXT_(__VA_ARGS__, #name, unused))
-#define FJAGE_FIELD_INIT_(type, name, ...) .name = FJAGE_HEAD_(__VA_ARGS__, unused),
+#define FJAGE_FIELD_INIT_(type, name, ...) FJAGE_INIT_##type(name, __VA_ARGS__)
+
+#define FJAGE_INIT_PLAIN_(n, ...) .n = FJAGE_HEAD_(__VA_ARGS__, unused),
+#define FJAGE_INIT_int32_t FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_int64_t FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_float FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_double FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_bool FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_String FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_AgentID FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_enum(t) FJAGE_INIT_PLAIN_
+#define FJAGE_INIT_array(t) FJAGE_INIT_PLAIN_
+
+/* The default of a Maybe field is one of the words below, which stands for a fixed value here. */
+#define FJAGE_INIT_MAYBE_(n, ...) .n = FJAGE_MAYBE_HEAD_(__VA_ARGS__, unused),
+#define FJAGE_MAYBE_HEAD_(first, ...) FJAGE_FIXED_##first
+#define FJAGE_INIT_MaybeBool FJAGE_INIT_MAYBE_
+#define FJAGE_INIT_MaybeInt FJAGE_INIT_MAYBE_
+#define FJAGE_INIT_MaybeLong FJAGE_INIT_MAYBE_
+#define FJAGE_FIXED_SomeBool(v) { true, (v) }
+#define FJAGE_FIXED_SomeInt(v) { true, (v) }
+#define FJAGE_FIXED_SomeLong(v) { true, (v) }
+#define FJAGE_FIXED_UnsetBool() { false, false }
+#define FJAGE_FIXED_UnsetInt() { false, 0 }
+#define FJAGE_FIXED_UnsetLong() { false, 0 }
+#define FJAGE_FIXED_fjage_SomeBool FJAGE_FIXED_SomeBool
+#define FJAGE_FIXED_fjage_SomeInt FJAGE_FIXED_SomeInt
+#define FJAGE_FIXED_fjage_SomeLong FJAGE_FIXED_SomeLong
+#define FJAGE_FIXED_fjage_UnsetBool FJAGE_FIXED_UnsetBool
+#define FJAGE_FIXED_fjage_UnsetInt FJAGE_FIXED_UnsetInt
+#define FJAGE_FIXED_fjage_UnsetLong FJAGE_FIXED_UnsetLong
 
 #define FJAGE_MESSAGE_(T, CLAZZ, PERF, PARENT, FIELDS)                         \
   typedef struct T {                                                           \
@@ -488,7 +622,7 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
     typedef T fjage_T_;                                                        \
     static const fjage_Field fields[] = {                                      \
       FIELDS(FJAGE_FIELD_ROW_)                                                 \
-      { NULL, FJAGE_INT32, 0, 0 }                                              \
+      { NULL, FJAGE_INT32, 0, 0, NULL, 0, 0 }                                            \
     };                                                                         \
     static const fjage_T_ defaults = { .perf = PERF, FIELDS(FJAGE_FIELD_INIT_) }; \
     static const fjage_MessageType type = {                                    \
@@ -571,6 +705,8 @@ FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE);
 #define fjage_Message_getStrings(msg, ...)                                                         \
   fjage_Map_getStrings(fjage_Message_fields(msg), __VA_ARGS__)
 #define fjage_Message_getMap(msg, ...) fjage_Map_getMap(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_getAgentID(msg, ...)                                                         \
+  fjage_Map_getAgentID(fjage_Message_fields(msg), __VA_ARGS__)
 #define fjage_Message_setBool(msg, ...) fjage_Map_setBool(fjage_Message_fields(msg), __VA_ARGS__)
 #define fjage_Message_setInt(msg, ...) fjage_Map_setInt(fjage_Message_fields(msg), __VA_ARGS__)
 #define fjage_Message_setLong(msg, ...) fjage_Map_setLong(fjage_Message_fields(msg), __VA_ARGS__)
@@ -588,6 +724,8 @@ FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE);
 #define fjage_Message_setStrings(msg, ...)                                                         \
   fjage_Map_setStrings(fjage_Message_fields(msg), __VA_ARGS__)
 #define fjage_Message_setMap(msg, ...) fjage_Map_setMap(fjage_Message_fields(msg), __VA_ARGS__)
+#define fjage_Message_setAgentID(msg, ...)                                                         \
+  fjage_Map_setAgentID(fjage_Message_fields(msg), __VA_ARGS__)
 
 /*
  * The same message as a T *, or NULL if its class is neither T nor a child
@@ -641,6 +779,16 @@ typedef fjage_Message Message;
 #define Message_PERF fjage_Message_PERF
 #define Message_FIELDS fjage_Message_FIELDS
 
+#define MaybeBool fjage_MaybeBool
+#define MaybeInt fjage_MaybeInt
+#define MaybeLong fjage_MaybeLong
+#define SomeBool fjage_SomeBool
+#define SomeInt fjage_SomeInt
+#define SomeLong fjage_SomeLong
+#define UnsetBool fjage_UnsetBool
+#define UnsetInt fjage_UnsetInt
+#define UnsetLong fjage_UnsetLong
+#define Some fjage_Some
 #define Performative_NONE fjage_Performative_NONE
 #define Performative_REQUEST fjage_Performative_REQUEST
 #define Performative_AGREE fjage_Performative_AGREE
@@ -730,6 +878,7 @@ typedef fjage_Message Message;
 #define Map_getDoubles fjage_Map_getDoubles
 #define Map_getStrings fjage_Map_getStrings
 #define Map_getMap fjage_Map_getMap
+#define Map_getAgentID fjage_Map_getAgentID
 #define Map_setBool fjage_Map_setBool
 #define Map_setInt fjage_Map_setInt
 #define Map_setLong fjage_Map_setLong
@@ -742,6 +891,7 @@ typedef fjage_Message Message;
 #define Map_setDoubles fjage_Map_setDoubles
 #define Map_setStrings fjage_Map_setStrings
 #define Map_setMap fjage_Map_setMap
+#define Map_setAgentID fjage_Map_setAgentID
 
 #define new_Message fjage_new_Message
 #define Message_getClassName fjage_Message_getClassName
@@ -749,6 +899,8 @@ typedef fjage_Message Message;
 #define Message_fields fjage_Message_fields
 #define Message_getMap fjage_Message_getMap
 #define Message_setMap fjage_Message_setMap
+#define Message_getAgentID fjage_Message_getAgentID
+#define Message_setAgentID fjage_Message_setAgentID
 #define Message_getBool fjage_Message_getBool
 #define Message_getInt fjage_Message_getInt
 #define Message_getLong fjage_Message_getLong

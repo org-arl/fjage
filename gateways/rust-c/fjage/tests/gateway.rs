@@ -268,6 +268,34 @@ fn received_agent_ids_can_reply() {
     assert!(!AgentID::new("nobody").send(&reply));
 }
 
+#[fjage::message("com.example.LinkNtf", perf = Inform)]
+struct LinkNtf {
+    link: Option<AgentID>,
+}
+
+#[test]
+fn agent_ids_in_received_fields_can_send() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    let hello = GenericMessage::new("Y", Performative::Inform);
+
+    peer.deliver(
+        "com.example.LinkNtf",
+        json!({"msgID": "1", "sender": "weather", "link": "modem"}),
+    );
+    let ntf: LinkNtf = gw.receive_by_type(2000).unwrap().unwrap();
+    assert!(ntf.link.unwrap().send(&hello));
+    assert_eq!(peer.read()["message"]["data"]["recipient"], "modem");
+
+    peer.deliver(
+        "X",
+        json!({"msgID": "2", "sender": "weather", "link": "#alerts"}),
+    );
+    let msg = gw.receive(2000).unwrap().unwrap();
+    assert!(msg.get_as::<AgentID>("link").unwrap().send(&hello));
+    assert_eq!(peer.read()["message"]["data"]["recipient"], "#alerts");
+}
+
 #[test]
 fn request_takes_only_its_own_reply() {
     let master = Master::new();

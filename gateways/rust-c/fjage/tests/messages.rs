@@ -131,3 +131,69 @@ fn generic_message_fields() {
     assert_eq!(msg.get_as::<i32>("missing"), None);
     assert_eq!(msg.fields().count(), 3);
 }
+
+#[fjage::enumeration]
+enum Priority {
+    Normal,
+    VeryHigh,
+    #[name("urgent")]
+    Urgent,
+}
+
+#[fjage::enumeration("com.example.Mode")]
+enum Mode {
+    Idle,
+    HTTPServer,
+    Qam16,
+}
+
+#[fjage::message("com.example.ModeNtf", perf = Inform)]
+struct ModeNtf {
+    priority: Option<Priority>,
+    #[default(Some(Mode::Idle))]
+    mode: Option<Mode>,
+    #[default(1.5)]
+    level: f64,
+    #[default(4)]
+    count: i32,
+}
+
+#[test]
+fn enumerations_travel_as_java_names() {
+    assert_eq!(Value::from(Priority::VeryHigh), Value::from("VERY_HIGH"));
+    assert_eq!(Value::from(Priority::Urgent), Value::from("urgent"));
+    assert_eq!(
+        Value::from(Mode::Idle),
+        Value::from("com.example.Mode.IDLE")
+    );
+    assert_eq!(
+        Value::from(Mode::HTTPServer),
+        Value::from("com.example.Mode.HTTP_SERVER")
+    );
+    assert_eq!(
+        Value::from(Mode::Qam16),
+        Value::from("com.example.Mode.QAM16")
+    );
+
+    let mut msg = GenericMessage::new("com.example.ModeNtf", Performative::Inform);
+    msg.set("priority", Priority::VeryHigh);
+    msg.set("mode", Mode::Qam16);
+    let ntf = ModeNtf::decode(&msg).unwrap();
+    assert_eq!(ntf.priority, Some(Priority::VeryHigh));
+    assert_eq!(ntf.mode, Some(Mode::Qam16));
+    assert_eq!(msg.get_as::<Mode>("priority"), None);
+    assert_eq!(msg.get_as::<Priority>("mode"), None);
+}
+
+#[test]
+fn a_field_that_did_not_arrive_is_unset() {
+    let new = ModeNtf::default();
+    assert_eq!((new.mode, new.level, new.count), (Some(Mode::Idle), 1.5, 4));
+
+    let mut msg = GenericMessage::new("com.example.ModeNtf", Performative::Inform);
+    msg.set("priority", "NO_SUCH_VALUE");
+    let ntf = ModeNtf::decode(&msg).unwrap();
+    assert_eq!((ntf.priority, ntf.mode), (None, None));
+    assert!(ntf.level.is_nan());
+    assert_eq!(ntf.count, 4);
+}

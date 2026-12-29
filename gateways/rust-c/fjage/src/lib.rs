@@ -34,7 +34,7 @@ mod value;
 
 pub use aid::AgentID;
 pub use error::{FjageError, Result};
-pub use fjage_derive::message;
+pub use fjage_derive::{enumeration, message};
 pub use gateway::{Gateway, Options, Timeout};
 pub use message::{GenericMessage, Message, Performative};
 pub use parameters::Parameters;
@@ -48,5 +48,6 @@ pub mod services {
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::aid::agent_in;
     pub use crate::message::{Origin, field_mismatch, is_class_or_child, register_class};
 }

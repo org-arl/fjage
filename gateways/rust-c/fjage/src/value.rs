@@ -29,6 +29,18 @@ pub enum Value {
 /// agent parameters. Returns `None` if the value is of another type.
 pub trait FromValue: Sized {
     fn from_value(value: &Value) -> Option<Self>;
+
+    /// The value of a field of `msg`. An agent ID is tied to the gateway that the message came through.
+    #[doc(hidden)]
+    fn from_field(value: &Value, _msg: &crate::GenericMessage) -> Option<Self> {
+        Self::from_value(value)
+    }
+
+    /// The state that means a field has no value, for a type that has one.
+    #[doc(hidden)]
+    fn unset() -> Option<Self> {
+        None
+    }
 }
 
 macro_rules! array_codec {
@@ -152,6 +164,9 @@ impl Value {
                     {
                         if let Some(array) = unpack(clazz, data) {
                             return array;
+                        }
+                        if !clazz.starts_with('[') {
+                            return Value::String(data.clone());
                         }
                     }
                 }
@@ -293,11 +308,19 @@ impl FromValue for f64 {
             _ => None,
         }
     }
+
+    fn unset() -> Option<Self> {
+        Some(f64::NAN)
+    }
 }
 
 impl FromValue for f32 {
     fn from_value(value: &Value) -> Option<Self> {
         f64::from_value(value).map(|f| f as f32)
+    }
+
+    fn unset() -> Option<Self> {
+        Some(f32::NAN)
     }
 }
 
@@ -316,6 +339,10 @@ impl FromValue for AgentID {
             Value::String(s) => Some(AgentID::from_json(s)),
             _ => None,
         }
+    }
+
+    fn from_field(value: &Value, msg: &crate::GenericMessage) -> Option<Self> {
+        crate::aid::agent_in(msg, value)
     }
 }
 
@@ -408,6 +435,17 @@ impl<T: FromValue> FromValue for Option<T> {
             _ => T::from_value(value).map(Some),
         }
     }
+
+    fn from_field(value: &Value, msg: &crate::GenericMessage) -> Option<Self> {
+        match value {
+            Value::Null => Some(None),
+            _ => T::from_field(value, msg).map(Some),
+        }
+    }
+
+    fn unset() -> Option<Self> {
+        Some(None)
+    }
 }
 
 #[cfg(test)]
@@ -459,8 +497,12 @@ mod tests {
     }
 
     #[test]
-    fn keeps_objects_that_are_not_arrays() {
-        let v = parse(r#"{"clazz": "java.util.Date", "data": "x"}"#);
+    fn reads_a_class_and_data_pair_as_its_text() {
+        let v = parse(r#"{"clazz": "org.example.Priority", "data": "HIGH"}"#);
+        assert_eq!(v, Value::from("HIGH"));
+        let v = parse(r#"{"clazz": "org.example.Priority", "data": 3}"#);
+        assert!(matches!(v, Value::Map(_)));
+        let v = parse(r#"{"clazz": "org.example.Priority", "data": "HIGH", "more": 1}"#);
         assert!(matches!(v, Value::Map(_)));
         let bad = parse(r#"{"clazz": "[I", "data": "AAA="}"#);
         assert!(matches!(bad, Value::Map(_)));
