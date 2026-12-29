@@ -97,6 +97,8 @@ cc -std=c99 -Ipath/to/fjage-c/include myprog.c path/to/fjage-c/build/libfjage.a 
 
 Linux needs `-lpthread -ldl` as well. A program built with `-Wextra` also needs `-Wno-override-init`: GCC otherwise warns each time a message is written with fields, as in `new_ShellExecReq(.command = "ps")`, because each field is first set to its default. `examples/c/Makefile` is a small, complete Makefile that can be copied.
 
+On Windows the library is built with `cargo build --release -p fjage-c` in this folder, and used with Microsoft's compiler. The [C guide](doc/c.md#setup) has the details.
+
 ### First program
 
 ```c
@@ -347,8 +349,8 @@ The tests against a real container are run by Gradle from the top of the fjåge 
 ./gradlew test --tests "org.arl.fjage.test.fjagersTest"
 ```
 
-This starts a container and runs the Rust, C and C++ test programs against it.
+This starts a container and runs the Rust, C and C++ test programs against it. The C and C++ tests are built with `make`, or with CMake on Windows.
 
 ## Status
 
-The gateway is built and tested on macOS with clang and on Linux with GCC. Windows is planned for later. Only TCP connections are supported.
+The Rust gateway and the C and C++ interfaces are built and tested on macOS with Clang, on Linux with GCC and on Windows with Microsoft's compiler. The examples have Makefiles, for macOS and Linux. Only TCP connections are supported.

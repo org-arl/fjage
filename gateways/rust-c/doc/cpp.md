@@ -25,6 +25,14 @@ c++ -std=c++17 -Ipath/to/fjage-c/include myprog.cpp path/to/fjage-c/build/libfja
 
 Linux needs `-lpthread -ldl` as well.
 
+On Windows there is no `make`. The library is built with `cargo`, in the `gateways/rust-c` folder:
+
+```sh
+cargo build --release -p fjage-c
+```
+
+This builds `target/release/fjage_c.lib`, and `fjage_c.dll` next to it. A program built with Microsoft's compiler links `fjage_c.lib` and the Windows libraries `kernel32`, `advapi32`, `ntdll`, `userenv`, `ws2_32`, `dbghelp`, `bcrypt` and `synchronization`. `fjage-c/CMakeLists.txt` is a working example: it builds the library and the tests this way, with the compiler option `/Zc:preprocessor`.
+
 ## Example
 
 ```cpp
