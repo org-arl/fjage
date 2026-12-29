@@ -19,9 +19,41 @@ class fjagecTest {
     }
   }
 
+  private static final boolean WINDOWS = System.getProperty("os.name").startsWith("Windows")
+
+  // Start a command, and return a closure that waits for it and returns its exit code.
+  private static Closure<Integer> start(String... cmd) {
+    def proc = cmd.toList().execute()
+    def sout = new StringBuilder(), serr = new StringBuilder()
+    def readers = [proc.consumeProcessOutputStream(sout), proc.consumeProcessErrorStream(serr)]
+    return {
+      def ret = proc.waitFor()
+      readers*.join()
+      logProcessOutput('C stdout> ', sout)
+      logProcessOutput('C stderr> ', serr)
+      log.info("C exit code for \"${cmd.join(' ')}\": $ret")
+      if (ret != 0) println "\"${cmd.join(' ')}\" failed with exit code $ret:\n$sout\n$serr"    // CI does not show the log
+      return ret
+    }
+  }
+
+  private static int build() {
+    if (!WINDOWS) return start('make', '-C', 'gateways/c', 'clean', 'test').call()
+    return start('cmake', '-S', 'gateways/c', '-B', 'gateways/c/build', '-DBUILD_TESTING=ON').call() ?:
+      start('cmake', '--build', 'gateways/c/build', '--config', 'Release', '--target', 'test_connection', 'test_fjage').call()
+  }
+
+  private static Closure<Integer> runTests() {
+    // CI runs the rest of test_connection on Windows before this test
+    return WINDOWS ? start(new File('gateways/c/test_fjage.exe').absolutePath) : start('make', '-C', 'gateways/c', 'runtest')
+  }
+
+  private static Closure<Integer> runIdleTest() {
+    return WINDOWS ? start(new File('gateways/c/test_connection.exe').absolutePath, 'idle') : start('make', '-C', 'gateways/c', 'idletest')
+  }
+
   @Test
   void fjageCTest() {
-    if (System.getProperty("os.name").startsWith("Windows")) return // skip on Windows
     def testResult = false
     def testPending = true
     def platform = new RealTimePlatform()
@@ -49,14 +81,13 @@ class fjagecTest {
     def ret = 0
     if (System.getProperty('manualCTest') == null){
       log.info('Running automated tests.')
-      def proc = "make -C gateways/c clean test runtest".execute()
-      def sout = new StringBuilder(), serr = new StringBuilder()
-      proc.consumeProcessOutput(sout, serr)
-      proc.waitFor()
-      ret = proc.exitValue()
-      logProcessOutput('C stdout> ', sout)
-      logProcessOutput('C stderr> ', serr)
-      log.info("C exit code: $ret")
+      ret = build()
+      if (ret == 0) {
+        // the idle test takes 80 s, so run it only in CI and alongside the other tests
+        def tests = [runTests()]
+        if (System.getenv('CI') != null) tests << runIdleTest()
+        ret = tests.collect { it.call() }.find { it != 0 } ?: 0    // a crash on Windows gives a negative code
+      }
     }else{
       println "waiting for user to run manual tests"
       while (testPending){

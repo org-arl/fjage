@@ -7,4 +7,7 @@ libfjage.dylib
 libfjage.so
 fjage.lib
 fjage.dll
+fjage_dll.*
 test_fjage
+test_connection
+*.exe
