@@ -247,12 +247,7 @@ public class MasterContainer extends RemoteContainer implements ConnectionListen
   @Override
   public AgentID[] getAgents() {
     AgentID[] aids = super.getAgents();
-    List<AgentID> allAgents = new ArrayList<>(Arrays.asList(aids));
-    for (ConnectionHandler slave: slaves) {
-      // gateway connections are not queried, but their single agent is known from classification
-      AgentID gw = slave.getGatewayAgent();
-      if (gw != null) allAgents.add(gw);
-    }
+    Set<AgentID> allAgents = new LinkedHashSet<>(Arrays.asList(aids));
     querySlaves(slave -> JsonMessage.createActionRequest(Action.AGENTS), rsp -> {
       if (rsp.agentIDs == null) return false;
       if (rsp.agentTypes != null && rsp.agentTypes.length == rsp.agentIDs.length) {
@@ -262,6 +257,12 @@ public class MasterContainer extends RemoteContainer implements ConnectionListen
       allAgents.addAll(Arrays.asList(rsp.agentIDs));
       return false;
     });
+    // A connection can become a gateway connection while it is being queried, so the gateway
+    // agents are added last: added first, one that the query then skips would be left out.
+    for (ConnectionHandler slave: slaves) {
+      AgentID gw = slave.getGatewayAgent();
+      if (gw != null) allAgents.add(gw);
+    }
     return allAgents.toArray(new AgentID[0]);
   }
 
