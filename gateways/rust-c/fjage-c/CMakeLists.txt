@@ -9,20 +9,25 @@ cmake_minimum_required(VERSION 3.20)
 project(fjage_c_tests C CXX)
 
 set(RUST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set(FJAGE_CARGO_PROFILE release CACHE STRING "The cargo profile to build libfjage with: release or debug")
+set(TARGET_DIR ${RUST_DIR}/target/${FJAGE_CARGO_PROFILE})
+if(FJAGE_CARGO_PROFILE STREQUAL "release")
+  set(CARGO_FLAGS --release)
+endif()
 
 if(WIN32)
-  set(FJAGE_LIB ${RUST_DIR}/target/release/fjage_c.lib)
+  set(FJAGE_LIB ${TARGET_DIR}/fjage_c.lib)
   set(SYSTEM_LIBS kernel32 advapi32 ntdll userenv ws2_32 dbghelp bcrypt synchronization)
 elseif(APPLE)
-  set(FJAGE_LIB ${RUST_DIR}/target/release/libfjage_c.a)
+  set(FJAGE_LIB ${TARGET_DIR}/libfjage_c.a)
   set(SYSTEM_LIBS m pthread)
 else()
-  set(FJAGE_LIB ${RUST_DIR}/target/release/libfjage_c.a)
+  set(FJAGE_LIB ${TARGET_DIR}/libfjage_c.a)
   set(SYSTEM_LIBS gcc_s util rt pthread m dl c)
 endif()
 
 add_custom_target(fjage_lib
-  COMMAND cargo build --release -p fjage-c
+  COMMAND cargo build ${CARGO_FLAGS} -p fjage-c
   WORKING_DIRECTORY ${RUST_DIR}
   BYPRODUCTS ${FJAGE_LIB})
 

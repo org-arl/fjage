@@ -51,7 +51,8 @@ class fjagersTest {
     boolean cmake = System.getProperty('os.name').startsWith('Windows') || System.getenv('FJAGE_TEST_CMAKE')
     if (!cmake) return available('make', '--version') ? run('C and C++', dir, 'make', 'test') : 0
     if (!available('cmake', '--version')) return 0
-    int configured = run('CMake', dir, 'cmake', '-S', '.', '-B', 'build/cmake')
+    // the debug profile is the one that the Rust tests have just built
+    int configured = run('CMake', dir, 'cmake', '-S', '.', '-B', 'build/cmake', '-DFJAGE_CARGO_PROFILE=debug')
     if (configured != 0) return configured
     int built = run('CMake build', dir, 'cmake', '--build', 'build/cmake', '--config', 'Release')
     if (built != 0) return built
