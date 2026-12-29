@@ -46,6 +46,19 @@ int main(int argc, char **argv) {
   double actual = 0;
   if (AgentID_setDouble(shell, "gain", 1, 2.5, &actual, &err)) printf("gain 1 is now %g\n", actual);
 
+  /* All the parameters at once come as a map. Its keys are the names the agent reports. Most
+     are qualified, such as org.arl.fjage.shell.ShellParam.language. */
+  Map *all = AgentID_getAll(shell, FJAGE_NO_INDEX, &err);
+  if (all != NULL) {
+    for (size_t i = 0; i < Map_size(all); i++)
+      printf("the agent has %s\n", Map_key(all, i));
+
+    /* A getter on this map also accepts the short name. */
+    const char *found = Map_getString(all, "language");
+    if (found != NULL) printf("language, from the map: %s\n", found);
+  }
+
+  fjage_free(all);
   fjage_free(shell);
   fjage_free(gw);
   return 0;

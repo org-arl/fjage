@@ -13,8 +13,16 @@ fn main() -> fjage::Result<()> {
     let language: String = shell.get("language")?;
     println!("language: {language}");
 
-    for (name, value) in shell.get_all()? {
+    // get_all() reads every parameter at once. The names are the ones the agent
+    // reports. Most are qualified, such as `org.arl.fjage.shell.ShellParam.language`.
+    let all = shell.get_all()?;
+    for (name, value) in &all {
         println!("{name} = {value:?}");
+    }
+
+    // get() on the result also accepts the short name.
+    if let Some(found) = all.get("language") {
+        println!("language, from all the parameters: {found:?}");
     }
 
     // set() returns the value the agent reports afterwards. An agent leaves a

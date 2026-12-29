@@ -21,6 +21,12 @@ int main(int argc, char **argv) {
     req.set("type", "WeatherForecast");
     req.set("city", "London");
     req.set("days", std::vector<int32_t>{1, 2, 3});
+
+    /* A field can itself hold named values, as a map. */
+    Map place;
+    place.set("lat", 51.5).set("lon", -0.13);
+    req.set("place", place);
+
     user.send(req);
 
     auto msg = station.receive(1000);
@@ -33,6 +39,13 @@ int main(int argc, char **argv) {
     auto days = msg->get<std::vector<int32_t>>("days");
     std::cout << "station: forecast asked for " << city.value_or("?")
               << ", " << (days ? days->size() : 0) << " days\n";
+
+    /* The fields of a message are a map too, so they can be listed. */
+    for (const auto &key : msg->fields().keys())
+      std::cout << "station: the request has a field named " << key << "\n";
+
+    auto where = msg->get<Map>("place");
+    if (where) std::cout << "station: latitude " << where->get<double>("lat").value_or(0) << "\n";
 
     /* A message that names the request in inReplyTo is a reply to it. */
     GenericMessage rsp(Performative::INFORM);

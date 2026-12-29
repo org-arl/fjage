@@ -25,6 +25,14 @@ int main(int argc, char **argv) {
   Message_setString(req, "type", "WeatherForecast");
   Message_setString(req, "city", "London");
   Message_setInts(req, "days", (int32_t[]){1, 2, 3}, 3);
+
+  /* A field can itself hold named values, as a map. The message keeps a copy. */
+  Map *place = new_Map();
+  Map_setDouble(place, "lat", 51.5);
+  Map_setDouble(place, "lon", -0.13);
+  Message_setMap(req, "place", place);
+  fjage_free(place);
+
   Gateway_send(user, req);
 
   Message *msg = Gateway_receive(station, 1000, NULL);
@@ -39,6 +47,15 @@ int main(int argc, char **argv) {
          Message_getString(msg, "city"),
          count,
          count > 0 ? days[0] : 0);
+
+  /* The fields of a message are a map too, so they can be listed. */
+  const Map *fields = Message_fields(msg);
+  for (size_t i = 0; i < Map_size(fields); i++)
+    printf("station: the request has a field named %s\n", Map_key(fields, i));
+
+  double lat = 0;
+  const Map *where = Message_getMap(msg, "place");
+  if (where != NULL && Map_getDouble(where, "lat", &lat)) printf("station: latitude %g\n", lat);
 
   Message *rsp = new_Message(GENERIC, Performative_INFORM);
   rsp->recipient = msg->sender;

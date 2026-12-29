@@ -46,6 +46,16 @@ int main(int argc, char **argv) {
       std::cout << ex.what() << "\n";
     }
 
+    /* getAll() reads every parameter into a map. Its keys are the names the agent reports. Most are
+       qualified, such as org.arl.fjage.shell.ShellParam.language. */
+    Map all = shell.getAll();
+    for (const auto &key : all.keys())
+      std::cout << "the agent has " << key << "\n";
+
+    /* get() on this map also accepts the short name. */
+    auto found = all.get<std::string>("language");
+    if (found) std::cout << "language, from the map: " << *found << "\n";
+
   } catch (const FjageError &ex) {
     std::cerr << ex.what() << "\n";
     return 1;

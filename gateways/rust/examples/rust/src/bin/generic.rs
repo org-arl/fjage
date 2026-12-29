@@ -1,7 +1,8 @@
 //! Sends a message with freely named fields from one gateway to another, and
 //! answers it. A GenericMessage needs no class definition on either side.
 
-use fjage::{Gateway, GenericMessage, Performative};
+use fjage::{Gateway, GenericMessage, Performative, Value};
+use std::collections::BTreeMap;
 
 fn main() -> fjage::Result<()> {
     let port = port_argument();
@@ -15,6 +16,14 @@ fn main() -> fjage::Result<()> {
     req.set("type", "WeatherForecast");
     req.set("city", "London");
     req.set("days", vec![1, 2, 3]);
+
+    // A field can itself hold named values, as a map.
+    let place = BTreeMap::from([
+        ("lat".to_string(), Value::from(51.5)),
+        ("lon".to_string(), Value::from(-0.13)),
+    ]);
+    req.set("place", Value::Map(place));
+
     user.send(&req);
 
     let Some(msg) = station.receive(1000)? else {
@@ -24,6 +33,16 @@ fn main() -> fjage::Result<()> {
     let city: String = msg.get_as("city").unwrap_or_default();
     let days: Vec<i32> = msg.get_as("days").unwrap_or_default();
     println!("station: forecast asked for {city}, days {days:?}");
+
+    // The fields of a message can be listed.
+    for (name, _) in msg.fields() {
+        println!("station: the request has a field named {name}");
+    }
+
+    let place: BTreeMap<String, Value> = msg.get_as("place").unwrap_or_default();
+    if let Some(lat) = place.get("lat") {
+        println!("station: latitude {lat:?}");
+    }
 
     let mut rsp =
         GenericMessage::reply_to(&msg, "org.arl.fjage.GenericMessage", Performative::Inform);
