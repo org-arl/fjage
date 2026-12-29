@@ -31,7 +31,7 @@ On Windows there is no `make`. The library is built with `cargo`, in the `gatewa
 cargo build --release -p fjage-c
 ```
 
-This builds `target/release/fjage_c.lib`, and `fjage_c.dll` next to it. A program built with Microsoft's compiler links `fjage_c.lib` and the Windows libraries `kernel32`, `advapi32`, `ntdll`, `userenv`, `ws2_32`, `dbghelp`, `bcrypt` and `synchronization`. `fjage-c/CMakeLists.txt` is a working example: it builds the library and the tests this way, with the compiler option `/Zc:preprocessor`.
+This builds `target/release/fjage_c.lib`, and `fjage_c.dll` next to it. A program built with Microsoft's compiler links `fjage_c.lib` and the Windows libraries `kernel32`, `advapi32`, `ntdll`, `userenv`, `ws2_32`, `dbghelp`, `bcrypt` and `synchronization`. The compiler option `/Zc:preprocessor` is required: without it, the macros in the headers do not compile. To use the DLL instead, link `fjage_c.dll.lib` and keep `fjage_c.dll` next to the program. `fjage-c/CMakeLists.txt` is a working example: it builds the library, the tests and the examples this way.
 
 ## Example
 

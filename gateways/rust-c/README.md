@@ -349,8 +349,8 @@ The tests against a real container are run by Gradle from the top of the fjåge 
 ./gradlew test --tests "org.arl.fjage.test.fjagersTest"
 ```
 
-This starts a container and runs the Rust, C and C++ test programs against it. The C and C++ tests are built with `make`, or with CMake on Windows.
+This starts a container and runs the Rust, C and C++ test programs against it. The C and C++ tests are built with `make`, or with CMake on Windows, where the examples are built too and the C test also runs against the DLL.
 
 ## Status
 
-The Rust gateway and the C and C++ interfaces are built and tested on macOS with Clang, on Linux with GCC and on Windows with Microsoft's compiler. The examples have Makefiles, for macOS and Linux. Only TCP connections are supported.
+The Rust gateway and the C and C++ interfaces are built and tested on macOS with Clang, on Linux with GCC and on Windows with Microsoft's compiler. The examples are built with their Makefiles on macOS and Linux, and with CMake on Windows. Only TCP connections are supported.

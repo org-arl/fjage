@@ -56,7 +56,7 @@ function(fjage_program name)
     C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
   if(MSVC)
-    target_compile_options(${name} PRIVATE /W3 /WX /utf-8)
+    target_compile_options(${name} PRIVATE /W3 /WX /utf-8 /Zc:preprocessor)
     target_compile_definitions(${name} PRIVATE _CRT_SECURE_NO_WARNINGS)
   else()
     target_compile_options(${name} PRIVATE -pedantic -Wall -Wextra -Werror)
