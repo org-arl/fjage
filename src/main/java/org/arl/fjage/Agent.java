@@ -260,7 +260,7 @@ public class Agent implements Runnable, TimestampProvider, Messenger {
   /**
    * Requests an agent to terminate.
    */
-  public void stop() {
+  public synchronized void stop() {
     if (state == AgentState.FINISHED  || state == AgentState.FINISHING) return;
     state = oldState = AgentState.FINISHING;
     if (container != null) container.reportBusy(aid);
@@ -820,11 +820,13 @@ public class Agent implements Runnable, TimestampProvider, Messenger {
   public final void run() {
     thread = Thread.currentThread();
     tid = thread.getId();
-    state = AgentState.RUNNING;
+    synchronized (this) {
+      if (state != AgentState.FINISHING) state = AgentState.RUNNING;
+    }
     container.reportBusy(aid);
     try {
       init();
-      while (!container.isRunning()) {
+      while (state != AgentState.FINISHING && !container.isRunning()) {
         block();
         Thread.interrupted(); // interrupts used for disrupting timeouts only
       }
