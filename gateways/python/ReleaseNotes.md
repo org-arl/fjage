@@ -4,6 +4,10 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 ## [Unreleased]
 
+### Added
+
+- `Connector.reconnects()`, which says whether a connector re-establishes a lost connection by itself. The gateway closes when it loses a connection that will not be re-established. It returns `True` by default, and `TCPConnector` and `SerialConnector` return `False` when `reconnect_delay` is -1.
+
 ### Changed
 
 - **Breaking:** The built-in message classes (`ParameterReq`, `ParameterRsp`, `PutFileReq`, `GetFileReq`, `GetFileRsp`, `DeleteFileReq`, `ShellExecReq`) no longer define their own constructors and take fields as keyword arguments only, e.g. `GetFileReq(filename='a.txt')` instead of `GetFileReq('a.txt')`. Their first two positional arguments are now `in_reply_to_msg` and `perf`, as for `Message`, and passing anything other than a `Message` and a `Performative` there raises `TypeError`.
@@ -13,6 +17,11 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 ### Removed
 
 - **Breaking:** `MessageClass()`, deprecated in 3.1.0. Use a `Message` subclass registered with `@message` or `Gateway.register_message()` instead.
+
+### Fixed
+
+- `Gateway.close()` wakes every pending `receive()`, `request()` and directory query on other threads, which return `None` (or their empty default) right away. A `receive()` called after `close()` also returns `None` instead of blocking. Previously a `receive(timeout=Gateway.BLOCKING)` stayed blocked forever, and timed calls waited out their full timeout ([#578](https://github.com/org-arl/fjage/issues/578)).
+- With reconnection disabled, losing the connection closes the gateway, which wakes pending calls the same way, since no reply can arrive.
 
 ## [3.1.0] - 2026-12-02
 

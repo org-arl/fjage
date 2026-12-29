@@ -1,8 +1,6 @@
 # fjåge Gateway in Python (fjagepy)
 
-[![PyPI version](https://img.shields.io/pypi/v/fjagepy.svg)](https://pypi.org/project/fjagepy/)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](../../LICENSE)
+[![PyPI version](https://img.shields.io/pypi/v/fjagepy.svg)](https://pypi.org/project/fjagepy/) [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/) [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](../../LICENSE)
 
 `fjagepy` is a Python gateway for the [fjåge](https://github.com/org-arl/fjage) multi-agent system framework. It enables Python applications to seamlessly communicate with fjåge agents over TCP connections, providing a Pythonic interface to the fjåge ecosystem.
 
@@ -68,9 +66,7 @@ gw.close()
 
 ### Serial Connection
 
-To connect to a fjåge container over a serial port, pass a `SerialConnector`
-instead of a hostname and port. This needs the optional `pyserial` dependency
-(`pip install "fjagepy[serial]"`):
+To connect to a fjåge container over a serial port, pass a `SerialConnector` instead of a hostname and port. This needs the optional `pyserial` dependency (`pip install "fjagepy[serial]"`):
 
 ```python
 from fjagepy import Gateway, SerialConnector
@@ -233,19 +229,15 @@ class MyCustomConnector(Connector):
 gw = Gateway(connector=MyCustomConnector('ws://localhost:8080/ws'))
 ```
 
-A connector defines its own constructor arguments; the Gateway simply uses the
-instance it is given. `TCPConnector(hostname, port, reconnect_delay)` may also be
-constructed explicitly, which is the only way to set a custom `reconnect_delay`.
+A connector defines its own constructor arguments; the Gateway simply uses the instance it is given. A connector that does not re-establish a lost connection by itself should override `reconnects()` to return `False`, so that the Gateway closes and wakes pending calls when the connection is lost. `TCPConnector(hostname, port, reconnect_delay)` may also be constructed explicitly, which is the only way to set a custom `reconnect_delay`.
 
-> **Note:** up to fjagepy 2.2.0, `connector` took a Connector *class*
-> (`Gateway(connector=TCPConnector)`). It now takes an instance.
+> **Note:** up to fjagepy 2.2.0, `connector` took a Connector *class* (`Gateway(connector=TCPConnector)`). It now takes an instance.
 
 ### Logging and Debugging
 
 This library uses the standard [Python logging](https://docs.python.org/3/library/logging.html) system.
 
-By default, the library does not emit logs to the console.
-To see logs, configure Python’s logging in your application:
+By default, the library does not emit logs to the console. To see logs, configure Python’s logging in your application:
 
 ```python
 import logging
