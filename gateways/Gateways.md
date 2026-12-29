@@ -19,9 +19,9 @@ Gateways report failures with the following error types. Languages with exceptio
 
 A timeout in `receive()` or `request()` is not an error. These methods return `null`, or the language's equivalent, when no message arrives in time.
 
-Languages without exceptions must report these errors through their native mechanism, such as status codes or result types. How each language represents the error types, `null` and the other details of this contract is recorded in [LanguageMappings.md](LanguageMappings.md).
+Languages without exceptions must report these errors through their native mechanism, such as status codes or result types. [LanguageMappings.md](LanguageMappings.md) gives guidance on how each language may represent the error types, `null` and the other details of this contract.
 
-Invalid arguments, such as a `null` parameter name in `set()`, are not reported with these types. Gateways must reject them with the language's own invalid-argument error, without sending a request. [LanguageMappings.md](LanguageMappings.md) names that error for each language.
+Invalid arguments, such as a `null` parameter name in `set()`, are not reported with these types. Gateways must reject them with the language's own invalid-argument error, without sending a request. [LanguageMappings.md](LanguageMappings.md) suggests that error for each language.
 
 ### Timeouts
 
@@ -318,7 +318,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Gateways may offer property access as a shorthand for `get()` and `set()`, with the parameter name as the property name. Indexed parameters are accessed by indexing the AgentID, for example `agent[index].property` and `agent[index].property = value`.
 - Property access is a convenience and may keep returning `null` on timeout or error instead of throwing. Some languages cannot return the agent-reported value from an assignment. Code that needs the error behavior or the reported value must call `get()` or `set()`.
-- Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language. The reserved names for each language are listed in [LanguageMappings.md](LanguageMappings.md).
+- Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language. [LanguageMappings.md](LanguageMappings.md) gives the reserved names for each language.
 
 ### Notes
 
