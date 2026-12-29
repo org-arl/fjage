@@ -13,6 +13,7 @@ package org.arl.fjage.remote;
 import static org.junit.Assert.*;
 
 import java.io.*;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -29,6 +30,9 @@ import org.junit.Test;
 public class GatewayConnectionTest {
 
   private static final long TIMEOUT = 10000;
+  private static final long PROMPT_TIMEOUT = 5000;
+  private static final int FLOOD_SIZE = 8*1024;    // a message that cannot be sent is logged in full
+  private static final int FLOOD_COUNT = 2048;
 
   private Platform platform;
   private MasterContainer master;
@@ -111,16 +115,80 @@ public class GatewayConnectionTest {
   }
 
   @Test
-  public void collisionWithAnotherGatewayShutsDownNewcomer() throws Exception {
+  public void reconnectingGatewayReplacesItsOldConnection() throws Exception {
     setup();
     FakeGateway first = connectFakeGateway("gateway-dup2");
-    assertNotNull(waitForClassification("gateway-dup2"));
+    ConnectionHandler firstHandler = waitForClassification("gateway-dup2");
+    assertNotNull(firstHandler);
     FakeGateway second = connectFakeGateway("gateway-dup2");
-    assertTrue("Second gateway was not asked to shut down on name collision",
-      second.shutdownReceived.await(TIMEOUT, TimeUnit.MILLISECONDS));
-    assertTrue("Second gateway connection was not closed", waitUntil(() -> !second.isConnected()));
-    Thread.sleep(250);
-    assertTrue("First gateway lost its connection", first.isConnected());
+    assertTrue("Old gateway connection was not asked to shut down",
+      first.shutdownReceived.await(TIMEOUT, TimeUnit.MILLISECONDS));
+    assertTrue("Old gateway connection was not closed", waitUntil(() -> !first.isConnected()));
+    assertTrue("New gateway connection was not classified", waitUntil(() -> {
+      ConnectionHandler[] handlers = master.getConnectionHandlers();
+      return handlers.length == 1 && handlers[0] != firstHandler && handlers[0].isGateway();
+    }));
+    int listed = 0;
+    for (AgentID aid: master.getAgents())
+      if (aid.getName().equals("gateway-dup2")) listed++;
+    assertEquals("Reconnected gateway agent should be listed once", 1, listed);
+    assertTrue(master.send(new Message(new AgentID("gateway-dup2"), Performative.INFORM)));
+    assertTrue("Message did not reach the new gateway connection", waitUntil(() -> second.hasReceived("send")));
+    assertEquals("Reconnecting gateway was asked to shut down", 1, second.shutdownReceived.getCount());
+    assertTrue("Reconnecting gateway lost its connection", second.isConnected());
+  }
+
+  @Test
+  public void newerConnectionIsKeptWhenOlderOneIsClassifiedLast() throws Exception {
+    setup();
+    FakeGateway older = connectFakeGateway("gateway-dup3", false);
+    assertTrue("Older connection was not asked for its agents", waitUntil(() -> older.agentsRequests.get() >= 1));
+    FakeGateway newer = connectFakeGateway("gateway-dup3");
+    ConnectionHandler newerHandler = waitForClassification("gateway-dup3");
+    assertNotNull(newerHandler);
+    older.answerAgentsRequests();
+    assertTrue("Older gateway connection was not asked to shut down",
+      older.shutdownReceived.await(TIMEOUT, TimeUnit.MILLISECONDS));
+    assertTrue("Older gateway connection was not closed", waitUntil(() -> !older.isConnected()));
+    assertTrue("Newer gateway connection was not kept", waitUntil(() -> {
+      ConnectionHandler[] handlers = master.getConnectionHandlers();
+      return handlers.length == 1 && handlers[0] == newerHandler;
+    }));
+    assertTrue(master.send(new Message(new AgentID("gateway-dup3"), Performative.INFORM)));
+    assertTrue("Message did not reach the newer gateway connection", waitUntil(() -> newer.hasReceived("send")));
+    assertEquals("Newer gateway connection was asked to shut down", 1, newer.shutdownReceived.getCount());
+    assertTrue("Newer gateway connection was closed", newer.isConnected());
+  }
+
+  @Test
+  public void reconnectingGatewayIsNotHeldUpByAnOldConnectionThatStoppedReading() throws Exception {
+    setup();
+    FakeGateway first = connectFakeGateway("gateway-stuck");
+    ConnectionHandler firstHandler = waitForClassification("gateway-stuck");
+    assertNotNull(firstHandler);
+    first.stopReading();
+    GenericMessage flood = new GenericMessage(new AgentID("gateway-stuck"), Performative.INFORM);
+    flood.put("data", new String(new char[FLOOD_SIZE]).replace('\0', 'x'));
+    for (int i = 0; i < FLOOD_COUNT; i++)
+      assertTrue(master.send(flood));
+    Thread.sleep(500);    // any write that is still in progress now is blocked on the full buffers
+    assertTrue("Write to the old gateway connection is not blocked", isRunning(ConnectionHandler.class, "send"));
+    long started = System.currentTimeMillis();
+    FakeGateway second = connectFakeGateway("gateway-stuck");
+    assertTrue("New gateway connection was not classified", waitUntil(() -> {
+      for (ConnectionHandler h: master.getConnectionHandlers())
+        if (h != firstHandler && h.isGateway()) return true;
+      return false;
+    }, PROMPT_TIMEOUT));
+    assertTrue(master.send(new Message(new AgentID("gateway-stuck"), Performative.INFORM)));
+    assertTrue("Message did not reach the new gateway connection",
+      waitUntil(() -> second.hasReceived("send"), PROMPT_TIMEOUT));
+    Thread.sleep(500);    // a thread that is still handling the reconnection now is waiting on the old connection
+    assertFalse("Thread serving the new gateway connection is waiting on the old connection",
+      isRunning(MasterContainer.class, "gatewayClassified"));
+    assertTrue("New gateway connection was held up", System.currentTimeMillis() - started < PROMPT_TIMEOUT);
+    assertEquals("Reconnecting gateway was asked to shut down", 1, second.shutdownReceived.getCount());
+    assertTrue("Reconnecting gateway lost its connection", second.isConnected());
   }
 
   @Test
@@ -181,8 +249,12 @@ public class GatewayConnectionTest {
   }
 
   private FakeGateway connectFakeGateway(String name) throws IOException {
+    return connectFakeGateway(name, true);
+  }
+
+  private FakeGateway connectFakeGateway(String name, boolean answerAgentsRequests) throws IOException {
     if (!platform.isRunning()) platform.start();
-    FakeGateway gw = new FakeGateway(master.getPort(), name);
+    FakeGateway gw = new FakeGateway(master.getPort(), name, answerAgentsRequests);
     cleanup.add(gw);
     return gw;
   }
@@ -199,8 +271,19 @@ public class GatewayConnectionTest {
     return null;
   }
 
+  private boolean isRunning(Class<?> cls, String method) {
+    for (StackTraceElement[] stack: Thread.getAllStackTraces().values())
+      for (StackTraceElement frame: stack)
+        if (frame.getClassName().equals(cls.getName()) && frame.getMethodName().equals(method)) return true;
+    return false;
+  }
+
   private boolean waitUntil(java.util.concurrent.Callable<Boolean> condition) throws Exception {
-    long deadline = System.currentTimeMillis() + TIMEOUT;
+    return waitUntil(condition, TIMEOUT);
+  }
+
+  private boolean waitUntil(java.util.concurrent.Callable<Boolean> condition, long timeout) throws Exception {
+    long deadline = System.currentTimeMillis() + timeout;
     while (System.currentTimeMillis() < deadline) {
       if (Boolean.TRUE.equals(condition.call())) return true;
       Thread.sleep(50);
@@ -215,6 +298,7 @@ public class GatewayConnectionTest {
   private static class FakeGateway implements Closeable {
 
     private static final String ALIVE = "{\"alive\": true}";
+    private static final int RECEIVE_BUFFER_SIZE = 4096;
     private static final Pattern ID = Pattern.compile("\"id\"\\s*:\\s*\"([^\"]+)\"");
     private static final Pattern ACTION = Pattern.compile("\"action\"\\s*:\\s*\"([^\"]+)\"");
 
@@ -223,20 +307,30 @@ public class GatewayConnectionTest {
     private final Thread reader;
     private final String name;
     private final int ignoredAgentsRequests;
+    private volatile boolean reading = true;
+    private boolean answeringAgentsRequests;
+    private final List<String> unansweredAgentsRequests = new ArrayList<>();
 
     final Queue<String> received = new ConcurrentLinkedQueue<>();
     final AtomicInteger agentsRequests = new AtomicInteger();
     final AtomicInteger directoryRequests = new AtomicInteger();
     final CountDownLatch shutdownReceived = new CountDownLatch(1);
 
-    FakeGateway(int port, String name) throws IOException {
-      this(port, name, 0);
+    FakeGateway(int port, String name, int ignoredAgentsRequests) throws IOException {
+      this(port, name, ignoredAgentsRequests, true);
     }
 
-    FakeGateway(int port, String name, int ignoredAgentsRequests) throws IOException {
+    FakeGateway(int port, String name, boolean answerAgentsRequests) throws IOException {
+      this(port, name, 0, answerAgentsRequests);
+    }
+
+    private FakeGateway(int port, String name, int ignoredAgentsRequests, boolean answerAgentsRequests) throws IOException {
       this.name = name;
       this.ignoredAgentsRequests = ignoredAgentsRequests;
-      sock = new Socket("localhost", port);
+      answeringAgentsRequests = answerAgentsRequests;
+      sock = new Socket();
+      sock.setReceiveBufferSize(RECEIVE_BUFFER_SIZE);
+      sock.connect(new InetSocketAddress("localhost", port));
       sock.setTcpNoDelay(true);
       out = sock.getOutputStream();
       final BufferedReader in = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
@@ -245,7 +339,7 @@ public class GatewayConnectionTest {
         public void run() {
           try {
             String line;
-            while ((line = in.readLine()) != null) {
+            while (reading && (line = in.readLine()) != null) {
               received.add(line);
               handle(line);
             }
@@ -277,7 +371,7 @@ public class GatewayConnectionTest {
       if (action.equals("agents")) {
         directoryRequests.incrementAndGet();
         if (agentsRequests.incrementAndGet() <= ignoredAgentsRequests) return;
-        sendLine("{\"id\": \"" + id + "\", \"inResponseTo\": \"agents\", \"agentIDs\": [\"" + name + "\"], \"agentTypes\": [\"org.arl.fjage.Agent\"]}");
+        answerAgentsRequest(id);
       } else if (action.equals("containsAgent")) {
         directoryRequests.incrementAndGet();
         sendLine("{\"id\": \"" + id + "\", \"inResponseTo\": \"containsAgent\", \"answer\": false}");
@@ -291,6 +385,19 @@ public class GatewayConnectionTest {
         directoryRequests.incrementAndGet();
         sendLine("{\"id\": \"" + id + "\", \"inResponseTo\": \"agentsForService\", \"agentIDs\": []}");
       }
+    }
+
+    private synchronized void answerAgentsRequest(String id) {
+      if (answeringAgentsRequests)
+        sendLine("{\"id\": \"" + id + "\", \"inResponseTo\": \"agents\", \"agentIDs\": [\"" + name + "\"], \"agentTypes\": [\"org.arl.fjage.Agent\"]}");
+      else unansweredAgentsRequests.add(id);
+    }
+
+    synchronized void answerAgentsRequests() {
+      answeringAgentsRequests = true;
+      for (String id: unansweredAgentsRequests)
+        answerAgentsRequest(id);
+      unansweredAgentsRequests.clear();
     }
 
     private synchronized void sendLine(String s) {
@@ -316,6 +423,18 @@ public class GatewayConnectionTest {
         if (gw != null && gw.getName().equals(name)) return h;
       }
       return null;
+    }
+
+    void stopReading() {
+      reading = false;
+    }
+
+    boolean hasReceived(String action) {
+      for (String line: received) {
+        Matcher m = ACTION.matcher(line);
+        if (m.find() && m.group(1).equals(action)) return true;
+      }
+      return false;
     }
 
     boolean isConnected() {
