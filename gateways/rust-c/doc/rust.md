@@ -14,7 +14,7 @@ The crate needs Rust 1.85 or newer. Add it to the `Cargo.toml` of the program:
 
 ```toml
 [dependencies]
-fjage = { path = "/path/to/fjage/gateways/rust/fjage" }
+fjage = { path = "/path/to/fjage/gateways/rust-c/fjage" }
 ```
 
 ## Example

@@ -61,10 +61,10 @@ class fjagersTest {
         })
       }
     })
-    int rust = run('Rust', 'gateways/rust', 'cargo', 'test', '--test', 'live', '--', '--nocapture')
+    int rust = run('Rust', 'gateways/rust-c', 'cargo', 'test', '--test', 'live', '--', '--nocapture')
     // the C and C++ tests need make and a C compiler, and are not yet set up for Windows
     boolean withC = !System.getProperty('os.name').startsWith('Windows') && available('make', '--version')
-    int c = withC ? run('C and C++', 'gateways/rust/fjage-c', 'make', 'test') : 0
+    int c = withC ? run('C and C++', 'gateways/rust-c/fjage-c', 'make', 'test') : 0
     container.shutdown()
     platform.shutdown()
     assertEquals(0, rust)

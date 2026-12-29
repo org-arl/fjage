@@ -2,6 +2,9 @@
 
 This is a fjåge gateway implementation in C.
 
+> [!NOTE]
+> A newer fjåge gateway for C and C++ is in [`gateways/rust-c`](../rust-c). It is written in Rust, with C and C++ interfaces on top, and follows the current [gateway specification](../Gateways.md). The two libraries are independent. Both are named `libfjage` and both have a header named `fjage.h`, so a program uses one or the other, not both.
+
 ## Building
 
 Prerequisites: [CMake](https://cmake.org/) ≥ 3.1

@@ -43,7 +43,7 @@ No separate build step is needed. Add the crate to the `Cargo.toml` of the progr
 
 ```toml
 [dependencies]
-fjage = { path = "/path/to/fjage/gateways/rust/fjage" }
+fjage = { path = "/path/to/fjage/gateways/rust-c/fjage" }
 ```
 
 ### First program
