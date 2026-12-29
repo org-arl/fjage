@@ -86,7 +86,7 @@ A fjåge Gateway connects to a fjåge master container and sends and receives me
 
 Only the master container sends `action: containsAgent`. It asks a connected container or gateway whether that container itself has the agent. Gateways must not send it. To check whether an agent is visible, a gateway uses `action: agents` instead. See [`canLocateAgent()`](#canlocateagent--agentid-int-timeout---boolean).
 
-All gateway agents must use names prefixed with `gateway-`. This prefix is reserved for gateway agents; non-gateway agents must not use it.
+All gateway agents must use names prefixed with `gateway-`. This prefix is reserved for gateway agents; non-gateway agents must not use it. A gateway should form its name from `gateway-` followed by a random identifier, such as a UUID, generated once when the gateway is created and kept across reconnections. Values that can repeat between processes, such as an object hash, a process ID or an unseeded random number, should not be used.
 
 A master container may classify a connection presenting exactly one `gateway-`-prefixed agent as a lightweight gateway connection. Once classified:
 
