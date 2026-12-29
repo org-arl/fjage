@@ -297,13 +297,13 @@ public class GatewayConnectionTest {
     platform.start();
     Gateway gw = new Gateway("localhost", master.getPort());
     try {
-      assertTrue("Gateway not connected", waitUntil(() -> gw.containsAgent(new AgentID("in-master"))));
+      assertTrue("Gateway not connected", waitUntil(() -> gw.canLocateAgent(new AgentID("in-master"))));
       assertTrue("Slave not connected", waitUntil(() -> slave.canLocateAgent(new AgentID("in-master"))));
       assertNotNull(slave.add("in-slave", new Agent()));
-      assertTrue("Agent in slave not visible through gateway", gw.containsAgent(new AgentID("in-slave")));
-      assertTrue(gw.containsAgent(gw.getAgentID()));
-      assertFalse(gw.containsAgent(new AgentID("nonexistent-agent")));
-      assertFalse(gw.containsAgent(null));
+      assertTrue("Agent in slave not visible through gateway", gw.canLocateAgent(new AgentID("in-slave")));
+      assertTrue(gw.canLocateAgent(gw.getAgentID()));
+      assertFalse(gw.canLocateAgent(new AgentID("nonexistent-agent")));
+      assertFalse(gw.canLocateAgent(null));
       List<String> names = new ArrayList<>();
       for (AgentID aid: gw.agents()) names.add(aid.getName());
       assertTrue(names.containsAll(Arrays.asList("in-master", "in-slave", gw.getAgentID().getName())));

@@ -439,7 +439,7 @@ public class Gateway implements Messenger, Closeable {
    * @param aid agent id to check.
    * @return true if the agent is visible, false otherwise.
    */
-  public boolean containsAgent(AgentID aid) {
+  public boolean canLocateAgent(AgentID aid) {
     if (container == null || aid == null) return false;
     return container.canLocateAgent(aid);
   }
