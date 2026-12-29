@@ -6,20 +6,97 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <process.h>
+#include <windows.h>
+#else
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 #include "fjage.h"
 #include "fjage/messages.h"
+
+typedef void (*Task)(void *arg);
+
+typedef struct {
+  Task task;
+  void *arg;
+#ifdef _WIN32
+  HANDLE handle;
+#else
+  pthread_t handle;
+#endif
+} Thread;
+
+#ifdef _WIN32
+
+static void sleep_ms(long millis) {
+  Sleep((DWORD)millis);
+}
+
+static int process_id(void) {
+  return _getpid();
+}
+
+static const char *temp_dir(void) {
+  const char *dir = getenv("TEMP");
+  return dir == NULL ? "." : dir;
+}
+
+static unsigned __stdcall thread_main(void *arg) {
+  Thread *thread = arg;
+  thread->task(thread->arg);
+  return 0;
+}
+
+static bool thread_start(Thread *thread) {
+  thread->handle = (HANDLE)_beginthreadex(NULL, 0, thread_main, thread, 0, NULL);
+  return thread->handle != NULL;
+}
+
+static bool thread_join(Thread *thread) {
+  bool joined = WaitForSingleObject(thread->handle, INFINITE) == WAIT_OBJECT_0;
+  CloseHandle(thread->handle);
+  return joined;
+}
+
+#else
 
 static void sleep_ms(long millis) {
   struct timespec duration = {millis / 1000, (millis % 1000) * 1000000L};
   nanosleep(&duration, NULL);
 }
+
+static int process_id(void) {
+  return (int)getpid();
+}
+
+static const char *temp_dir(void) {
+  return "/tmp";
+}
+
+static void *thread_main(void *arg) {
+  Thread *thread = arg;
+  thread->task(thread->arg);
+  return NULL;
+}
+
+static bool thread_start(Thread *thread) {
+  return pthread_create(&thread->handle, NULL, thread_main, thread) == 0;
+}
+
+static bool thread_join(Thread *thread) {
+  return pthread_join(thread->handle, NULL) == 0;
+}
+
+#endif
 
 #define TEST_SERVICE "org.arl.fjage.test.Services.TEST"
 
@@ -221,7 +298,7 @@ static void test_shell(Gateway *gw) {
   fjage_free(rsp);
 
   char filename[256];
-  snprintf(filename, sizeof(filename), "/tmp/fjage-c-test-%d.bin", (int)getpid());
+  snprintf(filename, sizeof(filename), "%s/fjage-c-test-%d.bin", temp_dir(), process_id());
   uint8_t contents[256];
   for (int i = 0; i < 256; i++)
     contents[i] = (uint8_t)i;
@@ -705,9 +782,10 @@ static void test_topics(Gateway *gw) {
 }
 
 static int blocked_err = 0;
+static Message *blocked_msg = NULL;
 
-static void *blocked_receive(void *arg) {
-  return Gateway_receive((Gateway *)arg, Gateway_BLOCKING, &blocked_err);
+static void blocked_receive(void *arg) {
+  blocked_msg = Gateway_receive((Gateway *)arg, Gateway_BLOCKING, &blocked_err);
 }
 
 static void test_close(void) {
@@ -715,14 +793,13 @@ static void test_close(void) {
   REQUIRE(gw != NULL);
   AgentID *shell = Gateway_agent(gw, "shell");
   AgentID *topic = Gateway_topic(gw, "t");
-  pthread_t waiter;
-  REQUIRE(pthread_create(&waiter, NULL, blocked_receive, gw) == 0);
+  Thread waiter = {.task = blocked_receive, .arg = gw};
+  REQUIRE(thread_start(&waiter));
   sleep_ms(200);
   fjage_setLogLevel(FJAGE_LOG_ERROR);
   Gateway_close(gw);
-  void *result = (void *)1;
-  REQUIRE(pthread_join(waiter, &result) == 0);
-  CHECK(result == NULL && blocked_err == FJAGE_ERR_CLOSED);
+  REQUIRE(thread_join(&waiter));
+  CHECK(blocked_msg == NULL && blocked_err == FJAGE_ERR_CLOSED);
 
   /* a closed gateway is still safe to call until it is released */
   int err = 0;

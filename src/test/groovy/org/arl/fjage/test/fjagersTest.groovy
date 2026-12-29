@@ -44,6 +44,20 @@ class fjagersTest {
     return ret
   }
 
+  // Windows has no make, so the C and C++ tests are built with CMake there. Setting
+  // FJAGE_TEST_CMAKE does the same on other systems, to try the CMake build.
+  private int cAndCpp() {
+    String dir = 'gateways/rust-c/fjage-c'
+    boolean cmake = System.getProperty('os.name').startsWith('Windows') || System.getenv('FJAGE_TEST_CMAKE')
+    if (!cmake) return available('make', '--version') ? run('C and C++', dir, 'make', 'test') : 0
+    if (!available('cmake', '--version')) return 0
+    int configured = run('CMake', dir, 'cmake', '-S', '.', '-B', 'build/cmake')
+    if (configured != 0) return configured
+    int built = run('CMake build', dir, 'cmake', '--build', 'build/cmake', '--config', 'Release')
+    if (built != 0) return built
+    return run('C and C++', dir, 'ctest', '--test-dir', 'build/cmake', '-C', 'Release', '-V')
+  }
+
   @Test
   void fjageRustTest() {
     assumeTrue('cargo is not installed', available('cargo', '--version'))
@@ -68,9 +82,7 @@ class fjagersTest {
       }
     })
     int rust = run('Rust', 'gateways/rust-c', 'cargo', 'test', '--test', 'live', '--', '--nocapture')
-    // the C and C++ tests need make and a C compiler, and are not yet set up for Windows
-    boolean withC = !System.getProperty('os.name').startsWith('Windows') && available('make', '--version')
-    int c = withC ? run('C and C++', 'gateways/rust-c/fjage-c', 'make', 'test') : 0
+    int c = cAndCpp()
     container.shutdown()
     platform.shutdown()
     assertEquals(0, rust)

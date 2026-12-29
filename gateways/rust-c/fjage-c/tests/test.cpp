@@ -6,13 +6,12 @@
 #include <fjage.hpp>
 #include <fjage/messages.hpp>
 
-#include <unistd.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <thread>
 
@@ -143,6 +142,12 @@ struct EmptyNtf : Message {
   FJAGE_MESSAGE(EmptyNtf, "org.arl.fjage.test.TestCompleteNtf", Performative::INFORM)
 };
 
+static std::string tempFile() {
+  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto name = "fjage-cpp-test-" + std::to_string(stamp) + ".bin";
+  return (std::filesystem::temp_directory_path() / name).string();
+}
+
 static int port() {
   const char *text = std::getenv("FJAGE_TEST_PORT");
   return text == nullptr ? 5082 : std::atoi(text);
@@ -263,7 +268,7 @@ static void testShell(Gateway &gw) {
   CHECK(rsp->sender->getName() == "shell");
   CHECK(rsp->recipient == gw.getAgentID());
 
-  std::string filename = "/tmp/fjage-cpp-test-" + std::to_string(getpid()) + ".bin";
+  std::string filename = tempFile();
   std::vector<uint8_t> contents(256);
   for (size_t i = 0; i < contents.size(); i++)
     contents[i] = static_cast<uint8_t>(i);
