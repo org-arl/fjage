@@ -12,6 +12,7 @@ package org.arl.fjage.remote;
 
 import java.io.*;
 import java.util.Objects;
+import java.util.UUID;
 import org.arl.fjage.*;
 
 /**
@@ -48,6 +49,7 @@ public class Gateway implements Messenger, Closeable {
   protected Container container = null;
   protected Agent agent = null;
   protected boolean shutdownContainer = true;
+  private final AgentID aid = new AgentID("gateway-"+UUID.randomUUID());
 
   protected Gateway() {
     // empty constructor to allow extending gateway
@@ -211,7 +213,7 @@ public class Gateway implements Messenger, Closeable {
    * @return agent ID
    */
   public AgentID getAgentID() {
-    return new AgentID("gateway-"+hashCode());
+    return aid;
   }
 
   /**
