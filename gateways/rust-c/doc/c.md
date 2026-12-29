@@ -593,6 +593,37 @@ void fjage_setLogLevel(fjage_LogLevel level);
 
 The levels are `FJAGE_LOG_OFF`, `FJAGE_LOG_ERROR`, `FJAGE_LOG_WARN`, `FJAGE_LOG_INFO` and `FJAGE_LOG_DEBUG`. The level applies to the whole process, and is `FJAGE_LOG_WARN` until set.
 
+## Layered libraries
+
+A library can build on this one and export C functions of its own, which return and accept the handles of `fjage.h`. Such a library is written in Rust, depends on the `fjage` and `fjage-c` crates, and has the line `use fjage_c as _;` so that its own static or shared library also exports every function of `fjage.h`. A program that only uses the gateway needs none of this.
+
+The module `fjage_c::handles` converts between the Rust values of the `fjage` crate and the handles of `fjage.h`:
+
+```rust
+pub fn borrowed_gateway(gw: &Gateway) -> *mut CGateway;
+pub fn agent_id_to_c(aid: AgentID) -> *mut CAgentID;
+pub unsafe fn agent_id_from_c<'a>(handle: *const CAgentID) -> Option<&'a AgentID>;
+pub unsafe fn message_to_c(msg: GenericMessage, kind: *const CType) -> *mut c_void;
+pub unsafe fn options_from_c(options: *const COptions) -> fjage::Result<Options>;
+pub fn error_code(e: &FjageError) -> c_int;
+pub fn hand_out<T: Send + 'static>(object: Box<T>) -> *mut T;
+pub fn text_to_c(text: &str) -> *mut c_char;
+pub unsafe extern "C" fn fjage_free(ptr: *mut c_void);
+```
+
+`CGateway`, `CAgentID`, `COptions` and `CType` are the Rust names of `fjage_Gateway`, `fjage_AgentID`, `fjage_Options` and `fjage_MessageType`.
+
+- `borrowed_gateway()` gives a `Gateway *` for a gateway that the library owns in Rust. The handle shares the connection, so every gateway function of `fjage.h` works on it. Releasing it with `fjage_free()` does not close the connection, but `Gateway_close()` on it does. Once the owner has closed the gateway, calls on the handle fail with `FJAGE_ERR_CLOSED`.
+- `agent_id_to_c()` gives an `AgentID *` that the program releases with `fjage_free()`. `agent_id_from_c()` gives the Rust agent ID behind a handle, or `None` for `NULL`.
+- `message_to_c()` gives the struct of the given message type, as `Gateway_receiveByType()` does, for the program to release with `fjage_free()`. It gives `NULL` if the message is not of that type's class or of a child of it. A typed Rust message becomes a `GenericMessage` with `encode()`.
+- `options_from_c()` reads an `Options` struct, and gives the defaults for `NULL`.
+- `error_code()` gives the `FJAGE_ERR_...` code of an error.
+- `hand_out()` hands an object of the library's own to the program, which releases it with `fjage_free()`. That drops the object. Its `Drop` may itself call `fjage_free()`, for example to release a borrowed gateway handle that it holds.
+- `text_to_c()` gives a copy of the text that the program releases with `fjage_free()`.
+- `fjage_free()` is the function of `fjage.h`, callable from Rust.
+
+Each of these starts the library's logging, as every function of `fjage.h` does. A function of the layered library should catch panics with `std::panic::catch_unwind`, since a panic must not cross into C.
+
 ## References
 
 fjåge project (2026a). *fjåge Gateway API specification*. `gateways/Gateways.md` in the fjåge repository. https://github.com/org-arl/fjage/blob/master/gateways/Gateways.md

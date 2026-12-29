@@ -695,6 +695,42 @@ static void testCloseWakesBlockedCalls() {
   CHECK(closed);
 }
 
+static void testNative(Gateway &gw) {
+  int err = FJAGE_OK;
+  fjage_Gateway *handle = fjage_new_Gateway("localhost", port(), nullptr, &err);
+  REQUIRE(handle != nullptr);
+  std::string name = fjage_AgentID_getName(fjage_Gateway_getAgentID(handle));
+
+  {
+    Gateway borrowed = native::borrowGateway(handle);
+    CHECK(borrowed.getAgentID().getName() == name);
+    CHECK(borrowed.agentForService(Services::SHELL).has_value());
+    Gateway moved = std::move(borrowed);
+    CHECK(moved.getAgentID().getName() == name);
+  }
+  size_t count = 0;
+  fjage_AgentID **agents = fjage_Gateway_agents(handle, &count, &err);
+  CHECK(err == FJAGE_OK);
+  CHECK(count > 0);
+  fjage_free(agents);
+
+  SendMsgRsp sent;
+  sent.id = 42;
+  CHECK(gw.agent(name).send(sent));
+  void *raw = fjage_Gateway_receive_(handle, SendMsgRsp::fjageType(), 2000, &err);
+  CHECK(err == FJAGE_OK);
+  auto got = native::takeMessage<SendMsgRsp>(raw);
+  REQUIRE(got);
+  CHECK(got->id == 42);
+  CHECK(!native::takeMessage<SendMsgRsp>(nullptr));
+
+  native::check(FJAGE_OK, "nothing");
+  THROWS(FjageTimeoutError, native::check(FJAGE_ERR_TIMEOUT, "waiting"));
+  THROWS(GatewayClosedError, native::check(FJAGE_ERR_CLOSED, "waiting"));
+
+  fjage_free(handle);
+}
+
 int main() {
   try {
     testOptions();
@@ -705,6 +741,7 @@ int main() {
     testCustomMessages(gw);
     testBetweenGateways(gw);
     testTopics(gw);
+    testNative(gw);
     gw.close();
     testCloseWakesBlockedCalls();
   } catch (const std::exception &ex) {

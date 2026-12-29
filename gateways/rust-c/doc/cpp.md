@@ -469,6 +469,24 @@ void setLogLevel(fjage_LogLevel level);
 
 The levels are `FJAGE_LOG_OFF`, `FJAGE_LOG_ERROR`, `FJAGE_LOG_WARN`, `FJAGE_LOG_INFO` and `FJAGE_LOG_DEBUG`. The level applies to the whole process, and is `FJAGE_LOG_WARN` until set.
 
+## Layered headers
+
+A header can build on `fjage.hpp`, over C functions of its own that use the handles of `fjage.h` (see [Layered libraries](c.md#layered-libraries) in the C guide). The namespace `fjage::native` is for such a header. A program that only uses the gateway needs none of this.
+
+```cpp
+namespace fjage::native {
+  Gateway borrowGateway(fjage_Gateway *handle);
+  template <class T = GenericMessage> std::optional<T> takeMessage(void *msg);
+  void check(int err, const std::string &what);
+}
+```
+
+- `borrowGateway()` gives a `Gateway` for a handle that is owned elsewhere. It neither closes the connection nor releases the handle when it goes out of scope, and it must not be used once the owner has released the handle. `close()` on it does close the connection.
+- `takeMessage<T>()` gives a `T` from a library message and releases that message. It is empty for a null pointer. The C function that produced the message must have been given the type of the class, `T::fjageType()`, which every message class has as a public static function.
+- `check()` does nothing for `FJAGE_OK`. For any other code it throws the exception that the gateway throws for it (see [Errors](#errors)), with `what` at the start of its text.
+
+For an agent ID, the functions of `fjage.h` are enough. To make an `AgentID` from a `fjage_AgentID *`, read `fjage_AgentID_getName()` and `fjage_AgentID_isTopic()` and ask the gateway for that agent or topic with `agent()` or `topic()`. To get a handle for an `AgentID`, call `fjage_Gateway_agent()` or `fjage_Gateway_topic()` with its name, and release the result with `fjage_free()`.
+
 ## References
 
 fjåge project (2026a). *fjåge Gateway API specification*. `gateways/Gateways.md` in the fjåge repository. https://github.com/org-arl/fjage/blob/master/gateways/Gateways.md

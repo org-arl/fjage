@@ -141,6 +141,17 @@ pub(crate) struct Inner {
 pub struct Gateway {
     inner: Arc<Inner>,
     agent_id: AgentID,
+    closes_on_drop: bool,
+}
+
+/// A second handle to the connection of `gw`, which does not close it when dropped.
+#[doc(hidden)]
+pub fn shared(gw: &Gateway) -> Gateway {
+    Gateway {
+        inner: Arc::clone(&gw.inner),
+        agent_id: gw.agent_id.clone(),
+        closes_on_drop: false,
+    }
 }
 
 fn connect(hostname: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
@@ -223,7 +234,11 @@ impl Gateway {
             }
         }
         let agent_id = AgentID::owned(&inner.name, false, &inner);
-        Ok(Gateway { inner, agent_id })
+        Ok(Gateway {
+            inner,
+            agent_id,
+            closes_on_drop: true,
+        })
     }
 
     /// Makes a message class known as a child of its parent class, so that a
@@ -393,7 +408,9 @@ impl Gateway {
 
 impl Drop for Gateway {
     fn drop(&mut self) {
-        self.inner.close();
+        if self.closes_on_drop {
+            self.inner.close();
+        }
     }
 }
 

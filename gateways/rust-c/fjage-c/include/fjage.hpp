@@ -819,6 +819,8 @@ struct Access {
 
   static AgentID adopt(fjage_AgentID *handle) { return AgentID(handle); }
 
+  static Gateway borrow(fjage_Gateway *handle);
+
   static AgentID bind(fjage_Gateway *gw, const std::string &name, bool topic) {
     fjage_AgentID *handle = nullptr;
     if (gw != nullptr)
@@ -1035,11 +1037,13 @@ public:
   }
 
   /* A gateway that has been moved from behaves as a closed one. */
-  Gateway(Gateway &&other) noexcept : gw_(std::exchange(other.gw_, nullptr)) {}
+  Gateway(Gateway &&other) noexcept
+      : gw_(std::exchange(other.gw_, nullptr)), owned_(other.owned_) {}
   Gateway &operator=(Gateway &&other) noexcept {
     if (this != &other) {
-      fjage_free(gw_);
+      release();
       gw_ = std::exchange(other.gw_, nullptr);
+      owned_ = other.owned_;
     }
     return *this;
   }
@@ -1047,7 +1051,7 @@ public:
   Gateway &operator=(const Gateway &) = delete;
 
   /* No other thread may be using the gateway. */
-  ~Gateway() { fjage_free(gw_); }
+  ~Gateway() { release(); }
 
   /* Wakes every blocked call on the gateway. Those calls, and later ones, throw GatewayClosedError.
    * Returns once the messages already handed to a live connection are written, or after the
@@ -1202,6 +1206,15 @@ public:
   }
 
 private:
+  friend struct detail::Access;
+
+  Gateway(fjage_Gateway *borrowed, std::nullptr_t) : gw_(borrowed), owned_(false) {}
+
+  void release() {
+    if (owned_)
+      fjage_free(gw_);
+  }
+
   /* The library's form of an agent ID: its own if it has one, or a temporary one made for the call.
    */
   class Bound {
@@ -1264,7 +1277,39 @@ private:
   }
 
   fjage_Gateway *gw_ = nullptr;
+  bool owned_ = true;
 };
+
+inline Gateway detail::Access::borrow(fjage_Gateway *handle) {
+  return Gateway(handle, nullptr);
+}
+
+/*
+ * For headers that build on this one, over C functions of their own that use the handles of
+ * fjage.h. Not needed by a program that only uses the gateway.
+ */
+namespace native {
+
+/* A Gateway for a handle that is owned elsewhere. It neither closes the connection nor releases the
+ * handle when it goes out of scope, and must not be used once the handle's owner has released it.
+ */
+inline Gateway borrowGateway(fjage_Gateway *handle) {
+  return detail::Access::borrow(handle);
+}
+
+/* A T from a library message of type T::fjageType(), which is released. Empty for a null pointer.
+ */
+template <class T = GenericMessage> std::optional<T> takeMessage(void *msg) {
+  return detail::Access::take<T>(msg);
+}
+
+/* Does nothing for FJAGE_OK. For any other code, throws the exception that the gateway throws for
+ * it, with `what` at the start of its text. */
+inline void check(int err, const std::string &what) {
+  detail::check(err, what);
+}
+
+} // namespace native
 
 } // namespace fjage
 

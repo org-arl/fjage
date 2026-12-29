@@ -195,7 +195,7 @@ pub extern "C" fn fjage_Performative_name(perf: u32) -> *const c_char {
     NAMES.get(perf as usize).unwrap_or(&NAMES[0]).as_ptr()
 }
 
-unsafe fn checked_type<'a>(ty: *const CType) -> Option<&'a CType> {
+pub(crate) unsafe fn checked_type<'a>(ty: *const CType) -> Option<&'a CType> {
     let ty = unsafe { ty.as_ref() }?;
     if ty.version != TYPE_VERSION || ty.size < size_of::<CCommon>() || ty.clazz.is_null() {
         log::error!("message type was built with a header this library does not support");
@@ -242,7 +242,7 @@ pub unsafe extern "C" fn fjage_registerMessage(ty: *const CType) {
 }
 
 /// True if a message of class `class_name` can be given to a caller who asked for `wanted`.
-unsafe fn accepts(class_name: &str, wanted: &CType) -> bool {
+pub(crate) unsafe fn accepts(class_name: &str, wanted: &CType) -> bool {
     let wanted_class = unsafe { class_of(wanted) };
     if wanted_class == ANY_CLASS.to_str().unwrap() || class_name == wanted_class {
         return true;
@@ -953,7 +953,7 @@ pub(crate) unsafe fn release(msg: *mut c_void) {
     }
 }
 
-unsafe fn handed_struct(generic: GenericMessage, ty: &CType) -> *mut c_void {
+pub(crate) unsafe fn handed_struct(generic: GenericMessage, ty: &CType) -> *mut c_void {
     hand_out(
         unsafe { to_struct(generic, ty) } as *mut c_void,
         Handed::Message,

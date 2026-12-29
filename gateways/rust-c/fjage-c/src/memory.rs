@@ -46,6 +46,7 @@ pub(crate) enum Handed {
     Gateway,
     Message,
     Map,
+    Object(unsafe fn(*mut c_void)),
 }
 
 static HANDED: Mutex<BTreeMap<usize, Handed>> = Mutex::new(BTreeMap::new());
@@ -61,6 +62,14 @@ pub(crate) fn hand_out<T>(ptr: *mut T, kind: Handed) -> *mut T {
         handed().insert(ptr as usize, kind);
     }
     ptr
+}
+
+unsafe fn drop_boxed<T>(ptr: *mut c_void) {
+    drop(unsafe { Box::from_raw(ptr as *mut T) });
+}
+
+pub(crate) fn handed_object<T>(object: Box<T>) -> *mut T {
+    hand_out(Box::into_raw(object), Handed::Object(drop_boxed::<T>))
 }
 
 pub(crate) fn handed_array<T: Copy>(items: &[T]) -> *mut T {
@@ -81,6 +90,12 @@ pub(crate) fn handed_agents(agents: Vec<fjage::AgentID>) -> *mut *mut CAgentID {
     hand_out(c_array(&pointers), Handed::AgentIDs(pointers.len()))
 }
 
+/// `fjage_free()` of `fjage.h`: releases anything that the library handed out.
+///
+/// # Safety
+///
+/// `ptr` must be null, or something the library handed out. Nothing else may
+/// use it afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_free(ptr: *mut c_void) {
     guarded!((), {
@@ -108,6 +123,7 @@ pub unsafe extern "C" fn fjage_free(ptr: *mut c_void) {
             Some(Handed::Gateway) => drop(unsafe { Box::from_raw(ptr as *mut CGateway) }),
             Some(Handed::Message) => unsafe { crate::message::release(ptr) },
             Some(Handed::Map) => unsafe { crate::message::release_map(ptr) },
+            Some(Handed::Object(release)) => unsafe { release(ptr) },
             None => log::warn!(
                 "fjage_free() was given something that the library did not hand out or has already released"
             ),

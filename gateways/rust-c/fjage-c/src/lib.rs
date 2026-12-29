@@ -4,6 +4,7 @@
 
 mod aid;
 mod gateway;
+pub mod handles;
 mod logging;
 mod memory;
 mod message;

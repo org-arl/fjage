@@ -26,7 +26,17 @@ pub struct CGateway {
     agent_id: CAgentID,
 }
 
-fn code(e: &FjageError) -> c_int {
+impl CGateway {
+    pub(crate) fn handed(gw: Gateway) -> *mut CGateway {
+        let agent_id = CAgentID::new(gw.agent_id().clone());
+        hand_out(
+            Box::into_raw(Box::new(CGateway { gw, agent_id })),
+            Handed::Gateway,
+        )
+    }
+}
+
+pub(crate) fn code(e: &FjageError) -> c_int {
     match e {
         FjageError::Timeout => -1,
         FjageError::GatewayClosed => -2,
@@ -141,7 +151,7 @@ pub unsafe extern "C" fn fjage_Options_init_(options: *mut COptions, size: usize
     })
 }
 
-unsafe fn read_options(options: *const COptions) -> fjage::Result<Options> {
+pub(crate) unsafe fn read_options(options: *const COptions) -> fjage::Result<Options> {
     let mut values = defaults();
     if !options.is_null() {
         let size = unsafe { std::ptr::read_unaligned(options as *const usize) };
@@ -176,11 +186,7 @@ pub unsafe extern "C" fn fjage_new_Gateway(
             let port =
                 u16::try_from(port).map_err(|_| invalid(&format!("{port} is not a port")))?;
             let gw = Gateway::with_options(hostname, port, read_options(options)?)?;
-            let agent_id = CAgentID::new(gw.agent_id().clone());
-            Ok(hand_out(
-                Box::into_raw(Box::new(CGateway { gw, agent_id })),
-                Handed::Gateway,
-            ))
+            Ok(CGateway::handed(gw))
         })();
         unsafe { finish(err, "opening a gateway", std::ptr::null_mut(), opened) }
     })
