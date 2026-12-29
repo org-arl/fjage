@@ -567,11 +567,12 @@ static master_t connect_nearly_full(void) {
   return m;
 }
 
-// New messages push old ones out of a full queue, but not the one being asked for.
+// New messages push old ones out of a full queue, but not the one being asked for. The gateway
+// also tells the master that it is alive after 15 s, without being asked.
 static void test_full_queue(void) {
   master_t m1 = connect_nearly_full();
   master_t m2 = connect_nearly_full();
-  sleep_ms(10100);      // with many unread messages, new ones are read only every 10 s
+  sleep_ms(15100);      // with many unread messages, new ones are read only every 10 s
   for (int i = 0; i < 400; i++) {
     master_send_msg(&m1, "B", fjage_get_agent_id(m1.gw));
     master_send_msg(&m2, "B", fjage_get_agent_id(m2.gw));
@@ -580,6 +581,7 @@ static void test_full_queue(void) {
   const char* clazzes[] = { "C" };
   test_assert("receive (full queue)", received(fjage_receive(m1.gw, "C", NULL, 0), "C"));
   test_assert("receive_any (full queue)", received(fjage_receive_any(m2.gw, clazzes, 1, 0), "C"));
+  test_assert("alive (many unread messages)", !strcmp(master_read(&m1, 1000), ALIVE));
   disconnect_gateway(&m1);
   disconnect_gateway(&m2);
 }

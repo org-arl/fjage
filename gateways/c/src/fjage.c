@@ -271,6 +271,7 @@ static void sthandler(int sig) {
 #define PARAM_TIMEOUT     1000
 #define WRITE_TIMEOUT     10000  // ms without progress, before the connection is considered lost
 #define READ_INTERVAL     10000  // ms between reads, when there are many unread messages
+#define ALIVE_INTERVAL    15000  // ms without writing, before we tell the master container that we are alive
 #define MAX_READS         16     // reads in a call that does not wait, in case data keeps coming
 #define RECONNECT_INTERVAL 5000  // ms between attempts to reconnect
 #define CONNECT_TIMEOUT   10000  // ms for an attempt to reconnect
@@ -300,6 +301,7 @@ typedef struct {
   struct sockaddr_in addr;  // address to reconnect to, TCP only
   int64_t last_attempt;     // time of last attempt to reconnect
   int64_t last_read;  // last time we checked for incoming data
+  int64_t last_write;
 #ifdef USE_POLL
   int intfd[2];       // self-pipe used to break the poll on sockfd
 #else
@@ -360,7 +362,7 @@ static int writen(_fjage_gw_t* fgw, const char* p, int n) {
     if (rv > 0) {
       p += rv;
       n -= rv;
-      t0 = get_mono_ms();
+      t0 = fgw->last_write = get_mono_ms();
     } else if (rv < 0 && would_block() && get_mono_ms()-t0 < WRITE_TIMEOUT) usleep(POLL_DELAY);
     else {
       connection_lost(fgw);
@@ -666,7 +668,7 @@ static bool peer_closed(_fjage_gw_t* fgw) {
 }
 
 /// Keep the connection going without waiting: queue messages that have arrived,
-/// reply to the master container's alive messages, and notice and restore a lost
+/// tell the master container that we are alive, and notice and restore a lost
 /// connection.
 static void service(_fjage_gw_t* fgw) {
   // If the application has many unread messages, leave new ones in the socket
@@ -680,6 +682,8 @@ static void service(_fjage_gw_t* fgw) {
     if (!read_some(fgw, NULL, &done)) break;
   }
   reconnect(fgw);
+  // the master's alive messages may be waiting behind many unread messages, so do not rely on replies only
+  if (fgw->addr.sin_family == AF_INET && get_mono_ms()-fgw->last_write >= ALIVE_INTERVAL) reply(fgw, ALIVE "\n");
 }
 
 /// Service the connection, and give an attempt to reconnect a little time to finish.
