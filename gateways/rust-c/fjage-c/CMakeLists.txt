@@ -12,7 +12,7 @@ set(RUST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 if(WIN32)
   set(FJAGE_LIB ${RUST_DIR}/target/release/fjage_c.lib)
-  set(SYSTEM_LIBS kernel32 advapi32 ntdll userenv ws2_32 dbghelp bcrypt)
+  set(SYSTEM_LIBS kernel32 advapi32 ntdll userenv ws2_32 dbghelp bcrypt synchronization)
 elseif(APPLE)
   set(FJAGE_LIB ${RUST_DIR}/target/release/libfjage_c.a)
   set(SYSTEM_LIBS m pthread)
