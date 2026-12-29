@@ -3,12 +3,10 @@ updates:
   - package-ecosystem: "npm"
     directory: "/gateways/js"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
     groups:
-      playwright:
-        patterns:
-          - "playwright"
-          - "@playwright/test"
+      dev-dependencies:
+        dependency-type: "development"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
