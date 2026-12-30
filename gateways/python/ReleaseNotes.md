@@ -54,7 +54,8 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 - `Gateway.close()` wakes every pending `receive()`, `request()` and directory query on other threads, and a `receive()` called after `close()` fails instead of blocking. Previously a `receive(timeout=Gateway.BLOCKING)` stayed blocked forever, and timed calls waited out their full timeout ([#578](https://github.com/org-arl/fjage/issues/578)).
 - With reconnection disabled, losing the connection closes the gateway, which wakes pending calls the same way, since no reply can arrive.
-- `send()` no longer waits for the container to read the message, and a large message to a slow container no longer fails and drops the connection after 0.1 seconds. `close()` still writes out messages sent before it, for up to 2 seconds.
+- A large message to a slow container no longer fails and drops the connection after 0.1 seconds. `send()` waits while the container is not reading, and considers the connection lost if nothing can be written for 10 seconds. `close()` on another thread ends the wait.
+- `request()` always gets the response to its message. Previously, a `receive()` waiting on another thread could take it.
 - `receive()` and `request()` no longer miss a message that arrives just as they start to wait.
 - A non-ASCII character split between two reads no longer drops a TCP connection, or gets garbled over a serial port.
 - `unsubscribe()` stops messages from the topic right away, and returns `False` if called again. Previously the gateway kept accepting messages that still arrived for the topic.

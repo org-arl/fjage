@@ -63,7 +63,7 @@ class TCPConnector(Connector):
 
     def disconnect(self) -> None:
         """Close the connection and stop any pending reconnection."""
-        self._stop_event.set()  # also ends a send() that is stuck, as the other side is not reading
+        self._stop_event.set()  # also ends a send() that is blocked
         with self._lock:
             self._stop_event.set()
             if not self._connected:
@@ -91,7 +91,7 @@ class TCPConnector(Connector):
     def send(self, msg: str) -> None:
         """Send a message."""
         with self._lock:
-            if not self._connected or not self._socket:
+            if not self._connected or not self._socket or self._stop_event.is_set():
                 raise ConnectionError("Not connected")
             try:
                 self._send_all(self._socket, (msg + "\n").encode())
@@ -99,6 +99,13 @@ class TCPConnector(Connector):
                 self._connected = False
                 self._cleanup_socket()
                 raise ConnectionError(f"Failed to send message: {e}")
+
+    def sign_off(self, msg: str) -> None:
+        """Send a last message just before disconnect(), without waiting for the other side to read."""
+        self._stop_event.set()  # ends a send() that is blocked, and lets others finish
+        with self._lock:
+            if self._connected and self._socket:
+                self._socket.send((msg + "\n").encode())  # fails if there is no space, as the socket is non-blocking
 
     def __details__(self):
         return f"host:{self.hostname}:{self.port}"
@@ -110,41 +117,51 @@ class TCPConnector(Connector):
 
     def _open(self) -> None:
         """Open the socket unless already connected or stopped, then notify the connection listeners."""
+        if self._connected or self._stop_event.is_set():
+            return
+        # connect outside the lock, since it may take long and disconnect() should not have to wait
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(10.0)  # to connect
+            sock.connect((self.hostname, self.port))
+            sock.setblocking(False)  # reads and writes wait with a selector, so that they can be stopped
+        except Exception as e:
+            sock.close()
+            raise ConnectionError(f"Failed to connect to {self.hostname}:{self.port}: {e}")
+
         with self._lock:
             if self._connected or self._stop_event.is_set():
+                sock.close()
                 return
+            self._socket = sock
+            self._connected = True
+            logger.debug(f"Connected to {self.hostname}:{self.port}")
 
-            try:
-                self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                self._socket.settimeout(10.0)  # to connect
-                self._socket.connect((self.hostname, self.port))
-                self._connected = True
-                logger.debug(f"Connected to {self.hostname}:{self.port}")
-
-                # Start read thread if callback is set
-                if self._callback:
-                    self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
-                    self._read_thread.start()
-
-            except Exception as e:
-                self._cleanup_socket()
-                raise ConnectionError(f"Failed to connect to {self.hostname}:{self.port}: {e}")
+            # Start read thread if callback is set
+            if self._callback:
+                self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
+                self._read_thread.start()
         # outside the lock, since the callback may send()
         self._notify_connection(True)
 
     def _send_all(self, sock: socket.socket, data: bytes) -> None:
-        """Write all data, giving up if disconnected or if nothing can be written for SEND_TIMEOUT."""
+        """Write all data, giving up if nothing can be written for SEND_TIMEOUT, or at once if disconnecting."""
         view = memoryview(data)
         with selectors.DefaultSelector() as selector:
             selector.register(sock, selectors.EVENT_WRITE)
             deadline = time.monotonic() + SEND_TIMEOUT
             while view:
-                if selector.select(0.1):
-                    view = view[sock.send(view):]
-                    deadline = time.monotonic() + SEND_TIMEOUT
-                elif self._stop_event.is_set():
+                stopping = self._stop_event.is_set()
+                if selector.select(0 if stopping else 0.1):
+                    try:
+                        view = view[sock.send(view[:65536]):]
+                        deadline = time.monotonic() + SEND_TIMEOUT
+                        continue
+                    except BlockingIOError:
+                        pass
+                if stopping:
                     raise ConnectionError("disconnected")
-                elif time.monotonic() > deadline:
+                if time.monotonic() > deadline:
                     raise TimeoutError("timed out")
 
     def _cleanup_socket(self) -> None:
@@ -169,8 +186,7 @@ class TCPConnector(Connector):
 
             while not self._stop_event.is_set() and self._connected:
                 try:
-                    # Wait with a selector for periodic stop checks, since a short
-                    # timeout on the socket would also apply to send()
+                    # Wait with a selector, for periodic stop checks
                     if not selector.select(0.1):
                         continue
                     data = sock.recv(4096)

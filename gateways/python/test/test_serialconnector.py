@@ -1,3 +1,4 @@
+import threading
 import time
 
 import pytest
@@ -115,3 +116,17 @@ def test_serialconnector_disconnect(connector):
     assert not connector._read_thread.is_alive()
     with pytest.raises(ConnectionError):
         connector.send('nope')
+
+
+def test_serialconnector_disconnect_ends_stuck_send(connector, monkeypatch):
+    """disconnect() should not wait forever for a send() that the other side does not read."""
+    connector.connect()
+    closed = threading.Event()
+    monkeypatch.setattr(connector._port, 'write', lambda data: closed.wait(10))
+    monkeypatch.setattr(connector._port, 'close', closed.set)
+    threading.Thread(target=connector.send, args=('x',), daemon=True).start()
+    time.sleep(0.1)
+    t0 = time.monotonic()
+    connector.disconnect()
+    assert time.monotonic() - t0 < 5.0
+    assert not connector.is_connected()

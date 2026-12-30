@@ -59,6 +59,14 @@ class Connector(ABC):
         """Return a string with details about the connector (e.g., host and port)."""
         pass
 
+    def sign_off(self, msg: str) -> None:
+        """
+        Send a last message just before disconnect(), without waiting long for the other side to read.
+
+        If a send() on another thread is blocked, give up both that and this message. Defaults to send().
+        """
+        self.send(msg)
+
     def reconnects(self) -> bool:
         """
         Whether the connector re-establishes a lost connection by itself.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import operator
 from typing import Optional, Any, TYPE_CHECKING
 
 from .Errors import FjageError, FjageTimeoutError, ParameterUnavailableError, ProtocolError
@@ -104,6 +105,7 @@ class AgentID:
             FjageError: as for :py:meth:`Gateway.request`
         """
         if self.owner is None:
+            logger.warning(f"Request to {self.name} not sent: AgentID has no owner")
             return None
         msg.recipient = self
         return self.owner.request(msg, self._timeout if timeout is None else timeout)
@@ -121,6 +123,7 @@ class AgentID:
             value of the parameter, or a dictionary of all parameters and their values if no name is given
 
         Raises:
+            ValueError: if name is not a non-empty string, or index is not an integer
             ParameterUnavailableError: if the response does not contain the parameter
             FjageTimeoutError: if the agent does not respond in time
             ProtocolError: if the response is not a ParameterRsp
@@ -146,7 +149,7 @@ class AgentID:
             value reported by the agent, which may differ from the value requested
 
         Raises:
-            ValueError: if name is not a non-empty string
+            ValueError: if name is not a non-empty string, or index is not an integer
             ParameterUnavailableError: if the response does not contain the parameter
             FjageTimeoutError: if the agent does not respond in time
             ProtocolError: if the response is not a ParameterRsp
@@ -162,9 +165,18 @@ class AgentID:
         if not isinstance(name, str) or not name:
             raise ValueError("parameter name must be a non-empty string")
 
+    @staticmethod
+    def _check_index(index: Any) -> int:
+        try:
+            if not isinstance(index, bool):
+                return operator.index(index)  # also accepts numpy integers
+        except TypeError:
+            pass
+        raise ValueError(f"parameter index must be an integer, not {index!r}")
+
     def _parameter_req(self, index: Optional[int]) -> ParameterReq:
         from .Message import ParameterReq
-        return ParameterReq(index=self.index if index is None else index)
+        return ParameterReq(index=self._check_index(self.index if index is None else index))
 
     def _request_params(self, req: ParameterReq, timeout: Optional[int] = None) -> ParameterRsp:
         from .Message import ParameterRsp
@@ -302,7 +314,7 @@ class AgentID:
 
         # make a copy of this AgentID with the specified index
         new_aid = AgentID(self.name, topic=self.topic, owner=self.owner)
-        new_aid.index = index
+        new_aid.index = self._check_index(index)
         new_aid._timeout = self._timeout
         return new_aid
 

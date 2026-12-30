@@ -358,32 +358,64 @@ def test_large_send_to_slow_reader(gw, server):
     assert gw.is_connected()
 
 
-def test_send_does_not_wait_for_reader(gw):
-    """send() and close() should not hang if the container stops reading."""
+def test_close_ends_blocked_send(gw):
+    """close() should not wait for a send() on another thread that the container does not read."""
     msg = request_msg(gw)
     msg.text = 'x' * 20_000_000
-    t0 = time.monotonic()
-    assert gw.send(msg) is True
-    assert gw.send(request_msg(gw)) is True
-    assert gw.subscribe(gw.topic('test-topic')) is True
-    assert time.monotonic() - t0 < 1.0
+    sent = []
+    sender = threading.Thread(target=lambda: sent.extend(gw.send(msg) for _ in range(5)), daemon=True)
+    sender.start()
+    time.sleep(0.5)
+    assert sender.is_alive()
     t0 = time.monotonic()
     gw.close()
-    assert time.monotonic() - t0 < 5.0
-    assert not gw.is_connected()
+    assert time.monotonic() - t0 < 2.0
+    sender.join(TIMEOUT)
+    assert sent[-1] is False
 
 
-def test_close_writes_messages_already_sent(gw, server):
+def test_blocked_send_loses_connection(gw, server, monkeypatch):
+    """A send() that makes no progress should give up the connection, and send the message on the next one."""
+    monkeypatch.setattr(sys.modules['fjagepy.TCPConnector'], 'SEND_TIMEOUT', 0.3)
+    msg = numbered(gw, 1)
+    msg.text = 'x' * 50_000_000
+    old = server.conn, server.rx
+    assert gw.send(msg) is True
+    server.accept()
+    server.expect(watching(gw.aid.get_name()))
+    assert json.loads(server.expect(action('send')))['message']['data']['n'] == 1
+    old[0].close()
+
+
+def test_close_does_not_wait_for_reconnection(gw, server, monkeypatch):
+    """close() should not wait for a reconnection attempt that gets no answer."""
+    dialing, answer = threading.Event(), threading.Event()
+
+    class Unanswered(socket.socket):
+        def connect(self, address):
+            dialing.set()
+            answer.wait(TIMEOUT * 2)
+            raise TimeoutError('timed out')
+
+    monkeypatch.setattr(socket, 'socket', Unanswered)
+    server.drop()
+    assert dialing.wait(TIMEOUT)
+    t0 = time.monotonic()
+    gw.close()
+    assert time.monotonic() - t0 < 1.0
+    answer.set()
+
+
+def test_close_after_send(gw, server):
     """Messages sent just before close() should all arrive, in order, before the gateway signs off."""
-    n = 2000   # more than the queue holds while reconnecting
     lines = []
     reader = threading.Thread(target=lambda: lines.extend(json.loads(line) for line in server.rx), daemon=True)
     reader.start()
-    for i in range(n):
-        gw.send(numbered(gw, i))
+    for i in range(2000):
+        assert gw.send(numbered(gw, i)) is True
     gw.close()
     reader.join(TIMEOUT)
-    assert [line['message']['data']['n'] for line in lines if line.get('action') == 'send'] == list(range(n))
+    assert [line['message']['data']['n'] for line in lines if line.get('action') == 'send'] == list(range(2000))
     assert lines[-1] == {'alive': False}
 
 
@@ -463,6 +495,9 @@ def test_directory_response_without_list(gw, server):
     answer(server, 'agents')
     with pytest.raises(ProtocolError):
         gw.agents(timeout=1000)
+    answer(server, 'agentsForService', agentIDs='a')
+    with pytest.raises(ProtocolError):
+        gw.agentsForService('x', timeout=1000)
 
 
 def test_denied_directory_call(gw, server):
@@ -477,10 +512,53 @@ def test_denied_directory_call(gw, server):
 def test_denied_request(gw, server):
     """A request that the master denies should fail at once, not wait out its timeout."""
     answer(server, 'send', auth=False)
+    msg = request_msg(gw)
     t0 = time.monotonic()
     with pytest.raises(AuthFailureError):
-        gw.request(request_msg(gw), timeout=int(TIMEOUT * 1000))
+        gw.request(msg, timeout=int(TIMEOUT * 1000))
     assert time.monotonic() - t0 < 1.0
+    with pytest.raises(AuthFailureError):
+        gw.receive(msg)
+
+
+def test_denial_wakes_every_call_waiting_for_the_reply(gw, server):
+    msg = request_msg(gw)
+    calls = [Call(gw, lambda: gw.receive(msg, timeout=gw.BLOCKING))]
+    calls.append(Call(gw, lambda: gw.request(msg, timeout=gw.BLOCKING)))
+    answer(server, 'send', auth=False)
+    for call in calls:
+        with pytest.raises(AuthFailureError):
+            call.join()
+
+
+def test_denied_request_sent_again(gw, server):
+    """A denial should not outlive the request it was for, as the message may be allowed the next time."""
+    msg = request_msg(gw)
+    answer(server, 'send', auth=False)
+    with pytest.raises(AuthFailureError):
+        gw.request(msg, timeout=1000)
+    assert gw.request(msg, timeout=50) is None
+
+
+@pytest.mark.parametrize('msg_filter', [None, Message])
+def test_request_gets_its_response_before_receive(gw, server, monkeypatch, msg_filter):
+    """A pending receive() should not take the response to a request(), however fast that arrives."""
+    call = Call(gw, lambda: gw.receive(msg_filter, timeout=500))
+    msg = request_msg(gw)
+    rsp = JSONMessage.createSend(msg=Message(msg, perf=Performative.AGREE), relay=True)
+    rsp.message.recipient = gw.aid
+    write = gw.connector.send
+
+    def write_and_answer(line):
+        write(line)
+        if action('send')(line):
+            answered = threading.Thread(target=lambda: gw._msg_rx([rsp.to_json()]), daemon=True)
+            answered.start()
+            answered.join(TIMEOUT)
+
+    monkeypatch.setattr(gw.connector, 'send', write_and_answer)
+    assert gw.request(msg, timeout=1000).perf == Performative.AGREE
+    assert call.join() is None
 
 
 def test_unsubscribe(gw, server):

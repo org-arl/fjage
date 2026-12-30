@@ -9,6 +9,10 @@ from .Connector import Connector
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
+SEND_TIMEOUT = 10  # seconds without progress before a send() fails
+CLOSE_TIMEOUT = 1  # seconds for a send() in progress, or for signing off, on closing
+SEND_SIZE = 256    # bytes to write at a time, small enough to take less than that at a low baud rate
+
 
 class SerialConnector(Connector):
     """Simple serial port connector using pyserial.
@@ -68,8 +72,8 @@ class SerialConnector(Connector):
 
     def disconnect(self) -> None:
         """Close the serial port and stop any pending reconnection."""
+        self._end_send()
         with self._lock:
-            self._stop_event.set()
             if not self._connected:
                 return
 
@@ -95,14 +99,24 @@ class SerialConnector(Connector):
     def send(self, msg: str) -> None:
         """Send a message."""
         with self._lock:
-            if not self._connected or not self._port:
+            if not self._connected or not self._port or self._stop_event.is_set():
                 raise ConnectionError("Not connected")
             try:
-                self._port.write((msg + "\n").encode())
+                data = (msg + "\n").encode()
+                for i in range(0, len(data), SEND_SIZE):
+                    self._port.write(data[i:i+SEND_SIZE])
             except Exception as e:
                 self._connected = False
                 self._cleanup_port()
                 raise ConnectionError(f"Failed to send message: {e}")
+
+    def sign_off(self, msg: str) -> None:
+        """Send a last message just before disconnect(), giving up after CLOSE_TIMEOUT."""
+        self._end_send()
+        with self._lock:
+            if self._connected and self._port:
+                self._set_write_timeout(self._port, CLOSE_TIMEOUT)
+                self._port.write((msg + "\n").encode())
 
     def __details__(self):
         return f"dev:{self.devname}@{self.baud}"
@@ -112,27 +126,53 @@ class SerialConnector(Connector):
 
     # Internal methods
 
+    def _end_send(self) -> None:
+        """Stop sending: give a send() in progress a moment to finish, and else make it fail."""
+        self._stop_event.set()
+        port = self._port
+        if self._lock.acquire(timeout=CLOSE_TIMEOUT):
+            self._lock.release()
+        elif port:
+            # Closing the port makes it fail. cancel_write() is not enough, since pyserial does not
+            # notice it in all cases, and some ports do not have it.
+            try:
+                if hasattr(port, 'cancel_write'):
+                    port.cancel_write()
+                port.close()
+            except Exception as e:
+                logger.debug(f"Error closing port: {e}")
+
+    @staticmethod
+    def _set_write_timeout(port: Any, timeout: float) -> None:
+        try:
+            port.write_timeout = timeout
+        except NotImplementedError:
+            port.write_timeout = None  # rfc2217:// has a fixed timeout of its own
+
     def _open(self) -> None:
         """Open the port unless already connected or stopped, then notify the connection listeners."""
+        if self._connected or self._stop_event.is_set():
+            return
+        # open outside the lock, since it may take long and disconnect() should not have to wait
+        try:
+            # serial_for_url() accepts device names as well as URLs (eg. loop://)
+            port = self._serial.serial_for_url(self.devname, baudrate=self.baud, timeout=0.1)
+            self._set_write_timeout(port, SEND_TIMEOUT)
+        except Exception as e:
+            raise ConnectionError(f"Failed to connect to {self.devname}@{self.baud}: {e}")
+
         with self._lock:
             if self._connected or self._stop_event.is_set():
+                port.close()
                 return
+            self._port = port
+            self._connected = True
+            logger.debug(f"Connected to {self.devname}@{self.baud}")
 
-            try:
-                # serial_for_url() accepts device names as well as URLs (eg. loop://)
-                self._port = self._serial.serial_for_url(self.devname, baudrate=self.baud, timeout=0.1)
-                self._connected = True
-                logger.debug(f"Connected to {self.devname}@{self.baud}")
-
-                # Start read thread if callback is set
-                if self._callback:
-                    self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
-                    self._read_thread.start()
-
-            except Exception as e:
-                self._connected = False
-                self._cleanup_port()
-                raise ConnectionError(f"Failed to connect to {self.devname}@{self.baud}: {e}")
+            # Start read thread if callback is set
+            if self._callback:
+                self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
+                self._read_thread.start()
         # outside the lock, since the callback may send()
         self._notify_connection(True)
 

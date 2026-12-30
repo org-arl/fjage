@@ -128,3 +128,21 @@ def test_unowned():
     assert aid.x is None
     with pytest.raises(RuntimeError):
         aid.get('x')
+
+
+@pytest.mark.parametrize('index', [1.5, 'x', True])
+def test_invalid_index(index):
+    """An index that is not an integer should be rejected without sending a request."""
+    aid = agent(response(param='x', value=5))
+    with pytest.raises(ValueError):
+        aid.get('x', index=index)
+    with pytest.raises(ValueError):
+        aid.set('x', 1, index=index)
+    with pytest.raises(ValueError):
+        aid[index].x
+    assert aid.owner.requests == []
+
+
+def test_request_without_owner_logs_warning(caplog):
+    assert AgentID('a').request(Message()) is None
+    assert 'Request to a not sent' in caplog.text
