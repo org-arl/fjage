@@ -34,6 +34,7 @@ class TCPConnector {
     this._firstConn = true;               // if the Gateway has managed to connect to a server before
     this._connectionState = undefined;    // last reported connection state
     this._closed = false;
+    this._holdWrites = false;
     this._reconnectTimer = null;
     this.pendingOnOpen = [];              // messages to send as soon as the connection opens
     this.connListeners = [];              // external listeners wanting to listen connection events
@@ -48,6 +49,7 @@ class TCPConnector {
     this._connectionState = val;
     // Internal cleanup also runs when the public state has not changed.
     if (this._onConnection) this._onConnection(val);
+    this._holdWrites = val;   // messages from listeners go after those already queued
     if (!changed) return;
     this.connListeners.forEach(l => {
       if (this._connectionState !== val) return;
@@ -111,6 +113,7 @@ class TCPConnector {
     this.sock.on('data', this._processSockData.bind(this));
     this._buf = '';
     this._sendConnEvent(true);
+    this._holdWrites = false;
     this.pendingOnOpen.splice(0).forEach(s => this.sock.send(s+'\n'));
   }
 
@@ -136,7 +139,7 @@ class TCPConnector {
   */
   write(s){
     if (this._closed) return false;
-    if (this.sock && this.sock.readyState == SOCKET_OPEN) this.sock.send(s+'\n');
+    if (this.sock && this.sock.readyState == SOCKET_OPEN && !this._holdWrites) this.sock.send(s+'\n');
     else _queueWrite(this.pendingOnOpen, s);
     return true;
   }

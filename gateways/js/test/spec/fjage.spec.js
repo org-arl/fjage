@@ -481,8 +481,9 @@ describe('Gateway lifecycle', function () {
     expect(gw.send(messageTo('b'))).toBeTrue();
     jasmine.clock().tick(100);
     expect(gw.send(messageTo('c'))).toBeTrue();
+    gw.addConnListener(connected => { if (connected) gw.send(messageTo('d')); });
     openConnection();
-    expect(sentMessages().map(m => m.message.data.recipient)).toEqual(['a', 'b', 'c']);
+    expect(sentMessages().map(m => m.message.data.recipient)).toEqual(['a', 'b', 'c', 'd']);
   });
 
   it('should drop the oldest message when the outgoing queue is full', function () {
