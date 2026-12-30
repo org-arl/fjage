@@ -515,3 +515,20 @@ def test_message_encode_mixed_list():
     assert Message(signal=[1, 2j]).to_json()['data']['signal'] == [1, 0, 0, 2]
     assert Message(signal=[1, 2.5]).to_json()['data']['signal'] == [1, 2.5]
     assert 'signal__isComplex' not in Message(signal=[1, 2.5]).to_json()['data']
+
+def test_message_encode_complex_in_batched_parameters():
+    """Complex lists should be encoded for every entry of a ParameterReq, and survive a round trip."""
+    req = ParameterReq().get('x').set('y', [1+2j]).set('z', [1, 2])
+    data = req.to_json()
+    assert data['data']['requests'] == [
+        {'param': 'y', 'value': [1, 2], 'value__isComplex': True},
+        {'param': 'z', 'value': [1, 2]},
+    ]
+    rx = Message.from_json(data)
+    assert rx.requests == req.requests
+    assert rx.to_json() == data
+
+def test_message_encode_nested_numpy_array():
+    np = pytest.importorskip("numpy")
+    data = ParameterReq().get('x').set('y', np.array([1+2j])).to_json()
+    assert data['data']['requests'] == [{'param': 'y', 'value': [1, 2], 'value__isComplex': True}]

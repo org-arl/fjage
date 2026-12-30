@@ -242,7 +242,7 @@ gw.agentsForService(Services.SHELL)     # a list, which may be empty
 
 Invalid arguments raise `ValueError`, for example a `request()` without a recipient.
 
-`send()` returns `True` if the message was sent or queued, and `False` if the gateway is closed or the message has no recipient. `True` does not guarantee delivery. `subscribe()` and `unsubscribe()` return `False` if the gateway is closed, and `unsubscribe()` also if there was no such subscription.
+`send()` returns `True` if the message was sent or queued, and `False` if the gateway is closed or the message has no recipient. `True` does not guarantee delivery. Messages are written in the background, so `send()` does not wait for the container. `close()` first writes out messages that were already sent, for up to 2 seconds. `subscribe()` and `unsubscribe()` return `False` if the gateway is closed, and `unsubscribe()` also if there was no such subscription.
 
 An `AgentID` created without a gateway cannot send messages. Its `send()` returns `False`, its `request()` returns `None`, and its `get()` and `set()` raise `RuntimeError`.
 

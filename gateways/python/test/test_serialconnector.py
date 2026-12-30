@@ -72,6 +72,17 @@ def test_serialconnector_reassembles_split_lines(connector):
     assert len(lines) == 1  # incomplete line not delivered
 
 
+def test_serialconnector_character_split_between_reads(connector):
+    """A multi-byte character that arrives in two parts should be decoded."""
+    lines = collect(connector)
+    connector.connect()
+    data = 'fjåge\n'.encode()
+    connector._port.write(data[:4])
+    time.sleep(0.2)
+    connector._port.write(data[4:])
+    assert wait_for(lines, 1) == ['fjåge']
+
+
 def test_serialconnector_connection_listener(connector):
     """Connection listeners should fire on connect and disconnect."""
     states = []

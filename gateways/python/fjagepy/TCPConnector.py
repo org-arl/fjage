@@ -61,6 +61,16 @@ class TCPConnector(Connector):
 
     def disconnect(self) -> None:
         """Close the connection and stop any pending reconnection."""
+        self._stop_event.set()
+        sock = self._socket
+        if self._lock.acquire(timeout=1.0):
+            self._lock.release()
+        elif sock:
+            # a send() is stuck, as the other side is not reading, so make it fail
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         with self._lock:
             self._stop_event.set()
             if not self._connected:
@@ -141,7 +151,7 @@ class TCPConnector(Connector):
 
     def _read_loop(self) -> None:
         """Background thread that reads data and calls the callback."""
-        buffer = ""
+        buffer = b""
 
         selector = selectors.DefaultSelector()
         try:
@@ -165,9 +175,10 @@ class TCPConnector(Connector):
                         logger.warning("Connection closed by peer")
                         break
 
-                    buffer += data.decode()
-                    lines = buffer.split("\n")
-                    buffer = lines.pop()  # Keep incomplete line
+                    buffer += data
+                    *complete, buffer = buffer.split(b"\n")  # Keep incomplete line
+                    # decoded by line, since a character may be split between reads
+                    lines = [line.decode(errors="replace") for line in complete]
 
                     if lines and self._callback:
                         try:

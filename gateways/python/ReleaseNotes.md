@@ -11,7 +11,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 - `Gateway.canLocateAgent()` and `can_locate_agent()`, which find agents in the master container and in any container or gateway connected to it ([#279](https://github.com/org-arl/fjage/issues/279)).
 - `AgentID.get(name, index, timeout)` and `AgentID.set(name, value, index, timeout)`, which raise an error if they fail.
 - Messages sent while the gateway is reconnecting are queued, up to 512 of them, and sent once it has reconnected.
-- Lists of complex numbers are sent like complex numpy arrays, so a received message that contains one can be forwarded.
+- Lists of complex numbers are sent like complex numpy arrays, so a received message that contains one can be forwarded. This, and sending numpy arrays, also works in each entry of a `ParameterReq` with several parameters.
 
 ### Changed
 
@@ -54,7 +54,9 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 - `Gateway.close()` wakes every pending `receive()`, `request()` and directory query on other threads, and a `receive()` called after `close()` fails instead of blocking. Previously a `receive(timeout=Gateway.BLOCKING)` stayed blocked forever, and timed calls waited out their full timeout ([#578](https://github.com/org-arl/fjage/issues/578)).
 - With reconnection disabled, losing the connection closes the gateway, which wakes pending calls the same way, since no reply can arrive.
-- Sending a large message to a slow container no longer fails and drops the connection after 0.1 seconds.
+- `send()` no longer waits for the container to read the message, and a large message to a slow container no longer fails and drops the connection after 0.1 seconds. `close()` still writes out messages sent before it, for up to 2 seconds.
+- `receive()` and `request()` no longer miss a message that arrives just as they start to wait.
+- A non-ASCII character split between two reads no longer drops a TCP connection, or gets garbled over a serial port.
 - `unsubscribe()` stops messages from the topic right away, and returns `False` if called again. Previously the gateway kept accepting messages that still arrived for the topic.
 - A null `agentID` in a response is accepted, instead of being ignored until the call times out.
 - `aid.get()` returns the other parameters when the first one has no value, instead of `{}`.

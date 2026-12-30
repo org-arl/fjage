@@ -22,6 +22,8 @@ from .Utils import UUID7
 DEFAULT_MAX_QUEUE_SIZE = 512
 MAX_OUTBOX_SIZE = 512
 MAX_DENIED_SIZE = 256
+CLOSE_TIMEOUT = 2      # seconds to finish writing messages on close()
+WRITE_RETRY_DELAY = 0.1
 RECONNECT_DELAY = 1
 SIGN_OFF = '{"alive": false}'
 DEFAULT_REQUEST_TIMEOUT = 1000
@@ -99,8 +101,10 @@ class Gateway:
         self._subscriptions: set[AgentID] = set()
         self._denied: deque[str] = deque(maxlen=MAX_DENIED_SIZE)  # ids of messages denied by the master
         self._outbox: deque[str] = deque()  # messages waiting to be written, in order
-        self._online = False                # connected, and the watch list is sent
-        self._tx_lock = threading.RLock()   # guards the three above, but not calls that close the connector
+        self._watch_changed = False         # the watch list is to be sent before the messages in the outbox
+        self._online = False                # connected, as far as we know
+        self._tx_cond = threading.Condition()  # guards the subscriptions, the outbox and the two above
+        self._rx_lock = threading.RLock()   # makes looking in the queue and waiting for a message one step
         self._close_lock = threading.Lock()
         self._close_cause: type[FjageError] = GatewayClosedError
         self._closed = threading.Event()
@@ -117,8 +121,10 @@ class Gateway:
             logger.error(f"Failed to connect to {self.connector.__details__()}: {e}")
             self._close(ConnectionFailedError)
             raise ConnectionFailedError(f"Failed to connect to {self.connector.__details__()}: {e}") from e
-        if not self._online:
+        if not self._online and self.is_connected():
             self._on_connection(True)  # for connectors that do not notify their listeners
+        # messages are written by a thread of their own, so that send() does not wait for the container
+        threading.Thread(target=self._write_loop, daemon=True).start()
 
     def send(self, msg: Message) -> bool:
         """Sends a message to the fjage container.
@@ -231,7 +237,7 @@ class Gateway:
         Returns:
             bool: True if subscribed, or False if the gateway is closed
         """
-        with self._tx_lock:
+        with self._tx_cond:
             if self._closed.is_set():
                 return False
             self._subscriptions.add(self._as_topic(topic))
@@ -245,7 +251,7 @@ class Gateway:
             bool: True if unsubscribed, or False if there was no subscription or the gateway is closed
         """
         topic = self._as_topic(topic)
-        with self._tx_lock:
+        with self._tx_cond:
             if self._closed.is_set() or topic not in self._subscriptions:
                 return False
             self._subscriptions.remove(topic)
@@ -350,8 +356,9 @@ class Gateway:
 
         Pending receive(), request(), parameter and directory calls on other threads raise
         GatewayClosedError right away, and so do later ones. Later calls to send(), subscribe()
-        and unsubscribe() return False. Queued outgoing messages are discarded. Calling close()
-        again does nothing.
+        and unsubscribe() return False. Messages already sent are written out if connected, which may
+        take up to 2 seconds if the container is slow, and discarded otherwise. Calling close() again
+        does nothing.
         """
         self._close(GatewayClosedError)
 
@@ -395,18 +402,22 @@ class Gateway:
         return self._close_cause("Connection lost" if self._close_cause is ConnectionLostError else "Gateway closed")
 
     def _close(self, cause: type[FjageError]) -> None:
-        """Closes the gateway, unless already closed. Must be called without holding _tx_lock."""
+        """Closes the gateway, unless already closed. Must be called without holding _tx_cond."""
         with self._close_lock:
             if self._closed.is_set():
                 return
             self._close_cause = cause
             self._closed.set()
         self._cancel_pending()
-        if self.is_connected():
+        with self._tx_cond:
+            self._tx_cond.notify_all()
+            if cause is GatewayClosedError:
+                self._tx_cond.wait_for(lambda: not (self._online and self._outbox), CLOSE_TIMEOUT)
+            stalled = self._online and len(self._outbox) > 0
+            self._outbox.clear()
+        if self.is_connected() and not stalled:
             self._write(SIGN_OFF)
         self.connector.disconnect()  # also stops any pending reconnection
-        with self._tx_lock:
-            self._outbox.clear()
 
     def _cancel_pending(self) -> None:
         """Wakes every pending receive and directory call, which then raise _close_error()."""
@@ -416,13 +427,13 @@ class Gateway:
             chan.put(None)
 
     def _receive(self, msg_filter: Union[Callable, Type[Message], Message, None], timeout: int) -> Optional[Message]:
-        msg = self._retrieve_from_queue(msg_filter)
-        if msg is not None or timeout == self.NON_BLOCKING:
-            return msg
-
         lid = str(UUID7.generate())
         receiver = ChannelFilter(msg_filter)
-        self._pending_requests[lid] = receiver
+        with self._rx_lock:
+            msg = self._retrieve_from_queue(msg_filter)
+            if msg is not None or timeout == self.NON_BLOCKING:
+                return msg
+            self._pending_requests[lid] = receiver
         try:
             # check after registering, since the gateway may have closed or the request been denied in between
             self._check_pending(msg_filter)
@@ -470,8 +481,9 @@ class Gateway:
                     msg = json_msg.message
                     if msg.recipient == self.aid or msg.recipient in self._subscriptions:
                         # if not consumed by any of the receivers, then queue it
-                        if not self._send_receivers(msg):
-                            self._queue.append(msg) # deque will automatically discard oldest if full
+                        with self._rx_lock:
+                            if not self._send_receivers(msg):
+                                self._queue.append(msg) # deque will automatically discard oldest if full
                 elif json_msg.action == Actions.SHUTDOWN.value:
                     logger.warning("Closing, as asked by the master container")
                     self._close(ConnectionLostError)
@@ -504,7 +516,7 @@ class Gateway:
                 continue
 
     def _write(self, json_str: str) -> bool:
-        """Writes to the current connection, if any. For messages that make no sense on a later one."""
+        """Writes to the current connection, if any, and returns whether it worked."""
         logger.debug(f">>> {json_str}")
         try:
             self.connector.send(json_str)
@@ -514,7 +526,7 @@ class Gateway:
             return False
 
     def _msg_tx(self, json_msg: JSONMessage) -> bool:
-        """Sends a JSONMessage to the fjage container, or queues it until the gateway reconnects.
+        """Queues a JSONMessage to be written to the fjage container, now or once the gateway reconnects.
 
         Args:
             json_msg : message to send
@@ -523,26 +535,52 @@ class Gateway:
             bool: False if the gateway is closed, True otherwise
         """
         json_str = json_msg.to_json()
-        with self._tx_lock:
+        with self._tx_cond:
             if self._closed.is_set():
                 return False
-            if len(self._outbox) >= MAX_OUTBOX_SIZE:
+            # only bounded while reconnecting, or a burst of messages could overtake the writer and lose some
+            while not self._online and len(self._outbox) >= MAX_OUTBOX_SIZE:
                 logger.warning("Too many messages waiting to be sent, dropping the oldest")
                 self._outbox.popleft()
             self._outbox.append(json_str)
-            if self._flush_outbox() or self.connector.reconnects():
-                return True
-        self._close(ConnectionLostError)
-        return False
-
-    def _flush_outbox(self) -> bool:
-        """Writes the queued messages if online. Returns False if a write fails, which keeps the message queued."""
-        with self._tx_lock:
-            while self._online and self._outbox and not self._closed.is_set():
-                if not self._write(self._outbox[0]):
-                    return False
-                self._outbox.popleft()
+            self._tx_cond.notify_all()
             return True
+
+    def _write_loop(self) -> None:
+        """Writes the watch list and the queued messages whenever connected, until the gateway closes."""
+        while True:
+            with self._tx_cond:
+                self._tx_cond.wait_for(lambda: self._closed.is_set() or
+                                       (self._online and (self._watch_changed or self._outbox)))
+                if self._closed.is_set() and not (self._online and self._outbox):
+                    return
+                # the watch list goes first, or the container would not pass on replies to the messages
+                watch = self._watch_changed
+                if watch:
+                    self._watch_changed = False
+                    json_str = JSONMessage.createWantsMessagesFor(agentIDs=[*self._subscriptions, self.aid]).to_json()
+                else:
+                    json_str = self._outbox[0]
+            # written without the lock, so that send() can go on queueing
+            written = self._write(json_str)
+            with self._tx_cond:
+                if written:
+                    # the message is gone already if the queue overflowed or was discarded
+                    if not watch and self._outbox and self._outbox[0] is json_str:
+                        self._outbox.popleft()
+                    self._tx_cond.notify_all()
+                    continue
+                if self._closed.is_set():
+                    self._outbox.clear()
+                    self._tx_cond.notify_all()
+                    return
+                if watch:
+                    self._watch_changed = True
+                if self.connector.reconnects():
+                    self._tx_cond.wait(WRITE_RETRY_DELAY)  # until we hear that the connection is lost
+                    continue
+            self._close(ConnectionLostError)
+            return
 
     def _msg_tx_rx(self, json_msg: JSONMessage, timeout: Optional[int] = None) -> JSONMessage:
         """Sends a directory query and waits for its response.
@@ -576,21 +614,17 @@ class Gateway:
             raise AuthFailureError(f"The master container denied {json_msg.action}")
         return rsp
 
-    def _update_watch(self) -> bool:
-        # not queued if this fails, since every reconnect sends the watch list anyway
-        with self._tx_lock:
-            return self._write(JSONMessage.createWantsMessagesFor(agentIDs=[*self._subscriptions, self.aid]).to_json())
+    def _update_watch(self) -> None:
+        with self._tx_cond:
+            self._watch_changed = True
+            self._tx_cond.notify_all()
 
     def _on_connection(self, connected: bool) -> None:
-        if connected:
-            with self._tx_lock:
-                # the watch list goes first, or the container would not pass on replies to the queued messages
-                self._online = self._update_watch()
-                self._flush_outbox()
-            return
-        with self._tx_lock:
-            self._online = False
-        if not self.connector.reconnects():
+        with self._tx_cond:
+            self._online = connected
+            self._watch_changed = connected  # the container starts each connection afresh
+            self._tx_cond.notify_all()
+        if not connected and not self.connector.reconnects():
             self._close(ConnectionLostError)  # does nothing if this is due to close()
 
     def isConnected(self) -> bool:

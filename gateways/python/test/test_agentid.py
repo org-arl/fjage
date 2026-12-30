@@ -1,5 +1,5 @@
 import pytest, logging
-from fjagepy import AgentID, FjageTimeoutError, Gateway, ParameterUnavailableError
+from fjagepy import AgentID, FjageTimeoutError, Gateway, ParameterReq, ParameterUnavailableError
 from .conftest import DEFAULT_HOST, DEFAULT_PORT
 
 logging.basicConfig(level=logging.DEBUG)
@@ -153,3 +153,8 @@ def test_agentid_get_timeout(gateway):
     """AgentID.get() should raise if the agent does not exist."""
     with pytest.raises(FjageTimeoutError):
         gateway.agent('nobody').get('x', timeout=200)
+
+def test_agentid_batched_request_with_complex_value(gateway):
+    """The container should accept a ParameterReq with a complex value among its entries."""
+    rsp = gateway.agent('S') << ParameterReq().get('y').set('k', [1+2j])
+    assert rsp.get('y') == 2

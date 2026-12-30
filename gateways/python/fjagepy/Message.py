@@ -44,6 +44,38 @@ def _is_complex_list(value: Any) -> bool:
     return (isinstance(value, (list, tuple)) and any(isinstance(v, _COMPLEX_TYPES) for v in value)
             and all(isinstance(v, numbers.Number) for v in value))
 
+def _encode_fields(fields: Dict[Any, Any]) -> Dict[Any, Any]:
+    """Convert values to their JSON form, and mark complex arrays with an additional `__isComplex` field."""
+    props: Dict[Any, Any] = {}
+    for key, value in fields.items():
+        if hasattr(value, "to_json") and callable(getattr(value, "to_json")):
+            props[key] = value.to_json()
+        elif _NUMPY_AVAILABLE is True and isinstance(value, numpy.ndarray):
+            props[key] = _serialize_numpy_array(value, key, props)
+        elif _is_complex_list(value):
+            props[f"{key}__isComplex"] = True
+            props[key] = [float(x) for v in value for x in (v.real, v.imag)]
+        elif isinstance(value, dict):
+            props[key] = _encode_fields(value)
+        elif isinstance(value, (list, tuple)) and any(isinstance(v, dict) for v in value):
+            props[key] = [_encode_fields(v) if isinstance(v, dict) else v for v in value]  # e.g. ParameterReq.requests
+        else:
+            props[key] = value
+    return props
+
+def _decode_complex(value: list) -> list:
+    return [complex(value[i], value[i + 1]) for i in range(0, len(value), 2)] if len(value) % 2 == 0 else value
+
+def _decode_nested(value: Any) -> Any:
+    """Decode complex arrays in dicts, and in lists of dicts, as encoded by _encode_fields()."""
+    if isinstance(value, list) and any(isinstance(v, dict) for v in value):
+        return [_decode_nested(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    flags = {f"{k}__isComplex" for k, v in value.items() if isinstance(v, list)} & value.keys()
+    return {k: _decode_complex(v) if f"{k}__isComplex" in flags and value[f"{k}__isComplex"] else _decode_nested(v)
+            for k, v in value.items() if k not in flags}
+
 def _normalize_field_name(name: str) -> str:
     """
     Normalize a field name by stripping trailing underscores from Python keywords.
@@ -162,20 +194,7 @@ class Message:
 
         :meta private:
         """
-        props = {}
-        for key, value in self.__dict__.items():
-            if key.startswith("_"):
-                continue
-            wire_key = _normalize_field_name(key)
-            if hasattr(value, "to_json") and callable(getattr(value, "to_json")):
-                props[wire_key] = value.to_json()
-            elif _NUMPY_AVAILABLE is True and isinstance(value, numpy.ndarray):
-                props[wire_key] = _serialize_numpy_array(value, wire_key, props)
-            elif _is_complex_list(value):
-                props[f"{wire_key}__isComplex"] = True
-                props[wire_key] = [float(x) for v in value for x in (v.real, v.imag)]
-            else:
-                props[wire_key] = value
+        props = _encode_fields({_normalize_field_name(k): v for k, v in self.__dict__.items() if not k.startswith("_")})
         return {"clazz": self.__clazz__, "data": props}
 
     @classmethod
@@ -215,15 +234,11 @@ class Message:
             elif normalized_key == "perf" and isinstance(value, str):
                 setattr(rv, normalized_key, Performative(value))
             elif isinstance(value, list) and f"{key}__isComplex" in json_obj["data"]:
-                is_complex = json_obj["data"].get(f"{key}__isComplex", False)
-                if is_complex and len(value) % 2 == 0:
-                    setattr(rv, normalized_key, [complex(value[i], value[i + 1]) for i in range(0, len(value), 2)])
-                else:
-                    setattr(rv, normalized_key, value)
+                setattr(rv, normalized_key, _decode_complex(value) if json_obj["data"][f"{key}__isComplex"] else value)
             elif key.endswith('__isComplex'):
                 continue
             else:
-                setattr(rv, normalized_key, value)
+                setattr(rv, normalized_key, _decode_nested(value))
         return rv
 
     def __str__(self) -> str:

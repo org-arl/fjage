@@ -147,7 +147,7 @@ class SerialConnector(Connector):
 
     def _read_loop(self) -> None:
         """Background thread that reads data and calls the callback."""
-        buffer: str = ""
+        buffer = b""
 
         try:
             while not self._stop_event.is_set() and self._connected:
@@ -160,9 +160,10 @@ class SerialConnector(Connector):
                     if not data:
                         continue
 
-                    buffer += data.decode(errors="replace")
-                    lines = buffer.split("\n")
-                    buffer = lines.pop()  # Keep incomplete line
+                    buffer += data
+                    *complete, buffer = buffer.split(b"\n")  # Keep incomplete line
+                    # decoded by line, since a character may be split between reads
+                    lines = [line.decode(errors="replace") for line in complete]
 
                     if lines and self._callback:
                         try:

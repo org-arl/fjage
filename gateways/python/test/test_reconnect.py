@@ -358,6 +358,62 @@ def test_large_send_to_slow_reader(gw, server):
     assert gw.is_connected()
 
 
+def test_send_does_not_wait_for_reader(gw):
+    """send() and close() should not hang if the container stops reading."""
+    msg = request_msg(gw)
+    msg.text = 'x' * 20_000_000
+    t0 = time.monotonic()
+    assert gw.send(msg) is True
+    assert gw.send(request_msg(gw)) is True
+    assert gw.subscribe(gw.topic('test-topic')) is True
+    assert time.monotonic() - t0 < 1.0
+    t0 = time.monotonic()
+    gw.close()
+    assert time.monotonic() - t0 < 5.0
+    assert not gw.is_connected()
+
+
+def test_close_writes_messages_already_sent(gw, server):
+    """Messages sent just before close() should all arrive, in order, before the gateway signs off."""
+    n = 2000   # more than the queue holds while reconnecting
+    lines = []
+    reader = threading.Thread(target=lambda: lines.extend(json.loads(line) for line in server.rx), daemon=True)
+    reader.start()
+    for i in range(n):
+        gw.send(numbered(gw, i))
+    gw.close()
+    reader.join(TIMEOUT)
+    assert [line['message']['data']['n'] for line in lines if line.get('action') == 'send'] == list(range(n))
+    assert lines[-1] == {'alive': False}
+
+
+def test_message_arriving_as_receive_starts(gw, monkeypatch):
+    """A message that arrives just as receive() starts to wait should be returned."""
+    line = JSONMessage.createSend(msg=Message(recipient=gw.aid), relay=True).to_json()
+    retrieve = gw._retrieve_from_queue
+    rx = threading.Thread(target=lambda: gw._msg_rx([line]), daemon=True)
+
+    def retrieve_then_arrive(msg_filter):
+        msg = retrieve(msg_filter)
+        rx.start()
+        rx.join(0.2)
+        return msg
+
+    monkeypatch.setattr(gw, '_retrieve_from_queue', retrieve_then_arrive)
+    assert gw.receive(timeout=1000) is not None
+
+
+def test_character_split_between_reads(gw, server):
+    """A multi-byte character that arrives in two parts should be decoded, and not break the connection."""
+    line = JSONMessage.createSend(msg=Message(recipient=gw.aid, text='fjåge'), relay=True).to_json()
+    data = line.replace('\\u00e5', 'å').encode() + b'\n'
+    i = data.index('å'.encode()) + 1
+    server.conn.sendall(data[:i])
+    time.sleep(0.2)
+    server.conn.sendall(data[i:])
+    assert gw.receive(timeout=1000).text == 'fjåge'
+
+
 def test_send_without_recipient(gw):
     assert gw.send(Message()) is False
     with pytest.raises(ValueError):
