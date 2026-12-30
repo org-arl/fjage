@@ -13,6 +13,7 @@ package org.arl.fjage.test;
 import org.arl.fjage.Agent;
 import org.arl.fjage.AgentID;
 import org.arl.fjage.Container;
+import org.arl.fjage.DiscreteEventSimulator;
 import org.arl.fjage.Platform;
 import org.arl.fjage.RealTimePlatform;
 import org.junit.Test;
@@ -26,13 +27,31 @@ import static org.junit.Assert.assertTrue;
 public class AgentStopTest {
 
   private static final long TIMEOUT = 5000;
+  private static final long INIT_DELAY = 60000;
 
-  @Test
+  @Test(timeout = 2*TIMEOUT)
   public void agentStoppedBeforeItsThreadStartsTerminates() throws InterruptedException {
-    Platform platform = new RealTimePlatform();
+    assertStoppedAgentTerminates(new RealTimePlatform(), 0);
+  }
+
+  @Test(timeout = 2*TIMEOUT)
+  public void agentStoppedBeforeItsThreadStartsEndsDelayInInit() throws InterruptedException {
+    assertStoppedAgentTerminates(new RealTimePlatform(), INIT_DELAY);
+  }
+
+  @Test(timeout = 2*TIMEOUT)
+  public void agentStoppedBeforeItsThreadStartsEndsDelayInInitOnSimulator() throws InterruptedException {
+    assertStoppedAgentTerminates(new DiscreteEventSimulator(), INIT_DELAY);
+  }
+
+  private static void assertStoppedAgentTerminates(Platform platform, long initDelay) throws InterruptedException {
     Container container = new Container(platform);
     CountDownLatch terminated = new CountDownLatch(1);
     Agent agent = new Agent() {
+      @Override
+      protected void init() {
+        if (initDelay > 0) delay(initDelay);
+      }
       @Override
       protected void shutdown() {
         terminated.countDown();

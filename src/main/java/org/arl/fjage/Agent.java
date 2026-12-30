@@ -239,7 +239,7 @@ public class Agent implements Runnable, TimestampProvider, Messenger {
   protected void delay(long millis) {
     long t = currentTimeMillis() + millis;
     long dt = millis;
-    while (dt > 0) {
+    while (dt > 0 && state != AgentState.FINISHING) {
       block(dt);
       dt = t - currentTimeMillis();
     }
