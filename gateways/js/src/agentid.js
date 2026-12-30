@@ -76,7 +76,10 @@ export class AgentID {
   * @returns {Promise<Message|null>} - response, null on timeout or if this AgentID has no owner
   */
   async request(msg, timeout=this._timeout) {
-    if (!this.owner) return null;
+    if (!this.owner) {
+      console.warn(`Request to ${this.name} not sent: AgentID has no owner`);
+      return null;
+    }
     msg.recipient = this;
     return this.owner.request(msg, timeout);
   }
