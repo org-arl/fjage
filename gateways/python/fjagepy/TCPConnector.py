@@ -3,6 +3,7 @@ import logging
 import math
 import selectors
 import threading
+import time
 from typing import Any, Callable, List, Optional
 
 from .Connector import Connector
@@ -10,6 +11,7 @@ from .Connector import Connector
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
+SEND_TIMEOUT = 10  # seconds without progress before a send() fails
 
 
 class TCPConnector(Connector):
@@ -61,16 +63,7 @@ class TCPConnector(Connector):
 
     def disconnect(self) -> None:
         """Close the connection and stop any pending reconnection."""
-        self._stop_event.set()
-        sock = self._socket
-        if self._lock.acquire(timeout=1.0):
-            self._lock.release()
-        elif sock:
-            # a send() is stuck, as the other side is not reading, so make it fail
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        self._stop_event.set()  # also ends a send() that is stuck, as the other side is not reading
         with self._lock:
             self._stop_event.set()
             if not self._connected:
@@ -101,8 +94,7 @@ class TCPConnector(Connector):
             if not self._connected or not self._socket:
                 raise ConnectionError("Not connected")
             try:
-                message = msg + "\n"
-                self._socket.sendall(message.encode())
+                self._send_all(self._socket, (msg + "\n").encode())
             except Exception as e:
                 self._connected = False
                 self._cleanup_socket()
@@ -124,7 +116,7 @@ class TCPConnector(Connector):
 
             try:
                 self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                self._socket.settimeout(10.0)  # 10 second timeout to connect, and then to send
+                self._socket.settimeout(10.0)  # to connect
                 self._socket.connect((self.hostname, self.port))
                 self._connected = True
                 logger.debug(f"Connected to {self.hostname}:{self.port}")
@@ -139,6 +131,21 @@ class TCPConnector(Connector):
                 raise ConnectionError(f"Failed to connect to {self.hostname}:{self.port}: {e}")
         # outside the lock, since the callback may send()
         self._notify_connection(True)
+
+    def _send_all(self, sock: socket.socket, data: bytes) -> None:
+        """Write all data, giving up if disconnected or if nothing can be written for SEND_TIMEOUT."""
+        view = memoryview(data)
+        with selectors.DefaultSelector() as selector:
+            selector.register(sock, selectors.EVENT_WRITE)
+            deadline = time.monotonic() + SEND_TIMEOUT
+            while view:
+                if selector.select(0.1):
+                    view = view[sock.send(view):]
+                    deadline = time.monotonic() + SEND_TIMEOUT
+                elif self._stop_event.is_set():
+                    raise ConnectionError("disconnected")
+                elif time.monotonic() > deadline:
+                    raise TimeoutError("timed out")
 
     def _cleanup_socket(self) -> None:
         """Clean up socket resources."""
