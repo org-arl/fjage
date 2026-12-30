@@ -8,3 +8,10 @@ toc:
   - ParameterReq
   - ParameterReq.Entry
   - GenericMessage
+  - FjageError
+  - FjageTimeoutError
+  - ParameterUnavailableError
+  - GatewayClosedError
+  - ConnectionFailedError
+  - ConnectionLostError
+  - ProtocolError

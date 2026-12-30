@@ -67,6 +67,67 @@ const gw = new Gateway({
 </script>
 ```
 
+### Connecting
+
+The gateway connects in the background and makes a single attempt. Await `ready` to find out whether it worked:
+
+```js
+const gw = new Gateway({ hostname: 'localhost', port: 1100 });
+try {
+    await gw.ready;
+} catch (err) {
+    console.log(err.name);      // ConnectionFailedError
+}
+```
+
+Using `ready` is optional. Messages sent before the connection opens are queued. If the first connection fails, the gateway closes and does not retry.
+
+After the first connection, the gateway reconnects whenever the connection is lost, unless `keepAlive` is `false`. Messages sent in the meantime are queued, and pending operations keep waiting until their timeout. The queue holds 128 messages. When it is full, the oldest is dropped with a warning. Set `cancelPendingOnDisconnect` to `true` to make pending `request()`, parameter and directory calls reject as soon as the connection is lost.
+
+The gateway closes for good when you call `close()`, when the master container asks it to shut down, or when a connection that will not be re-established is lost. Everything that is pending then rejects. After that, `send()`, `subscribe()` and `unsubscribe()` return `false`, and all other calls that need the connection or the incoming queue reject with `GatewayClosedError`.
+
+### Finding agents and services
+
+```js
+await gw.agents();                          // all agents visible through the gateway
+await gw.services();                        // all services visible through the gateway
+await gw.canLocateAgent('shell');           // true if the agent is visible, in any connected container
+await gw.agentForService('org.arl.fjage.shell.Services.SHELL');     // null if there is none
+```
+
+`containsAgent()` is a deprecated alias of `canLocateAgent()`.
+
+### Timeouts and errors
+
+`receive()` and `request()` resolve to `null` if no message arrives in time. All other failures reject with one of these errors, which extend `FjageError`:
+
+| Error | Reason |
+|---|---|
+| `FjageTimeoutError` | A parameter or directory call got no response within its timeout. |
+| `ParameterUnavailableError` | The agent's response does not contain the parameter. |
+| `ProtocolError` | The response is not of the expected type. |
+| `GatewayClosedError` | The gateway is closed, or `close()` was called while the call was pending. |
+| `ConnectionFailedError` | The first connection to the master container failed. |
+| `ConnectionLostError` | The connection was lost while the call was pending, and the gateway will not reconnect or `cancelPendingOnDisconnect` is set. |
+
+Invalid arguments, such as a request without a recipient or `set()` without a parameter name, reject with a `TypeError` and send nothing.
+
+```js
+import { Gateway, ParameterUnavailableError } from 'fjage';
+
+const phy = gw.agent('phy');
+try {
+    console.log(await phy.get('MTU'));
+} catch (err) {
+    if (err instanceof ParameterUnavailableError) console.log('phy has no MTU');
+    else throw err;
+}
+```
+
+`get()` and `set()` also accept an array of parameter names. Parameters that are not available are then `undefined` in the result, and the call rejects only if none of them are available.
+
+Since pending calls reject when the gateway closes, handle the rejection even if you do not need the result of a call. In Node.js, an unhandled rejection ends the process.
+
 ### Custom message classes
 
 Define a normal `Message` subclass, then register it under its fully qualified class name, such as `org.example.TemperatureNtf`. Registration sets the outgoing JSON `clazz`, gives the class a `REQUEST` performative by default if its name ends in `Req`, and lets the gateway create the same class when matching JSON arrives. Incoming messages are matched on the fully qualified name, falling back to the unqualified name only when the incoming `clazz` is itself unqualified. A message whose class is not registered is inflated as a `Message` that retains its original `clazz`.

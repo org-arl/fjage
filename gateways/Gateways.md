@@ -68,7 +68,7 @@ This error handling contract is new. Gateways adopt it in their next major relea
 
 | Gateway | Status |
 |---|---|
-| JavaScript | Pending, next major release. |
+| JavaScript | Conforming, from fjage.js 3.0.0. See its [README](js/README.md#timeouts-and-errors). |
 | Python | Pending, next major release. |
 | Java | Pending. Requires changes to `AgentID.request()`/`get()`/`set()` and the `SlaveContainer` directory queries, which agents also use, so it needs a fjåge major release. Also, while a `receive()` is waiting on one thread, a `request()` on another is not sent until it returns, so it can block for longer than its timeout. `close()` discards queued messages without trying to send them, and there is no `drain()`. |
 | C | Pending. |
