@@ -85,6 +85,8 @@ A call that may have nothing to return gives a `std::optional`. `request()` retu
 
 Memory is managed by the classes. Nothing is released by hand.
 
+Text is UTF-8. Text that is not valid UTF-8 is refused: a call that is given it throws `std::invalid_argument`, and a message that holds it is not sent. A received message that is not valid UTF-8 is dropped, and a warning is logged.
+
 ## Gateway
 
 ```cpp
@@ -97,17 +99,18 @@ void setDirectoryTimeout(int32_t millis);
 void flush();
 ```
 
-- The constructor connects to the master container. The first connection is tried once, and the constructor throws `ConnectionFailedError` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
+- The constructor connects to the master container. The first connection is tried once, and the constructor throws `ConnectionFailedError` if it does not succeed. With `credentials`, the constructor also waits for the master container to accept them, and throws the same way if the connection drops before it has answered. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
 - `close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It returns once the messages already handed to a live connection are written, or after the connect timeout if the master container stops reading; messages still waiting for a lost connection are dropped. Those calls, and later ones, throw `GatewayClosedError`. A closed gateway cannot be opened again.
 - The destructor closes the gateway and releases it. No other thread may be using the gateway then.
 - `getAgentID()` is the agent ID of the gateway itself.
 - `setTimeout()` sets the default wait for `request()` and the wait for parameter access. `setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit; any other negative value throws `std::invalid_argument`.
-- If `credentials` are given and the master container refuses them, the constructor throws `ConnectionFailedError`. A lookup that the master container refuses for lack of authentication throws `ProtocolError`.
+- If `credentials` are given and the master container refuses them, the constructor throws `ConnectionFailedError`. If it refuses them when the gateway connects again after a lost connection, the gateway closes, and the calls that are waiting and every later call throw `AuthFailureError`.
+- A lookup or request that the master container refuses for lack of authentication throws `AuthFailureError`.
 - `flush()` discards the messages that are waiting to be received.
 
 A `Gateway` can be moved but not copied. One that has been moved from behaves as a closed gateway.
 
-A gateway may be shared between threads. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. A message or an agent ID may be handed to another thread, but not used from two threads at once.
+A gateway may be shared between threads. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. An agent ID may be shared between threads too. A message or a `Map` may be handed to another thread, but not used from two threads at once.
 
 ## Options
 
@@ -123,7 +126,7 @@ A new `Options` holds the defaults. `timeout` and `directoryTimeout` may be -1 f
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `queueSize` | `size_t` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
-| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. |
+| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. The limit does not apply while the gateway is connected. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
 | `reconnectDelay` | `int32_t` | 1000 | Wait between attempts to connect again, in milliseconds. |
 | `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
@@ -172,7 +175,7 @@ An agent ID that comes from a gateway, or from a message that the gateway receiv
 explicit AgentID(std::string name, bool topic = false);
 ```
 
-This constructor builds an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, and its `request()`, `get()` and `set()` throw `std::invalid_argument`.
+This constructor builds an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, its `request()` returns an empty optional, and its `get()`, `set()` and `getAll()` throw `std::invalid_argument`.
 
 ## Lookup
 
@@ -213,6 +216,8 @@ virtual const char *getClassName() const;
 ```
 
 The last constructor makes a reply to `request`: it is addressed to the sender of `request`, and its `inReplyTo` is set. `getClassName()` gives the fully qualified fjåge class name.
+
+A message is passed by reference, as `const Message &`. Copying a message of another class into a variable of type `Message` keeps only the six common fields, as C++ does for any derived class copied into its base.
 
 `Performative` is an `enum class` with the values `REQUEST`, `AGREE`, `REFUSE`, `FAILURE`, `INFORM`, `CONFIRM`, `DISCONFIRM`, `QUERY_IF`, `NOT_UNDERSTOOD`, `CFP`, `PROPOSE` and `CANCEL`, and `NONE` for none. `toString(perf)` gives the name as text.
 
@@ -255,12 +260,13 @@ struct WeatherForecastReq : Message {
 The macro takes the struct, the fully qualified Java class name, the performative that a new message starts with, and the fields to carry. The master container must have the Java or Groovy class of that name. A message can carry up to 64 fields.
 
 - **Field names.** A field is sent under its member name, so the names are those of the Java class. `FJAGE_NAMED(auto_, "auto")` in the list of fields gives another name to send a member under, for a name that C++ does not allow.
-- **Field types.** A field is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::optional` of any of these. Any other whole-number type, such as `uint16_t` or `long`, also works where `int32_t` does, but not inside a `std::vector`; reading a number that does not fit the type gives no value. An agent ID is held as a `std::optional<AgentID>`; one in a received message can be used to reach that agent.
+- **Field types.** A field is a `bool`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, a `std::vector` of `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `std::string`, or a `std::optional` of any of these. Any other whole-number type, such as `uint16_t` or `long`, also works where `int32_t` does, but not inside a `std::vector`; reading a number that does not fit the type gives no value, and setting a `uint64_t` too large for an `int64_t` throws `std::out_of_range`. An agent ID is held as a `std::optional<AgentID>`; one in a received message can be used to reach that agent.
 - **Complex arrays.** `FloatArray` and `DoubleArray` are for an array of `float` or `double` that may hold complex numbers. Each holds either a `std::vector<float>` or a `std::vector<std::complex<float>>` (or the same of `double`), and is made from either. `isComplex()` tells which, `real()` and `complex()` give the vector, and `size()` gives the number of values. `real()` and `complex()` throw `std::bad_variant_access` if the array is of the other kind. A field that is a plain `std::vector<float>` or `std::vector<double>` is always real: if a complex array arrives for it, a warning is logged and the field is unset, or keeps its initial value if it is not a `std::optional`. Only an array that is a field of a message is sent as complex: one inside a `Map` is sent as its real and imaginary parts in turn, and a warning is logged.
+- **Lists.** A field that is a Java `List` or an array of boxed numbers, such as `List<Integer>` or `Double[]`, is written `FJAGE_LIST(hops)` in the list of fields. Without it, a `std::vector` of numbers is sent in the packed form that only a Java array of primitives such as `int[]` can read, and Java drops the whole message. `FJAGE_LIST` goes on a `std::vector` of `int32_t`, `int64_t`, `float` or `double`, or a `std::optional` of one, and does not compile on another type. To also send the member under another name, write `FJAGE_LIST(FJAGE_NAMED(auto_, "auto"))`. An empty vector is sent as an empty list. A `NaN` in the list is sent as `null`. The mark changes only how the field is sent: either form is read on receipt.
 - **Enums.** An enum is also a field type, and travels as the name of its value, as fjåge sends enums. It needs two functions declared next to it, `const char *toString(E value)` and `bool fromString(const char *name, E &value)`; without them it does not compile. The names are those that Java sends for that enum: the short name, such as `HIGH`, for a plain Java enum, and the name with its class, such as `org.example.Mode.ACTIVE`, for an enum that implements `Parameter` or whose class is registered with `EnumTypeAdapter`.
 - **Optional values.** A Java `Boolean`, `Integer` or `Long`, or an enum that may have no value, is held as a `std::optional`.
 - **Defaults.** A field starts with the value its member is given in the struct.
-- **Absent fields.** A field is unset if it is an empty `std::optional`, or a `float` or `double` that is `NaN`. An unset field is not sent. A field that is missing from a received message is unset, whatever value its member starts with, as a Java field that is `null`. So is a field whose received value does not fit its type, such as an enum name that `fromString()` does not know, which is also logged. A field of a type that cannot be unset, such as an `int32_t`, keeps its initial value.
+- **Absent fields.** A field is unset if it is an empty `std::optional`, or a `float` or `double` that is `NaN`. An unset field is not sent. An infinite `float` or `double` is sent as Java sends it. A field that is missing from a received message is unset, whatever value its member starts with, as a Java field that is `null`. So is a field whose received value does not fit its type, such as an enum name that `fromString()` does not know, which is also logged. A field of a type that cannot be unset, such as an `int32_t`, keeps its initial value.
 
 A child class derives from its parent and lists only its own fields:
 
@@ -325,6 +331,8 @@ template <class T> Map &map.set(const std::string &key, const T &value);
 
 `get<T>()` and `set()` work as they do on a generic message. `T` is any type that a message field can have, or a `Map` for a map held inside another. A `Map` is copied like any value, and a map got from another map is a copy of its own.
 
+Java sends some values, such as an enum or an agent ID held in a map or as a parameter value, as a map with the two keys `clazz` and `data`. `get<Map>()` gives that map. `get<T>()` for a `bool`, a number, a `std::string`, an `AgentID` or an enum gives its `data`. Put back unchanged with `set()`, it reaches Java as the type it came from.
+
 ```cpp
 Map where;
 where.set("site", "reef").set("depth", 30);
@@ -344,7 +352,7 @@ bool aid.send(const Message &msg) const;
 
 `gw.send()` sends the message to the recipient named in it. `aid.send()` sends it to that agent or topic, whatever the message names.
 
-Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, the message holds text that is not UTF-8, or the agent ID has no gateway. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 ## Requests
 
@@ -361,9 +369,12 @@ std::optional<GenericMessage> aid.operator<<(const Message &msg) const;
 A request sends the message and waits for the reply to it. `T` is the class of reply the caller expects. Left out, it is `GenericMessage`, which accepts any class.
 
 - A filled optional is the reply.
-- An empty optional means no reply came in time.
+- An empty optional means no reply came in time, or the agent ID has no gateway.
 - `ProtocolError` means a reply came, but of another class than `T`.
-- `std::invalid_argument` means the message has no recipient. Nothing is sent.
+- `std::invalid_argument` means the message has no recipient, or holds text that is not UTF-8. Nothing is sent.
+- `AuthFailureError` means the master container refused the request for lack of authentication.
+
+The reply goes to the request that is waiting for it, even if another thread is waiting in a receive call that would accept it.
 
 `aid << msg` is the same as `aid.request(msg)`, as in Groovy:
 
@@ -390,7 +401,7 @@ std::optional<T> gw.receiveIf(const std::function<bool(const T &)> &filter, int3
 
 - `receive()` takes the next message of any class. `receive<T>()` takes the next message of class `T`, or of a child class of `T`.
 - `receiveReply()` takes the reply to the given message, or to the message with the given ID.
-- `receiveIf()` takes the next message of class `T` that the filter accepts. The filter must not use the gateway. An exception thrown by the filter is thrown from `receiveIf()`, and the message that the filter was given is discarded.
+- `receiveIf()` takes the next message of class `T` that the filter accepts. The filter runs while the gateway is locked, so it must be quick, must not use the gateway, and must not wait for another thread that uses the gateway. It sees each message once per call. An exception thrown by the filter is thrown from `receiveIf()`, and the message that the filter was given is discarded.
 
 Each returns an empty optional if no such message arrives in time. Messages that a call does not take stay in the queue for other calls.
 
@@ -407,7 +418,7 @@ bool gw.subscribe(const AgentID &topic);
 bool gw.unsubscribe(const AgentID &topic);
 ```
 
-Both return `false` only if the gateway is closed. Given the agent ID of an agent, they act on that agent's notification topic.
+`subscribe()` returns `false` only if the gateway is closed. `unsubscribe()` also returns `false` if the gateway was not subscribed to the topic. Given the agent ID of an agent, they act on that agent's notification topic.
 
 ```cpp
 AgentID news = gw.topic("news");
@@ -437,9 +448,9 @@ Map aid.getAll(int32_t index = NO_INDEX) const;
 
 `getAll()` reads every parameter of the agent into a `Map`, or every indexed parameter when given an index. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. `get<T>()` and `contains()` on this map also accept the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. `set()` and `keys()` always use the full name.
 
-A parameter whose value is a Java enum is read with `get<std::string>()`, which gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`, or with `get<E>()` for an enum `E` that has `toString()` and `fromString()`. It is set the same way, if the agent accepts the name as text.
+A parameter whose value is a Java enum is read with `get<std::string>()`, which gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`, or with `get<E>()` for an enum `E` that has `toString()` and `fromString()`. It is set the same way, if the agent accepts the name as text. In the map from `getAll()`, it is a map with `clazz` and `data`, as described under [Maps](#maps), and `get<std::string>()` on it gives the name.
 
-`set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for. Text given as a string literal comes back as a `std::string`.
+`set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for. Text given as a string literal comes back as a `std::string`. A number that is `NaN` or infinite cannot be set, and the call throws `std::invalid_argument`.
 
 ```cpp
 auto language = shell.get<std::string>("language");
@@ -464,6 +475,7 @@ Each failure has a class of its own, derived from `fjage::FjageError`, which der
 | `ConnectionFailedError` | The first connection could not be made. |
 | `ConnectionLostError` | The connection was lost for good while the call was waiting, or was lost with `failFast` on. |
 | `ProtocolError` | An answer arrived, but not of the kind expected. |
+| `AuthFailureError` | The master container refused a request for lack of authentication, or refused the credentials when the gateway connected again. |
 
 An argument that cannot be used, such as a request with no recipient or a port number out of range, throws `std::invalid_argument`, which is not a `FjageError`.
 

@@ -9,8 +9,8 @@
  * std::optional. send(), subscribe() and unsubscribe() do not throw, and
  * return false on a closed gateway.
  *
- * Threads: a Gateway may be shared between threads. A message or agent ID
- * may be handed to another thread but not used from two at once.
+ * Threads: a Gateway and an AgentID may be shared between threads. A message
+ * or a Map may be handed to another thread but not used from two at once.
  */
 
 #ifndef FJAGE_HPP
@@ -22,12 +22,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <cstdio>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -128,6 +126,12 @@ public:
   using FjageError::FjageError;
 };
 
+/* The master container denied the call, or refused the gateway's credentials. */
+class AuthFailureError : public FjageError {
+public:
+  using FjageError::FjageError;
+};
+
 namespace detail {
 
 struct Access;
@@ -152,6 +156,8 @@ inline void check(int err, const std::string &what) {
     throw ProtocolError(what + ": the answer is not of the type expected");
   case FJAGE_ERR_INVALID_ARGUMENT:
     throw std::invalid_argument(what + ": invalid argument");
+  case FJAGE_ERR_AUTH_FAILURE:
+    throw AuthFailureError(what + ": the master container denied it");
   default:
     throw FjageError(what + ": failed");
   }
@@ -159,6 +165,12 @@ inline void check(int err, const std::string &what) {
 
 struct FreeAgent {
   void operator()(fjage_AgentID *aid) const { fjage_free(aid); }
+};
+
+using AgentHandle = std::unique_ptr<fjage_AgentID, FreeAgent>;
+
+struct Free {
+  void operator()(void *ptr) const { fjage_free(ptr); }
 };
 
 struct FreeMap {
@@ -172,14 +184,8 @@ struct FreeMessage {
 using MessageHandle = std::unique_ptr<fjage_MessageHeader, FreeMessage>;
 
 inline std::string newMessageID() {
-  thread_local std::mt19937_64 random{std::random_device{}()};
-  uint64_t high = (random() & 0xffffffffffff0fffULL) | 0x0000000000004000ULL;
-  uint64_t low = (random() & 0x3fffffffffffffffULL) | 0x8000000000000000ULL;
   char text[37];
-  std::snprintf(text, sizeof(text), "%08x-%04x-%04x-%04x-%012llx",
-                static_cast<unsigned>(high >> 32), static_cast<unsigned>((high >> 16) & 0xffff),
-                static_cast<unsigned>(high & 0xffff), static_cast<unsigned>(low >> 48),
-                static_cast<unsigned long long>(low & 0xffffffffffffULL));
+  fjage_newMessageID_(text);
   return text;
 }
 
@@ -259,10 +265,15 @@ public:
   void put(const char *name, bool value) const { fjage_Map_setBool(map_, name, value); }
   template <class T, std::enable_if_t<IsWhole<T>, int> = 0>
   void put(const char *name, T value) const {
-    if constexpr (FitsInt<T>)
+    if constexpr (FitsInt<T>) {
       fjage_Map_setInt(map_, name, static_cast<int32_t>(value));
-    else
+    } else {
+      if constexpr (std::is_unsigned_v<T> && sizeof(T) >= sizeof(int64_t)) {
+        if (value > static_cast<T>(std::numeric_limits<int64_t>::max()))
+          throw std::out_of_range(std::string(name) + ": the number is too large to send");
+      }
       fjage_Map_setLong(map_, name, static_cast<int64_t>(value));
+    }
   }
   template <class T, std::enable_if_t<std::is_enum_v<T>, int> = 0>
   void put(const char *name, T value) const {
@@ -311,6 +322,30 @@ public:
 
   void put(const char *name, const Map &value) const;
   void put(const char *name, const AgentID &value) const;
+
+  /* For a field given with FJAGE_LIST(): held as a list, which is sent as a plain JSON array. */
+  void putList(const char *name, const std::vector<int32_t> &values) const {
+    fjage_Map_setIntList_(map_, name, dataOf(values), values.size());
+  }
+  void putList(const char *name, const std::vector<int64_t> &values) const {
+    fjage_Map_setLongList_(map_, name, dataOf(values), values.size());
+  }
+  void putList(const char *name, const std::vector<float> &values) const {
+    fjage_Map_setFloatList_(map_, name, dataOf(values), values.size());
+  }
+  void putList(const char *name, const std::vector<double> &values) const {
+    fjage_Map_setDoubleList_(map_, name, dataOf(values), values.size());
+  }
+  template <class T> void putList(const char *name, const std::optional<T> &value) const {
+    if (value)
+      putList(name, *value);
+    else
+      fjage_Map_setString(map_, name, nullptr);
+  }
+  template <class T> void putList(const char *, const T &) const {
+    static_assert(sizeof(T) == 0,
+                  "FJAGE_LIST() is for a std::vector of int32_t, int64_t, float or double");
+  }
 
 private:
   /* std::complex<T> is laid out as two T, the real part first. */
@@ -651,9 +686,9 @@ public:
 private:
   friend struct detail::Access;
 
-  explicit AgentID(fjage_AgentID *handle)
-      : name_(fjage_AgentID_getName(handle)), topic_(fjage_AgentID_isTopic(handle)),
-        handle_(handle, detail::FreeAgent()) {}
+  explicit AgentID(detail::AgentHandle handle)
+      : name_(fjage_AgentID_getName(handle.get())), topic_(fjage_AgentID_isTopic(handle.get())),
+        handle_(std::move(handle)) {}
 
   std::string name_;
   bool topic_;
@@ -800,7 +835,7 @@ public:
   template <class T> std::optional<T> as() const {
     static_assert(std::is_base_of_v<Message, T> && !std::is_base_of_v<GenericMessage, T>,
                   "as() needs a message class defined with FJAGE_MESSAGE");
-    if (fjage_Message_as_(handle_.get(), T::fjageType()) == nullptr)
+    if (!fjage_Message_isA_(handle_.get(), T::fjageType()))
       return std::nullopt;
     T typed;
     static_cast<Message &>(typed) = static_cast<const Message &>(*this);
@@ -829,7 +864,7 @@ inline bool registerType(const fjage_MessageType *type) {
 struct Access {
   static const fjage_AgentID *handle(const AgentID &aid) { return aid.handle_.get(); }
 
-  static AgentID adopt(fjage_AgentID *handle) { return AgentID(handle); }
+  static AgentID adopt(fjage_AgentID *handle) { return AgentID(AgentHandle(handle)); }
 
   static Gateway borrow(fjage_Gateway *handle);
 
@@ -838,14 +873,14 @@ struct Access {
     if (gw != nullptr)
       handle =
           topic ? fjage_Gateway_topic(gw, name.c_str()) : fjage_Gateway_agent(gw, name.c_str());
-    return handle == nullptr ? AgentID(name, topic) : AgentID(handle);
+    return handle == nullptr ? AgentID(name, topic) : adopt(handle);
   }
 
   static std::optional<AgentID> copy(const fjage_AgentID *borrowed) {
     fjage_AgentID *handle = fjage_AgentID_copy(borrowed);
     if (handle == nullptr)
       return std::nullopt;
-    return AgentID(handle);
+    return adopt(handle);
   }
 
   static void readCommon(Message &msg, const fjage_MessageHeader *from) {
@@ -982,7 +1017,7 @@ inline bool AgentID::send(const Message &msg) const {
 
 template <class T> std::optional<T> AgentID::request(const Message &msg, int32_t timeout) const {
   if (!handle_)
-    throw std::invalid_argument("agent ID " + name_ + ": not from a gateway");
+    return std::nullopt;
   detail::Outgoing out(msg, nullptr, handle_.get());
   int err = FJAGE_OK;
   void *rsp = fjage_AgentID_request_(handle_.get(), T::fjageType(), out.get(), timeout, &err);
@@ -1043,9 +1078,10 @@ public:
     native.directoryTimeout = options.directoryTimeout;
     native.credentials = options.credentials ? options.credentials->c_str() : nullptr;
     native.failFast = options.failFast;
+    std::string what = "gateway to " + hostname + ":" + std::to_string(port);
     int err = FJAGE_OK;
     gw_ = fjage_new_Gateway(hostname.c_str(), port, &native, &err);
-    detail::check(err, "gateway to " + hostname + ":" + std::to_string(port));
+    detail::check(err, what);
   }
 
   /* A gateway that has been moved from behaves as a closed one. */
@@ -1103,6 +1139,7 @@ public:
     Bound bound(gw_, topic);
     return bound.get() != nullptr && fjage_Gateway_subscribe(gw_, bound.get());
   }
+  /* Returns false if there was no such subscription, or if the gateway is closed. */
   bool unsubscribe(const AgentID &topic) {
     Bound bound(gw_, topic);
     return bound.get() != nullptr && fjage_Gateway_unsubscribe(gw_, bound.get());
@@ -1111,11 +1148,11 @@ public:
   /* Empty if no agent provides the service. */
   std::optional<AgentID> agentForService(const std::string &service) const {
     int err = FJAGE_OK;
-    fjage_AgentID *found = fjage_Gateway_agentForService(open(), service.c_str(), &err);
+    detail::AgentHandle found(fjage_Gateway_agentForService(open(), service.c_str(), &err));
     detail::check(err, "agentForService");
-    if (found == nullptr)
+    if (!found)
       return std::nullopt;
-    return detail::Access::adopt(found);
+    return detail::Access::adopt(found.release());
   }
   std::vector<AgentID> agentsForService(const std::string &service) const {
     int err = FJAGE_OK;
@@ -1134,13 +1171,11 @@ public:
   std::vector<std::string> services() const {
     int err = FJAGE_OK;
     size_t count = 0;
-    char **found = fjage_Gateway_services(open(), &count, &err);
+    std::unique_ptr<char *, detail::Free> found(fjage_Gateway_services(open(), &count, &err));
     detail::check(err, "services");
-    if (found == nullptr)
+    if (!found)
       return {};
-    std::vector<std::string> result(found, found + count);
-    fjage_free(found);
-    return result;
+    return std::vector<std::string>(found.get(), found.get() + count);
   }
 
   /* Whether the agent is in the master container, or in any container or gateway connected to it.
@@ -1278,13 +1313,13 @@ private:
         agent.getName() + (name == nullptr ? "__ntf" : std::string("__") + name + "__ntf"), true);
   }
 
-  static std::vector<AgentID> adoptAll(fjage_AgentID **found, size_t count) {
+  static std::vector<AgentID> adoptAll(fjage_AgentID **list, size_t count) {
+    std::unique_ptr<fjage_AgentID *, detail::Free> found(list);
     std::vector<AgentID> result;
-    if (found == nullptr)
+    if (!found)
       return result;
     for (size_t i = 0; i < count; i++)
-      result.push_back(detail::Access::adopt(fjage_AgentID_copy(found[i])));
-    fjage_free(found);
+      result.push_back(detail::Access::adopt(fjage_AgentID_copy(found.get()[i])));
     return result;
   }
 
@@ -1442,8 +1477,15 @@ inline void check(int err, const std::string &what) {
 #define FJAGE_IS_NAMED_CHECK_(...) FJAGE_SECOND_(__VA_ARGS__)
 #define FJAGE_IS_NAMED_(field) FJAGE_IS_NAMED_CHECK_(FJAGE_NAMED_PROBE_ field, 0, unused)
 
-#define FJAGE_PUT_AS_(field, sent) writer.put(sent, this->field);
-#define FJAGE_GET_AS_(field, sent) reader.received(sent, this->field);
+#define FJAGE_FOURTH_(first, second, third, fourth, ...) fourth
+
+/* A field arrives as (field, sent), or as (field, sent, list) if it was given with FJAGE_LIST(). */
+#define FJAGE_PUT_PLAIN_(field, sent) writer.put(sent, this->field);
+#define FJAGE_PUT_LIST_(field, sent, list) writer.putList(sent, this->field);
+#define FJAGE_PUT_AS_(...)                                                                         \
+  FJAGE_FOURTH_(__VA_ARGS__, FJAGE_PUT_LIST_, FJAGE_PUT_PLAIN_, unused)(__VA_ARGS__)
+#define FJAGE_GET_FIELD_(field, sent, ...) reader.received(sent, this->field);
+#define FJAGE_GET_AS_(...) FJAGE_GET_FIELD_(__VA_ARGS__, unused)
 #define FJAGE_PUT_0(field) FJAGE_PUT_AS_(field, #field)
 #define FJAGE_GET_0(field) FJAGE_GET_AS_(field, #field)
 #define FJAGE_PUT_1(named) FJAGE_PUT_AS_ named
@@ -1454,6 +1496,15 @@ inline void check(int err, const std::string &what) {
 /* In a field list, a field that is sent under another name than its own: FJAGE_NAMED(auto_, "auto")
  */
 #define FJAGE_NAMED(field, sent) (field, sent)
+
+/* In a field list, a std::vector of int32_t, int64_t, float or double that is always sent as a
+ * plain JSON array: FJAGE_LIST(trace). An array of numbers is otherwise sent in a packed form,
+ * which Java reads only into a primitive array such as int[], and not into a List<Integer> or a
+ * Double[]. A list that is sent under another name is FJAGE_LIST(FJAGE_NAMED(auto_, "auto")). */
+#define FJAGE_LIST_0(field) (field, #field, list)
+#define FJAGE_LIST_NAMED_(field, sent) (field, sent, list)
+#define FJAGE_LIST_1(named) FJAGE_LIST_NAMED_ named
+#define FJAGE_LIST(field) FJAGE_JOINED_(FJAGE_LIST_, FJAGE_IS_NAMED_(field))(field)
 
 #define FJAGE_MESSAGE_(T, PARENT, CLAZZ, ...)                                                      \
 public:                                                                                            \

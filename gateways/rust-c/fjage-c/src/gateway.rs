@@ -1,6 +1,6 @@
 use crate::aid::CAgentID;
 use crate::memory::{Handed, hand_out, handed_agents, handed_strings};
-use crate::{guarded, text};
+use crate::{checked_text, guarded, text};
 use fjage::{AgentID, FjageError, Gateway, Options, Timeout};
 use std::ffi::{c_char, c_int};
 use std::time::Duration;
@@ -45,6 +45,7 @@ pub(crate) fn code(e: &FjageError) -> c_int {
         FjageError::ParameterUnavailable(_) => -5,
         FjageError::Protocol(_) => -6,
         FjageError::InvalidArgument(_) => -7,
+        FjageError::AuthFailure(_) => -8,
     }
 }
 
@@ -151,10 +152,19 @@ pub unsafe extern "C" fn fjage_Options_init_(options: *mut COptions, size: usize
     })
 }
 
+// The size of `fjage_Options` in the first version of the header. It stays as
+// it is when the struct grows.
+const SMALLEST_OPTIONS: usize = size_of::<COptions>();
+
 pub(crate) unsafe fn read_options(options: *const COptions) -> fjage::Result<Options> {
     let mut values = defaults();
     if !options.is_null() {
         let size = unsafe { std::ptr::read_unaligned(options as *const usize) };
+        if size < SMALLEST_OPTIONS {
+            return Err(invalid(
+                "the options were not set up with fjage_Options_init()",
+            ));
+        }
         let known = size.min(size_of::<COptions>());
         unsafe {
             std::ptr::copy_nonoverlapping(options as *const u8, &raw mut values as *mut u8, known)
@@ -168,7 +178,9 @@ pub(crate) unsafe fn read_options(options: *const COptions) -> fjage::Result<Opt
         connect_timeout: delay(values.connect_timeout, "connect timeout")?,
         timeout: wait(values.timeout, "timeout")?,
         directory_timeout: wait(values.directory_timeout, "directory timeout")?,
-        credentials: unsafe { text(values.credentials) }.map(str::to_string),
+        credentials: unsafe { checked_text(values.credentials) }
+            .map_err(|_| invalid("the credentials are not UTF-8"))?
+            .map(str::to_string),
         fail_fast: values.fail_fast,
     })
 }
@@ -265,9 +277,15 @@ pub unsafe extern "C" fn fjage_Gateway_topicForAgent(
     name: *const c_char,
 ) -> *mut CAgentID {
     guarded!(std::ptr::null_mut(), {
-        match (unsafe { gw.as_ref() }, unsafe { agent.as_ref() }) {
-            (Some(g), Some(agent)) => {
-                CAgentID::handed(g.gw.topic_for_agent(&agent.aid, unsafe { text(name) }))
+        match (unsafe { gw.as_ref() }, unsafe { agent.as_ref() }, unsafe {
+            checked_text(name)
+        }) {
+            (Some(g), Some(agent), Ok(name)) => {
+                CAgentID::handed(g.gw.topic_for_agent(&agent.aid, name))
+            }
+            (_, _, Err(_)) => {
+                log::error!("the name of the topic is not UTF-8");
+                std::ptr::null_mut()
             }
             _ => std::ptr::null_mut(),
         }

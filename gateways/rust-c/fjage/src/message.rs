@@ -190,25 +190,32 @@ impl GenericMessage {
     }
 
     /// A complex array arrives as an array of real and imaginary parts in turn, with a second
-    /// field that marks it. This makes the two into one value.
+    /// field that marks it. This makes the two into one value, and drops the mark of an array
+    /// that is not complex.
     fn join_complex_markers(&mut self) {
-        let marked: Vec<String> = self
+        let marks: Vec<String> = self
             .fields
             .iter()
-            .filter(|(key, value)| key.ends_with(COMPLEX_MARKER) && **value == Value::Bool(true))
-            .map(|(key, _)| key[..key.len() - COMPLEX_MARKER.len()].to_string())
+            .filter(|(key, value)| key.ends_with(COMPLEX_MARKER) && matches!(value, Value::Bool(_)))
+            .map(|(key, _)| key.clone())
             .collect();
-        for name in marked {
-            let Some(parts) = self.fields.remove(&name) else {
+        for mark in marks {
+            let name = &mark[..mark.len() - COMPLEX_MARKER.len()];
+            let Some(parts) = self.fields.remove(name) else {
                 continue;
             };
+            if self.fields.get(&mark) != Some(&Value::Bool(true)) {
+                self.fields.remove(&mark);
+                self.fields.insert(name.to_string(), parts);
+                continue;
+            }
             match parts.into_complex() {
                 Ok(complex) => {
-                    self.fields.insert(name.clone(), complex);
-                    self.fields.remove(&format!("{name}{COMPLEX_MARKER}"));
+                    self.fields.insert(name.to_string(), complex);
+                    self.fields.remove(&mark);
                 }
                 Err(parts) => {
-                    self.fields.insert(name, parts);
+                    self.fields.insert(name.to_string(), parts);
                 }
             }
         }
@@ -222,12 +229,15 @@ impl GenericMessage {
             if !value.is_absent() {
                 data.insert(key.clone(), value.to_json());
             }
-            if value.is_complex() {
-                data.insert(format!("{key}{COMPLEX_MARKER}"), Json::Bool(true));
-            } else if value.holds_complex() {
+            if !value.is_complex() && value.holds_complex() {
                 log::warn!(
                     "field {key} holds a complex array inside a map or list, which is sent as its real and imaginary parts in turn"
                 );
+            }
+        }
+        for (key, value) in &self.fields {
+            if value.is_complex() {
+                data.insert(format!("{key}{COMPLEX_MARKER}"), Json::Bool(true));
             }
         }
         data.insert("msgID".into(), Json::String(self.message_id.clone()));
@@ -243,11 +253,11 @@ impl GenericMessage {
         if let Some(in_reply_to) = &self.in_reply_to {
             data.insert("inReplyTo".into(), Json::String(in_reply_to.clone()));
         }
-        format!(
+        crate::value::with_bare_infinity(format!(
             r#"{{"clazz":{},"data":{}}}"#,
             Json::String(self.class_name.clone()),
             Json::Object(data)
-        )
+        ))
     }
 }
 
@@ -385,6 +395,18 @@ mod tests {
     }
 
     #[test]
+    fn a_field_made_complex_after_receipt_is_sent_as_complex() {
+        let mut msg =
+            parse(r#"{"clazz": "X", "data": {"signal": [1, 2], "signal__isComplex": false}}"#);
+        msg.set("signal", vec![Complex::new(1.0f32, 2.0)]);
+        msg.set("gain", f64::INFINITY);
+        let text = msg.to_json_text();
+        assert!(text.contains(r#""signal__isComplex":true"#));
+        assert!(!text.contains("false"));
+        assert!(text.contains(r#""gain":Infinity"#));
+    }
+
+    #[test]
     fn joins_a_complex_array_with_its_marker() {
         let msg = parse(
             r##"{"clazz": "X", "data": {"signal": {"clazz": "[F", "data": "AACAPwAAAEA="}, "signal__isComplex": true, "plain": [1, 2, 3, 4], "plain__isComplex": true, "real": [1, 2], "real__isComplex": false, "lone__isComplex": true}}"##,
@@ -403,7 +425,7 @@ mod tests {
         assert_eq!(msg.get("signal__isComplex"), None);
         assert_eq!(msg.get("plain__isComplex"), None);
         assert!(matches!(msg.get("real"), Some(Value::List(_))));
-        assert_eq!(msg.get("real__isComplex"), Some(&Value::Bool(false)));
+        assert_eq!(msg.get("real__isComplex"), None);
         assert_eq!(msg.get("lone__isComplex"), Some(&Value::Bool(true)));
 
         let text = msg.to_json_text();

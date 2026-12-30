@@ -60,6 +60,8 @@ A call that may have nothing to return gives an `Option` inside the result. `req
 
 `send()`, `subscribe()` and `unsubscribe()` return a `bool` and never fail with an error.
 
+Text is UTF-8, as every Rust `String` is. A received message that is not valid UTF-8 is dropped, and a warning is logged.
+
 ## Gateway
 
 ```rust
@@ -67,7 +69,7 @@ Gateway::new(hostname: &str, port: u16) -> Result<Gateway>
 Gateway::with_options(hostname: &str, port: u16, options: Options) -> Result<Gateway>
 ```
 
-Both connect to the master container. The first connection is tried once, and the call fails with `FjageError::ConnectionFailed` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless `Options::reconnect` is off.
+Both connect to the master container. The first connection is tried once, and the call fails with `FjageError::ConnectionFailed` if it does not succeed. With `Options::credentials`, the call also waits for the master container to accept them, and fails the same way if the connection drops before it has answered. If the connection is lost later, the gateway connects again by itself, unless `Options::reconnect` is off.
 
 ```rust
 gw.close()
@@ -80,10 +82,11 @@ gw.flush()
 - `close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It returns once the messages already handed to a live connection are written, or after the connect timeout if the master container stops reading; messages still waiting for a lost connection are dropped. A closed gateway cannot be opened again. Dropping the gateway also closes it.
 - `agent_id()` is the agent ID of the gateway itself, which the container sees as an agent named `gateway-...`.
 - `set_timeout()` sets the default wait for `request()` and the wait for parameter access. `set_directory_timeout()` sets the wait for the lookup calls. `Duration::MAX` means no limit.
-- If `Options::credentials` are given and the master container refuses them, the call fails with `FjageError::ConnectionFailed`. A lookup that the master container refuses for lack of authentication fails with `FjageError::Protocol`.
+- If `Options::credentials` are given and the master container refuses them, the call fails with `FjageError::ConnectionFailed`. If it refuses them when the gateway connects again after a lost connection, the gateway closes, and the calls that are waiting and every later call fail with `FjageError::AuthFailure`.
+- A lookup or request that the master container refuses for lack of authentication fails with `FjageError::AuthFailure`.
 - `flush()` discards the messages that are waiting to be received.
 
-A `Gateway` can be shared between threads, for example in an `Arc`. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller.
+A `Gateway` can be shared between threads, for example in an `Arc`. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. An `AgentID` can be shared or sent between threads too.
 
 ## Options
 
@@ -100,7 +103,7 @@ let gw = Gateway::with_options("localhost", 5081, options)?;
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `queue_size` | `usize` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
-| `send_queue_size` | `usize` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. |
+| `send_queue_size` | `usize` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. The limit does not apply while the gateway is connected. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
 | `reconnect_delay` | `Duration` | 1 s | Wait between attempts to connect again. Must be more than zero. |
 | `connect_timeout` | `Duration` | 10 s | Longest wait for one connection attempt. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
@@ -141,7 +144,7 @@ aid.is_topic() -> bool
 
 An agent ID that comes from a gateway, or from a message that the gateway received, remembers the gateway. It can send, make requests and reach parameters by itself, as shown in the sections below.
 
-`AgentID::new(name)` and `AgentID::new_topic(name)` build an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, and its other calls fail with `FjageError::GatewayClosed`. The same holds for an agent ID whose gateway has been dropped.
+`AgentID::new(name)` and `AgentID::new_topic(name)` build an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, its `request()` returns `Ok(None)`, and its parameter calls fail with `FjageError::InvalidArgument`. For an agent ID whose gateway has been dropped, `send()` returns `false` and the other calls fail with `FjageError::GatewayClosed`.
 
 ## Lookup
 
@@ -211,9 +214,10 @@ The attribute adds the six common fields to the struct and implements `Message`,
 - **Field names.** A field `min_temp` is sent as `minTemp`, the name the Java class uses. `#[name("type")]` on a field gives another name, for a name that is a Rust keyword or does not follow the pattern.
 - **Field types.** A field is a `bool`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`, `Vec<i16>`, `Vec<i32>`, `Vec<i64>`, `Vec<f32>`, `Vec<f64>`, `Vec<String>`, `Vec<Value>`, `BTreeMap<String, Value>` or `Value`, or an `Option` of any of these. An agent ID is held as an `Option<AgentID>`. One in a received message belongs to the gateway the message came through, so it can be used to reach that agent. An enum marked with `#[fjage::enumeration]` is also a field type.
 - **Complex arrays.** `FloatArray` and `DoubleArray` are for an array of `f32` or `f64` that may hold complex numbers. Each is an enum with two cases, `Real(Vec<f32>)` and `Complex(Vec<Complex<f32>>)` (or the same of `f64`). `Complex<T>` is a small struct with the members `re` and `im`. A field that is a plain `Vec<f32>` or `Vec<f64>` is always real: if a complex array arrives for it, a warning is logged and the field is unset, or keeps its default if it is not an `Option`. Only an array that is a field of a message is sent as complex: one inside a map or list is sent as its real and imaginary parts in turn, and a warning is logged.
+- **Lists.** A field that is a Java `List` or an array of boxed numbers, such as `List<Integer>` or `Double[]`, is marked with `#[list]`. Without the mark, a `Vec` of numbers is sent in the packed form that only a Java array of primitives such as `int[]` can read, and Java drops the whole message. `#[list]` goes on a `Vec<i32>`, `Vec<i64>`, `Vec<f32>` or `Vec<f64>`, or an `Option` of one, and on no other type. An empty `Vec` is sent as an empty list. A `NaN` in the list is sent as `null`. The mark changes only how the field is sent: either form is read on receipt.
 - **Optional values.** A Java `Boolean`, `Integer` or `Long`, or an enum that may have no value, is held as an `Option`.
 - **Defaults.** A field starts with its `Default` value, or with the value given in `#[default(...)]`.
-- **Absent fields.** A field is unset if it is `None`, or an `f32` or `f64` that is `NaN`. An unset field is not sent. A field that is missing from a received message is unset, whatever its default, as a Java field that is `null`. A received value that does not fit the type of the field, such as an enum name that is not known, is logged, and the field is unset. A field of a type that cannot be unset, such as an `i32`, keeps its default.
+- **Absent fields.** A field is unset if it is `None`, or an `f32` or `f64` that is `NaN`. An unset field is not sent. An infinite `f32` or `f64` is sent as Java sends it. A field that is missing from a received message is unset, whatever its default, as a Java field that is `null`. A received value that does not fit the type of the field, such as an enum name that is not known, is logged, and the field is unset. A field of a type that cannot be unset, such as an `i32`, keeps its default.
 
 A child class names its parent, and lists every field it carries, including those of the parent:
 
@@ -311,6 +315,8 @@ pub enum Value {
 
 The Rust types listed under field types convert to a `Value` with `into()`, and back through the `FromValue` trait. That is what lets `set("days", 3)` and `let days: i32 = msg.get_as("days")?` work without naming `Value`.
 
+Java sends some values, such as an enum or an agent ID held in a map or as a parameter value, as a map with the two keys `clazz` and `data`. Read as a `Value`, such a value is that map. Read as a `bool`, a number, a `String`, an `AgentID` or an enum, it is its `data`. Sent back unchanged, it reaches Java as the type it came from.
+
 ## Sending
 
 ```rust
@@ -320,7 +326,7 @@ aid.send(msg: &impl Message) -> bool
 
 `gw.send()` sends the message to the recipient named in it. `aid.send()` sends it to that agent or topic, whatever the message names.
 
-Both return at once, and the crate sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the crate sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, or the agent ID has no gateway. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 ## Requests
 
@@ -332,9 +338,12 @@ aid.request<T: Message>(msg: &impl Message, timeout: impl Into<Timeout>) -> Resu
 A request sends the message and waits for the reply to it. `T` is the class of reply the caller expects, and `GenericMessage` accepts any class.
 
 - `Ok(Some(reply))` is the reply.
-- `Ok(None)` means no reply came in time.
+- `Ok(None)` means no reply came in time, or the agent ID has no gateway.
 - `Err(FjageError::Protocol)` means a reply came, but of another class than `T`.
 - `Err(FjageError::InvalidArgument)` means the message has no recipient. Nothing is sent.
+- `Err(FjageError::AuthFailure)` means the master container refused the request for lack of authentication.
+
+The reply goes to the request that is waiting for it, even if another thread is waiting in a receive call that would accept it.
 
 ## Receiving
 
@@ -348,7 +357,7 @@ gw.receive_if<T: Message>(filter: impl Fn(&T) -> bool, timeout: impl Into<Timeou
 - `receive()` takes the next message of any class.
 - `receive_by_type()` takes the next message of class `T`, or of a registered child class of `T`.
 - `receive_reply()` takes the reply to the message with the given ID.
-- `receive_if()` takes the next message of class `T` that the filter accepts. The filter must not call the gateway.
+- `receive_if()` takes the next message of class `T` that the filter accepts. The filter runs while the gateway is locked, so it must be quick, must not call the gateway, and must not wait for another thread that uses the gateway. It sees each message once per call.
 
 Each returns `Ok(None)` if no such message arrives in time. Messages that a call does not take stay in the queue for other calls.
 
@@ -361,7 +370,7 @@ gw.subscribe(topic: &AgentID) -> bool
 gw.unsubscribe(topic: &AgentID) -> bool
 ```
 
-Both return `false` only if the gateway is closed. Given the agent ID of an agent, they act on that agent's notification topic.
+`subscribe()` returns `false` only if the gateway is closed. `unsubscribe()` also returns `false` if the gateway was not subscribed to the topic. Given the agent ID of an agent, they act on that agent's notification topic.
 
 ```rust
 let news = gw.topic("news");
@@ -392,11 +401,11 @@ let gain: Option<f64> = amplifier.get("gain")?;
 
 A parameter that has no value reads as `None` when an `Option` is asked for, and as an error otherwise.
 
-`set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for.
+`set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for. A number that is `NaN` or infinite cannot be set, and the call fails with `FjageError::InvalidArgument`.
 
 The `_indexed` forms reach a parameter with an index, such as `gain` of channel 1. `get_all()` reads every parameter of the agent into a `Parameters`, which works as a `BTreeMap<String, Value>`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. Its `get()`, `get_as()` and `contains_key()` also accept the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. `key()` gives the full name for a short one, and `into_map()` gives the plain map.
 
-A parameter whose value is a Java enum is read with `get::<String>()`, which gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`, or with `get::<E>()` for an enum `E` marked with `#[fjage::enumeration]`. It is set the same way, if the agent accepts the name as text.
+A parameter whose value is a Java enum is read with `get::<String>()`, which gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`, or with `get::<E>()` for an enum `E` marked with `#[fjage::enumeration]`. It is set the same way, if the agent accepts the name as text. Read as a `Value`, it is the map with `clazz` and `data` described under [Values](#values), and setting that map back sets the enum.
 
 ```rust
 let all = amplifier.get_all()?;
@@ -408,6 +417,7 @@ let gain: Option<f64> = all.get_as("gain");
 | `FjageError::ParameterUnavailable` | The agent's answer does not contain the parameter. |
 | `FjageError::Timeout` | The agent did not answer in time. |
 | `FjageError::Protocol` | The value is not of the type asked for, or the answer is not a parameter response. |
+| `FjageError::InvalidArgument` | The agent ID has no gateway, or the value is a number that is `NaN` or infinite. |
 
 ## Errors
 
@@ -420,6 +430,7 @@ pub enum FjageError {
     ConnectionLost,
     Protocol(String),
     InvalidArgument(String),
+    AuthFailure(String),
 }
 ```
 
@@ -432,6 +443,7 @@ pub enum FjageError {
 | `ConnectionLost` | The connection was lost for good while the call was waiting, or was lost with `fail_fast` on. |
 | `Protocol` | An answer arrived, but not of the kind expected. |
 | `InvalidArgument` | An argument cannot be used, such as a request with no recipient. |
+| `AuthFailure` | The master container refused a request for lack of authentication, or refused the credentials when the gateway connected again. |
 
 `FjageError` implements `std::error::Error` and `Display`.
 

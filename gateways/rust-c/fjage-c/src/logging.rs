@@ -1,4 +1,5 @@
 use log::{Level, LevelFilter, Log, Metadata, Record};
+use std::io::Write;
 use std::sync::Once;
 
 struct StderrLogger;
@@ -16,7 +17,7 @@ impl Log for StderrLogger {
                 Level::Info => "INFO",
                 Level::Debug | Level::Trace => "DEBUG",
             };
-            eprintln!("fjage: {level}: {}", record.args());
+            let _ = writeln!(std::io::stderr(), "fjage: {level}: {}", record.args());
         }
     }
 

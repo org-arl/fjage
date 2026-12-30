@@ -4,6 +4,7 @@ import org.arl.fjage.Agent
 import org.arl.fjage.AgentID
 import org.arl.fjage.Message
 import org.arl.fjage.MessageBehavior
+import org.arl.fjage.Performative
 import org.arl.fjage.RealTimePlatform
 import org.arl.fjage.param.Parameter
 import org.arl.fjage.param.ParameterMessageBehavior
@@ -71,6 +72,7 @@ class fjagersTest {
     container.add('S', new ParamServerAgent())
     container.add('pub', new PublishServerAgent())
     container.add('mode', new ModeAgent())
+    container.add('lists', new ListsAgent())
     container.add('test', new Agent() {
       @Override
       protected void init() {
@@ -118,6 +120,32 @@ class SignalNtf extends Message {
   Boolean signal__isComplex
   double[] wide
   Boolean wide__isComplex
+}
+
+// fields that Java reads from a plain JSON array only, and not from a packed one
+class ListsMsg extends Message {
+  List<Integer> hops
+  List<Long> times
+  Float[] gains
+  Double[] location
+  String summary
+}
+
+class ListsAgent extends Agent {
+  @Override
+  void init() {
+    add(new MessageBehavior(ListsMsg) {
+      @Override
+      void onReceive(Message msg) {
+        def rsp = new ListsMsg(hops: msg.hops, times: msg.times, gains: msg.gains, location: msg.location)
+        rsp.summary = "${msg.hops} ${msg.times} ${msg.gains as List} ${msg.location as List}"
+        rsp.recipient = msg.sender
+        rsp.inReplyTo = msg.messageID
+        rsp.performative = Performative.INFORM
+        send rsp
+      }
+    })
+  }
 }
 
 enum Priority { NORMAL, HIGH }

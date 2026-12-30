@@ -11,8 +11,8 @@
  * A message built with fjage_new() lives in the caller's block and is not
  * released.
  *
- * Threads: a gateway may be shared between threads. A message or agent ID
- * may be handed to another thread but not used from two at once.
+ * Threads: a gateway and an agent ID may be shared between threads. A message
+ * or a map may be handed to another thread but not used from two at once.
  */
 
 #ifndef FJAGE_H
@@ -45,6 +45,7 @@ extern "C" {
 #define FJAGE_ERR_PARAM_UNAVAILABLE (-5) /* the agent's answer does not contain the parameter */
 #define FJAGE_ERR_PROTOCOL (-6)          /* an answer arrived, but not of the type expected */
 #define FJAGE_ERR_INVALID_ARGUMENT (-7)
+#define FJAGE_ERR_AUTH_FAILURE (-8) /* the master container denied the call or the credentials */
 
 /* ---- Logging ----------------------------------------------------------- */
 
@@ -95,7 +96,8 @@ typedef struct fjage_Gateway fjage_Gateway;
 typedef struct fjage_AgentID fjage_AgentID;
 typedef struct fjage_Map fjage_Map;
 
-/* Text in UTF-8, or NULL for none. */
+/* Text in UTF-8, or NULL for none. Text that is not UTF-8 is refused: the call that is given it
+ * fails, and a message that holds it is not sent. */
 typedef const char *fjage_String;
 
 /*
@@ -156,8 +158,9 @@ fjage_AgentID *fjage_Gateway_topic(fjage_Gateway *gw, const char *name);
 fjage_AgentID *fjage_Gateway_topicForAgent(fjage_Gateway *gw, const fjage_AgentID *agent,
                                            const char *name);
 
-/* Each returns false only if the gateway is closed. */
+/* Returns false only if the gateway is closed. */
 bool fjage_Gateway_subscribe(fjage_Gateway *gw, const fjage_AgentID *topic);
+/* Returns false if there was no such subscription, or if the gateway is closed. */
 bool fjage_Gateway_unsubscribe(fjage_Gateway *gw, const fjage_AgentID *topic);
 
 /* Returns NULL with FJAGE_OK if no agent provides the service. */
@@ -324,7 +327,13 @@ typedef enum {
   FJAGE_AGENT_ID,
   FJAGE_MAYBE_BOOL,
   FJAGE_MAYBE_INT,
-  FJAGE_MAYBE_LONG
+  FJAGE_MAYBE_LONG,
+  /* An array of numbers that is always sent as a plain JSON array. By name, it has the type of
+   * the matching array. */
+  FJAGE_INT_LIST,
+  FJAGE_LONG_LIST,
+  FJAGE_FLOAT_LIST,
+  FJAGE_DOUBLE_LIST
 } fjage_FieldType;
 
 /* ---- Maps -------------------------------------------------------------- */
@@ -449,6 +458,8 @@ void fjage_registerMessage(const fjage_MessageType *type);
 
 void *fjage_new_Message_(const char *clazz, fjage_Performative perf);
 
+/* A filter runs while the gateway holds back incoming messages and other calls. It must be quick,
+ * must not call the gateway, and must not wait for another thread that uses the gateway. */
 typedef bool (*fjage_MessageFilter)(const fjage_MessageHeader *msg, void *context);
 
 bool fjage_Gateway_send_(fjage_Gateway *gw, fjage_MessageHeader *msg);
@@ -467,6 +478,12 @@ void *fjage_Gateway_receiveIf_(fjage_Gateway *gw, const fjage_MessageType *type,
 void *fjage_AgentID_parameter_(const fjage_AgentID *aid, const char *param, int32_t index,
                                const fjage_MessageHeader *holder, int *err);
 void *fjage_Message_as_(const fjage_MessageHeader *msg, const fjage_MessageType *type);
+bool fjage_Message_isA_(const fjage_MessageHeader *msg, const fjage_MessageType *type);
+void fjage_newMessageID_(char *id);
+void fjage_Map_setIntList_(fjage_Map *map, const char *key, const int32_t *values, size_t count);
+void fjage_Map_setLongList_(fjage_Map *map, const char *key, const int64_t *values, size_t count);
+void fjage_Map_setFloatList_(fjage_Map *map, const char *key, const float *values, size_t count);
+void fjage_Map_setDoubleList_(fjage_Map *map, const char *key, const double *values, size_t count);
 const char *fjage_Message_getClassName_(const fjage_MessageHeader *msg);
 void *fjage_Message_copy_(const fjage_MessageHeader *msg);
 void fjage_warn_(const char *text);
@@ -499,6 +516,12 @@ fjage_Map *fjage_Message_fields_(const fjage_MessageHeader *msg);
  * const fjage_AgentID *. array(T) makes a field of type ByteArray, IntArray,
  * LongArray, FloatArray, DoubleArray or StringArray, whose default is always
  * an unset array, written NULL.
+ *
+ * An array of numbers is sent in a packed form, which Java reads only into
+ * a primitive array such as int[]. A field that is a List<Integer> or a
+ * Double[] in Java must be given as list(T) and not array(T), where T is
+ * int32_t, int64_t, float or double. list(T) makes the same field as
+ * array(T), but is always sent as a plain JSON array. It cannot be complex.
  *
  * An enum travels as the name of its value. enum(E) needs the names in an
  * array called E_names, in the order of the values, which count from 0:
@@ -688,6 +711,11 @@ static inline fjage_MaybeLong fjage_UnsetLong(void) {
 #define FJAGE_DECL_ARRAY_double(n) fjage_DoubleArray n;
 #define FJAGE_DECL_array(t) FJAGE_DECL_ARRAY_##t
 #define FJAGE_DECL_ARRAY_String(n) fjage_StringArray n;
+#define FJAGE_DECL_LIST_int32_t(n) fjage_IntArray n;
+#define FJAGE_DECL_LIST_int64_t(n) fjage_LongArray n;
+#define FJAGE_DECL_LIST_float(n) fjage_FloatArray n;
+#define FJAGE_DECL_LIST_double(n) fjage_DoubleArray n;
+#define FJAGE_DECL_list(t) FJAGE_DECL_LIST_##t
 
 #define FJAGE_ROW_SCALAR_(n, sent, t) { sent, t, offsetof(fjage_T_, n), NULL, 0, 0 },
 #define FJAGE_ROW_int32_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT32)
@@ -712,6 +740,11 @@ static inline fjage_MaybeLong fjage_UnsetLong(void) {
 #define FJAGE_ROW_ARRAY_double(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_DOUBLE_ARRAY)
 #define FJAGE_ROW_array(t) FJAGE_ROW_ARRAY_##t
 #define FJAGE_ROW_ARRAY_String(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_STRING_LIST)
+#define FJAGE_ROW_LIST_int32_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_INT_LIST)
+#define FJAGE_ROW_LIST_int64_t(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_LONG_LIST)
+#define FJAGE_ROW_LIST_float(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_FLOAT_LIST)
+#define FJAGE_ROW_LIST_double(n, sent) FJAGE_ROW_SCALAR_(n, sent, FJAGE_DOUBLE_LIST)
+#define FJAGE_ROW_list(t) FJAGE_ROW_LIST_##t
 
 #define FJAGE_HEAD_(first, ...) first
 #define FJAGE_NEXT_(first, next, ...) next
@@ -732,6 +765,7 @@ static inline fjage_MaybeLong fjage_UnsetLong(void) {
 #define FJAGE_INIT_AgentID FJAGE_INIT_PLAIN_
 #define FJAGE_INIT_enum(t) FJAGE_INIT_PLAIN_
 #define FJAGE_INIT_array(t) FJAGE_INIT_ARRAY_##t
+#define FJAGE_INIT_list(t) FJAGE_INIT_ARRAY_##t
 #define FJAGE_INIT_ARRAY_uint8_t(n, ...) .n = { NULL, 0 },
 #define FJAGE_INIT_ARRAY_int32_t(n, ...) .n = { NULL, 0 },
 #define FJAGE_INIT_ARRAY_int64_t(n, ...) .n = { NULL, 0 },
@@ -885,7 +919,8 @@ FJAGE_MESSAGE(fjage_Message, "org.arl.fjage.Message", fjage_Performative_NONE);
 
 /*
  * The same message as a T *, or NULL if its class is neither T nor a child
- * of T. The result is released together with the message it came from.
+ * of T. The result is a copy of the message as it is at the call, and is
+ * released together with the message it came from.
  */
 #define fjage_Message_as(T, msg) ((T *)fjage_Message_as_(&(msg)->_hdr, T##_type()))
 

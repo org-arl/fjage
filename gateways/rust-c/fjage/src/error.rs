@@ -15,6 +15,8 @@ pub enum FjageError {
     ConnectionLost,
     /// An answer arrived, but not of the type expected.
     Protocol(String),
+    /// The master container denied the call, or refused the gateway's credentials.
+    AuthFailure(String),
     /// The call was given something it cannot use, such as a message with no recipient.
     InvalidArgument(String),
 }
@@ -30,6 +32,7 @@ impl fmt::Display for FjageError {
             FjageError::ConnectionFailed(e) => write!(f, "could not connect: {e}"),
             FjageError::ConnectionLost => write!(f, "connection lost"),
             FjageError::Protocol(what) => write!(f, "unexpected answer: {what}"),
+            FjageError::AuthFailure(what) => write!(f, "not authorized: {what}"),
             FjageError::InvalidArgument(what) => write!(f, "invalid argument: {what}"),
         }
     }

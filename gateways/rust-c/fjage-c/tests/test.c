@@ -167,6 +167,15 @@ FJAGE_CHILD_MESSAGE(DetailedStatusNtf, StatusNtf, "org.arl.fjage.test.DetailedSt
                     Performative_INFORM);
 #define new_DetailedStatusNtf(...) FJAGE_NEW_(DetailedStatusNtf, __VA_ARGS__)
 
+#define ListsMsg_FIELDS(F)                                                                         \
+  F(list(int32_t), hops, NULL)                                                                     \
+  F(list(int64_t), times, NULL)                                                                    \
+  F(list(float), gain, NULL, "gains")                                                              \
+  F(list(double), location, NULL)                                                                  \
+  F(String, summary, NULL)
+FJAGE_MESSAGE(ListsMsg, "org.arl.fjage.test.ListsMsg", Performative_REQUEST);
+#define new_ListsMsg(...) FJAGE_NEW_(ListsMsg, __VA_ARGS__)
+
 static int port(void) {
   const char *text = getenv("FJAGE_TEST_PORT");
   return text == NULL ? 5082 : atoi(text);
@@ -206,6 +215,13 @@ static void test_options(void) {
   fjage_Options_init(&unusable);
   unusable.reconnectDelay = 0;
   CHECK(new_Gateway("localhost", 1, &unusable, &err) == NULL && err == FJAGE_ERR_INVALID_ARGUMENT);
+  fjage_Options without_init = {.credentials = "secret", .timeout = 500};
+  CHECK(new_Gateway("localhost", port(), &without_init, &err) == NULL &&
+        err == FJAGE_ERR_INVALID_ARGUMENT);
+  fjage_Options_init(&unusable);
+  unusable.credentials = "caf\xe9";
+  CHECK(new_Gateway("localhost", port(), &unusable, &err) == NULL &&
+        err == FJAGE_ERR_INVALID_ARGUMENT);
   fjage_setLogLevel(FJAGE_LOG_WARN);
 
   options.timeout = 100;
@@ -296,6 +312,22 @@ static void test_shell(Gateway *gw) {
   CHECK(strcmp(AgentID_getName(rsp->sender), "shell") == 0);
   CHECK(Message_as(GetFileRsp, rsp) == NULL);
   fjage_free(rsp);
+
+  /* text that is not UTF-8 is refused */
+  fjage_setLogLevel(FJAGE_LOG_OFF);
+  const char *latin1 = "caf\xe9";
+  int refused = -99;
+  CHECK(!Gateway_send(gw, new_ShellExecReq(.recipient = shell, .command = latin1)));
+  CHECK(Gateway_request(gw, Message, new_ShellExecReq(.recipient = shell, .command = latin1), 500,
+                        &refused) == NULL &&
+        refused == FJAGE_ERR_INVALID_ARGUMENT);
+  CHECK(Gateway_topicForAgent(gw, shell, latin1) == NULL);
+  Message *generic = new_Message("org.arl.fjage.GenericMessage", Performative_INFORM);
+  generic->recipient = shell;
+  Message_setString(generic, "note", latin1);
+  CHECK(!Gateway_send(gw, generic));
+  fjage_free(generic);
+  fjage_setLogLevel(FJAGE_LOG_WARN);
 
   char filename[256];
   snprintf(filename, sizeof(filename), "%s/fjage-c-test-%d.bin", temp_dir(), process_id());
@@ -451,6 +483,14 @@ static void test_parameters(Gateway *gw) {
   CHECK(!Map_getInt(copy, "gain", &i));
   CHECK(Map_size(NULL) == 0 && Map_getMap(NULL, "x") == NULL && !Map_getInt(NULL, "x", &i));
 
+  /* a key that the map itself handed out can be used to change the map */
+  for (size_t k = 0; k < Map_size(copy); k++)
+    Map_setInt(copy, Map_key(copy, k), 0);
+  CHECK(Map_getInt(copy, "fix", &i) && i == 0);
+  Map_setString(copy, "site", "reef");
+  Map_setString(copy, "site", Map_getString(copy, "site"));
+  CHECK(strcmp(Map_getString(copy, "site"), "reef") == 0);
+
   Message *carrier = new_Message("org.arl.fjage.GenericMessage", Performative_INFORM);
   Message_setMap(carrier, "where", inner);
   Message_setInt(carrier, "count", 7);
@@ -508,6 +548,14 @@ static void test_parameters(Gateway *gw) {
   char *mode = AgentID_getString(modes, "mode", &err);
   CHECK(mode != NULL && strcmp(mode, Mode_names[Mode_IDLE]) == 0);
   fjage_free(mode);
+  /* read without a type, it arrives with the name of its Java class */
+  Map *reported = AgentID_getAll(modes, &err);
+  REQUIRE(reported != NULL);
+  CHECK(Map_getType(reported, "priority", &type) && type == FJAGE_MAP);
+  CHECK(strcmp(Map_getString(Map_getMap(reported, "priority"), "clazz"),
+               "org.arl.fjage.test.Priority") == 0);
+  CHECK(strcmp(Map_getString(reported, "priority"), "NORMAL") == 0);
+  fjage_free(reported);
   fjage_free(modes);
 
   fjage_free(server);
@@ -676,6 +724,11 @@ static void test_between_gateways(Gateway *gw) {
   CHECK(child->detail == 9 && child->count == 6);
   int32_t detail = 0;
   CHECK(Message_getInt(ntf, "detail", &detail) && detail == 9);
+  /* Message_as() gives the message as it is now */
+  ntf->count = 77;
+  child = Message_as(DetailedStatusNtf, ntf);
+  REQUIRE(child != NULL);
+  CHECK(child->count == 77 && child->detail == 9);
   fjage_free(ntf);
 
   /* a message of a class with no struct */
@@ -756,9 +809,41 @@ static void test_between_gateways(Gateway *gw) {
   fjage_free(other);
 }
 
+static void test_lists(Gateway *gw) {
+  AgentID *lists = Gateway_agent(gw, "lists");
+  int32_t hops[] = {1, 2, 3};
+  int64_t times[] = {5000000000};
+  float gain[] = {0.5f, 1.5f};
+  double location[] = {1.25, -2.5};
+  int err = -99;
+  ListsMsg *rsp =
+      AgentID_request(lists, ListsMsg,
+                      new_ListsMsg(.hops = {hops, 3}, .times = {times, 1}, .gain = {gain, 2, false},
+                                   .location = {location, 2, false}),
+                      5000, &err);
+  REQUIRE(rsp != NULL && err == FJAGE_OK);
+  CHECK(strcmp(rsp->summary, "[1, 2, 3] [5000000000] [0.5, 1.5] [1.25, -2.5]") == 0);
+  CHECK(rsp->hops.length == 3 && rsp->hops.data[2] == 3);
+  CHECK(rsp->times.length == 1 && rsp->times.data[0] == 5000000000);
+  CHECK(rsp->gain.length == 2 && rsp->gain.data[1] == 1.5f && !rsp->gain.isComplex);
+  CHECK(rsp->location.length == 2 && rsp->location.data[1] == -2.5);
+  size_t count = 0;
+  const int32_t *by_name = Message_getInts(rsp, "hops", &count);
+  CHECK(by_name != NULL && count == 3 && by_name[0] == 1);
+  fjage_free(rsp);
+
+  rsp = AgentID_request(lists, ListsMsg, new_ListsMsg(.hops = {hops, 0}), 5000, &err);
+  REQUIRE(rsp != NULL);
+  CHECK(strcmp(rsp->summary, "[] null null null") == 0);
+  CHECK(rsp->hops.data != NULL && rsp->hops.length == 0 && rsp->times.data == NULL);
+  fjage_free(rsp);
+  fjage_free(lists);
+}
+
 static void test_topics(Gateway *gw) {
   AgentID *publisher = Gateway_agent(gw, "pub");
   AgentID *topic = Gateway_topic(gw, "test-topic");
+  CHECK(!Gateway_unsubscribe(gw, topic));
   CHECK(AgentID_setBool(publisher, "tick", true, NULL, NULL));
   CHECK(Gateway_receive(gw, 1200, NULL) == NULL);
 
@@ -773,6 +858,7 @@ static void test_topics(Gateway *gw) {
   fjage_free(ntf);
 
   CHECK(Gateway_unsubscribe(gw, topic));
+  CHECK(!Gateway_unsubscribe(gw, topic));
   sleep_ms(700);
   Gateway_flush(gw);
   CHECK(Gateway_receive(gw, 1200, NULL) == NULL);
@@ -847,6 +933,7 @@ int main(void) {
   test_parameters(gw);
   test_custom_messages(gw);
   test_between_gateways(gw);
+  test_lists(gw);
   test_topics(gw);
   fjage_free(gw);
   test_close();

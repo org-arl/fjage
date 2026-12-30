@@ -154,6 +154,7 @@ fn unpack(clazz: &str, data: &str) -> Option<Value> {
 
 // Stands for an infinite number while a line is read, as JSON has no way to
 // write one. Java writes it as a bare `Infinity`, which is not JSON.
+const INFINITE_MARK: char = '\u{f8ff}';
 const INFINITE: &str = "\u{f8ff}fjage:Infinity";
 const NEGATIVE_INFINITE: &str = "\u{f8ff}fjage:-Infinity";
 
@@ -166,40 +167,79 @@ pub(crate) fn parse_line(text: &str) -> Option<Json> {
 }
 
 fn without_bare_words(text: &str) -> String {
-    let words = [
-        ("-Infinity", format!("\"{NEGATIVE_INFINITE}\"")),
-        ("Infinity", format!("\"{INFINITE}\"")),
-        ("NaN", "null".to_string()),
-    ];
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
-    let mut in_string = false;
-    while let Some(c) = rest.chars().next() {
-        if in_string {
-            let length = if c == '\\' {
-                rest.chars().take(2).map(char::len_utf8).sum()
-            } else {
-                c.len_utf8()
-            };
-            in_string = c != '"';
-            result.push_str(&rest[..length]);
-            rest = &rest[length..];
-        } else if let Some((word, replacement)) =
-            words.iter().find(|(word, _)| rest.starts_with(word))
-        {
-            result.push_str(replacement);
-            rest = &rest[word.len()..];
-        } else {
-            in_string = c == '"';
-            result.push(c);
-            rest = &rest[c.len_utf8()..];
-        }
+    while let Some(start) = rest.find('"') {
+        let (bare, quoted) = rest.split_at(start);
+        push_without_bare_words(&mut result, bare);
+        let end = string_end(quoted);
+        result.push_str(&quoted[..end]);
+        rest = &quoted[end..];
     }
+    push_without_bare_words(&mut result, rest);
     result
 }
 
+/// The length of the JSON string that `text` starts with, quotes included.
+fn string_end(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut end = 1;
+    while let Some(offset) = bytes
+        .get(end..)
+        .and_then(|rest| rest.iter().position(|&b| b == b'"' || b == b'\\'))
+    {
+        if bytes[end + offset] == b'"' {
+            return end + offset + 1;
+        }
+        end += offset + 2;
+    }
+    text.len()
+}
+
+fn push_without_bare_words(result: &mut String, bare: &str) {
+    let mut rest = bare;
+    while let Some(start) = rest.bytes().position(|b| b == b'N' || b == b'I') {
+        let (before, word) = rest.split_at(start);
+        if let Some(after) = word.strip_prefix("NaN") {
+            result.push_str(before);
+            result.push_str("null");
+            rest = after;
+        } else if let Some(after) = word.strip_prefix("Infinity") {
+            let (before, marker) = match before.strip_suffix('-') {
+                Some(before) => (before, NEGATIVE_INFINITE),
+                None => (before, INFINITE),
+            };
+            result.push_str(before);
+            result.push('"');
+            result.push_str(marker);
+            result.push('"');
+            rest = after;
+        } else {
+            result.push_str(before);
+            result.push_str(&word[..1]);
+            rest = &word[1..];
+        }
+    }
+    result.push_str(rest);
+}
+
+/// Writes the infinite numbers in a line as Java does, as the bare words
+/// `Infinity` and `-Infinity`.
+pub(crate) fn with_bare_infinity(text: String) -> String {
+    if !text.contains(INFINITE_MARK) {
+        return text;
+    }
+    text.replace(&format!("\"{NEGATIVE_INFINITE}\""), "-Infinity")
+        .replace(&format!("\"{INFINITE}\""), "Infinity")
+}
+
 fn float_json(v: f64) -> Json {
-    serde_json::Number::from_f64(v).map_or(Json::Null, Json::Number)
+    match serde_json::Number::from_f64(v) {
+        Some(number) => Json::Number(number),
+        None if v == f64::INFINITY => Json::String(INFINITE.into()),
+        None if v == f64::NEG_INFINITY => Json::String(NEGATIVE_INFINITE.into()),
+        None => Json::Null,
+    }
 }
 
 impl Value {
@@ -222,9 +262,6 @@ impl Value {
                     {
                         if let Some(array) = unpack(clazz, data) {
                             return array;
-                        }
-                        if !clazz.starts_with('[') {
-                            return Value::String(data.clone());
                         }
                     }
                 }
@@ -257,6 +294,20 @@ impl Value {
             Value::Map(map) => {
                 Json::Object(map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect())
             }
+        }
+    }
+
+    /// The value itself, or what it holds if it is a value that Java sends
+    /// with the name of its class, as it does an enum constant:
+    /// `{"clazz": "org.example.Mode", "data": "FAST"}`.
+    pub(crate) fn data(&self) -> &Value {
+        match self {
+            Value::Map(map)
+                if map.len() == 2 && matches!(map.get("clazz"), Some(Value::String(_))) =>
+            {
+                map.get("data").unwrap_or(self)
+            }
+            _ => self,
         }
     }
 
@@ -368,6 +419,38 @@ impl<T: Into<Value>> From<Option<T>> for Value {
     }
 }
 
+/// A field that `#[list]` can tag: an array of numbers that is always sent as
+/// a plain JSON array.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`#[list]` is for a field of type `Vec<i32>`, `Vec<i64>`, `Vec<f32>` or `Vec<f64>`, or an `Option` of one",
+    label = "this field cannot be tagged as a list"
+)]
+pub trait ListField {
+    fn to_list(&self) -> Value;
+}
+
+macro_rules! list_field {
+    ($t:ty) => {
+        impl ListField for Vec<$t> {
+            fn to_list(&self) -> Value {
+                Value::List(self.iter().map(|&x| Value::from(x)).collect())
+            }
+        }
+    };
+}
+
+list_field!(i32);
+list_field!(i64);
+list_field!(f32);
+list_field!(f64);
+
+impl<T: ListField> ListField for Option<T> {
+    fn to_list(&self) -> Value {
+        self.as_ref().map_or(Value::Null, ListField::to_list)
+    }
+}
+
 impl FromValue for Value {
     fn from_value(value: &Value) -> Option<Self> {
         Some(value.clone())
@@ -376,7 +459,7 @@ impl FromValue for Value {
 
 impl FromValue for bool {
     fn from_value(value: &Value) -> Option<Self> {
-        match value {
+        match value.data() {
             Value::Bool(b) => Some(*b),
             _ => None,
         }
@@ -385,7 +468,7 @@ impl FromValue for bool {
 
 impl FromValue for i64 {
     fn from_value(value: &Value) -> Option<Self> {
-        match value {
+        match value.data() {
             Value::Int(i) => Some(*i),
             Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => Some(*f as i64),
             _ => None,
@@ -401,7 +484,7 @@ impl FromValue for i32 {
 
 impl FromValue for f64 {
     fn from_value(value: &Value) -> Option<Self> {
-        match value {
+        match value.data() {
             Value::Int(i) => Some(*i as f64),
             Value::Float(f) => Some(*f),
             _ => None,
@@ -425,7 +508,7 @@ impl FromValue for f32 {
 
 impl FromValue for String {
     fn from_value(value: &Value) -> Option<Self> {
-        match value {
+        match value.data() {
             Value::String(s) => Some(s.clone()),
             _ => None,
         }
@@ -434,7 +517,7 @@ impl FromValue for String {
 
 impl FromValue for AgentID {
     fn from_value(value: &Value) -> Option<Self> {
-        match value {
+        match value.data() {
             Value::String(s) => Some(AgentID::from_json(s)),
             _ => None,
         }
@@ -624,15 +707,52 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_class_and_data_pair_as_its_text() {
-        let v = parse(r#"{"clazz": "org.example.Priority", "data": "HIGH"}"#);
-        assert_eq!(v, Value::from("HIGH"));
-        let v = parse(r#"{"clazz": "org.example.Priority", "data": 3}"#);
+    fn keeps_a_class_and_data_pair_and_reads_its_data_as_a_type() {
+        let text = r#"{"clazz":"org.example.Priority","data":"HIGH"}"#;
+        let v = parse(text);
         assert!(matches!(v, Value::Map(_)));
+        assert_eq!(v.to_json().to_string(), text);
+        assert_eq!(String::from_value(&v), Some("HIGH".to_string()));
+        assert_eq!(
+            Option::<String>::from_value(&v),
+            Some(Some("HIGH".to_string()))
+        );
+        assert_eq!(AgentID::from_value(&v), Some(AgentID::new("HIGH")));
+
+        let v = parse(r#"{"clazz": "java.util.Date", "data": 3}"#);
+        assert_eq!(i64::from_value(&v), Some(3));
+        assert_eq!(String::from_value(&v), None);
+
         let v = parse(r#"{"clazz": "org.example.Priority", "data": "HIGH", "more": 1}"#);
-        assert!(matches!(v, Value::Map(_)));
+        assert_eq!(String::from_value(&v), None);
         let bad = parse(r#"{"clazz": "[I", "data": "AAA="}"#);
         assert!(matches!(bad, Value::Map(_)));
+    }
+
+    #[test]
+    fn writes_infinite_numbers_as_java_does() {
+        let v = Value::List(vec![
+            f64::INFINITY.into(),
+            f64::NEG_INFINITY.into(),
+            1.5.into(),
+        ]);
+        let text = with_bare_infinity(v.to_json().to_string());
+        assert_eq!(text, "[Infinity,-Infinity,1.5]");
+        assert_eq!(Value::from_json(parse_line(&text).unwrap()), v);
+        assert_eq!(with_bare_infinity("[1]".into()), "[1]");
+    }
+
+    #[test]
+    fn reads_bare_words_only_outside_strings() {
+        let text = r#"{"a": NaN, "b": "NaN \" Infinity", "c": [-Infinity, Infinity], "d": "\\", "e": NaN}"#;
+        let json = parse_line(text).unwrap();
+        assert_eq!(json["a"], Json::Null);
+        assert_eq!(json["b"], "NaN \" Infinity");
+        assert_eq!(json["c"][0], NEGATIVE_INFINITE);
+        assert_eq!(json["c"][1], INFINITE);
+        assert_eq!(json["d"], "\\");
+        assert_eq!(json["e"], Json::Null);
+        assert!(parse_line(r#"{"a": "unfinished"#).is_none());
     }
 
     #[test]

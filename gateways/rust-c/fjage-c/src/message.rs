@@ -9,13 +9,14 @@
 use crate::aid::CAgentID;
 use crate::gateway::{CGateway, agent, argument, finish, gateway, invalid, timeout};
 use crate::memory::{Handed, hand_out};
-use crate::{guarded, text};
+use crate::{checked_text, guarded, text};
 use fjage::{
     AgentID, Complex, FjageError, FromValue, GenericMessage, Message, Parameters, Performative,
     Value,
 };
 use std::alloc::Layout;
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::Mutex;
@@ -43,6 +44,10 @@ const AGENT_ID: u32 = 15;
 const MAYBE_BOOL: u32 = 16;
 const MAYBE_INT: u32 = 17;
 const MAYBE_LONG: u32 = 18;
+const INT_LIST: u32 = 19;
+const LONG_LIST: u32 = 20;
+const FLOAT_LIST: u32 = 21;
+const DOUBLE_LIST: u32 = 22;
 
 /// Mirrors `fjage_MaybeBool`, `fjage_MaybeInt` and `fjage_MaybeLong` in the header.
 #[repr(C)]
@@ -139,6 +144,8 @@ struct Owned {
     // that it and this struct can be changed through each other
     fields: *mut CMap,
     views: Vec<*mut Owned>,
+    // the name of a field that was given text that is not UTF-8
+    invalid: Option<String>,
 }
 
 impl Drop for Owned {
@@ -453,11 +460,11 @@ unsafe fn clear_field(block: *mut u8, field: &CField) {
             FLOAT => write(block, field.offset, f32::NAN),
             DOUBLE => write(block, field.offset, f64::NAN),
             STRING | AGENT_ID => write(block, field.offset, std::ptr::null::<c_void>()),
-            BYTE_ARRAY | INT_ARRAY | LONG_ARRAY | STRING_LIST => {
+            BYTE_ARRAY | INT_ARRAY | LONG_ARRAY | STRING_LIST | INT_LIST | LONG_LIST => {
                 write(block, field.offset, std::ptr::null::<c_void>());
                 write(block, field.offset + POINTER, 0usize);
             }
-            FLOAT_ARRAY | DOUBLE_ARRAY => {
+            FLOAT_ARRAY | DOUBLE_ARRAY | FLOAT_LIST | DOUBLE_LIST => {
                 write(block, field.offset, std::ptr::null::<c_void>());
                 write(block, field.offset + POINTER, 0usize);
                 write(block, field.offset + 2 * POINTER, 0u8);
@@ -496,6 +503,10 @@ unsafe fn read_field(block: *const u8, field: &CField) -> Option<Value> {
             LONG_ARRAY => Value::from(read_array::<i64>(block, field)?),
             FLOAT_ARRAY => read_parts::<f32>(block, field)?,
             DOUBLE_ARRAY => read_parts::<f64>(block, field)?,
+            INT_LIST => plain_list(read_array::<i32>(block, field)?),
+            LONG_LIST => plain_list(read_array::<i64>(block, field)?),
+            FLOAT_LIST => plain_list(read_array::<f32>(block, field)?),
+            DOUBLE_LIST => plain_list(read_array::<f64>(block, field)?),
             STRING_LIST => {
                 let pointers = read_array::<*const c_char>(block, field)?;
                 Value::from(
@@ -508,6 +519,11 @@ unsafe fn read_field(block: *const u8, field: &CField) -> Option<Value> {
             _ => return None,
         })
     }
+}
+
+/// A list of numbers, which is sent as a plain JSON array and never packed.
+fn plain_list<T: Into<Value>>(values: Vec<T>) -> Value {
+    Value::List(values.into_iter().map(Into::into).collect())
 }
 
 fn keep_string(keep: &mut Vec<Box<dyn Any>>, value: &str) -> *const c_char {
@@ -584,19 +600,19 @@ unsafe fn write_field(
                 }
                 None => false,
             },
-            STRING => match value {
-                Value::String(s) => {
-                    write(block, field.offset, keep_string(keep, s));
+            STRING => match String::from_value(value) {
+                Some(s) => {
+                    write(block, field.offset, keep_string(keep, &s));
                     true
                 }
-                _ => false,
+                None => false,
             },
             MAYBE_BOOL => maybe!(bool, u8),
             MAYBE_INT => maybe!(i32, i32),
             MAYBE_LONG => maybe!(i64, i64),
-            ENUM => match value {
-                Value::String(name) => write_enum(block, field, name),
-                _ => false,
+            ENUM => match String::from_value(value) {
+                Some(name) => write_enum(block, field, &name),
+                None => false,
             },
             AGENT_ID => {
                 let agent = fjage::__private::agent_in(from, value);
@@ -610,6 +626,10 @@ unsafe fn write_field(
             LONG_ARRAY => write_array(block, field, keep, Vec::<i64>::from_value(value)),
             FLOAT_ARRAY => write_parts::<f32>(block, field, keep, value),
             DOUBLE_ARRAY => write_parts::<f64>(block, field, keep, value),
+            INT_LIST => write_array(block, field, keep, Vec::<i32>::from_value(value)),
+            LONG_LIST => write_array(block, field, keep, Vec::<i64>::from_value(value)),
+            FLOAT_LIST => write_array(block, field, keep, Vec::<f32>::from_value(value)),
+            DOUBLE_LIST => write_array(block, field, keep, Vec::<f64>::from_value(value)),
             STRING_LIST => {
                 let pointers = Vec::<String>::from_value(value).map(|items| {
                     items
@@ -684,6 +704,7 @@ unsafe fn to_struct(generic: GenericMessage, ty: &CType) -> *mut CCommon {
         keep,
         fields: std::ptr::null_mut(),
         views: Vec::new(),
+        invalid: None,
     });
     unsafe { (*common).hdr.owner = Box::into_raw(owned) as *mut c_void };
     common
@@ -693,6 +714,34 @@ unsafe fn owner<'a>(hdr: *const CHeader) -> Option<&'a mut Owned> {
     unsafe { ((*hdr).owner as *mut Owned).as_mut() }
 }
 
+/// The name of a part of a message struct that holds text that is not UTF-8.
+unsafe fn text_not_utf8(hdr: *const CHeader, ty: &CType) -> Option<String> {
+    let common = hdr as *const CCommon;
+    let block = hdr as *const u8;
+    unsafe {
+        if checked_text((*common).message_id).is_err() {
+            return Some("the message ID".into());
+        }
+        if checked_text((*common).in_reply_to).is_err() {
+            return Some("inReplyTo".into());
+        }
+        for field in fields(ty) {
+            let valid = match field.kind {
+                STRING => checked_text(read::<*const c_char>(block, field.offset)).is_ok(),
+                STRING_LIST => read_array::<*const c_char>(block, field)
+                    .unwrap_or_default()
+                    .iter()
+                    .all(|&item| checked_text(item).is_ok()),
+                _ => true,
+            };
+            if !valid {
+                return Some(format!("field {}", text(field.name).unwrap_or("?")));
+            }
+        }
+        owner(hdr).and_then(|owned| owned.invalid.as_ref().map(|name| format!("field {name}")))
+    }
+}
+
 /// Reads a message struct. Gives the message an ID if it has none.
 pub(crate) unsafe fn from_struct(hdr: *mut CHeader) -> Option<GenericMessage> {
     if hdr.is_null() {
@@ -700,6 +749,10 @@ pub(crate) unsafe fn from_struct(hdr: *mut CHeader) -> Option<GenericMessage> {
         return None;
     }
     let ty = unsafe { checked_type((*hdr).type_) }?;
+    if let Some(what) = unsafe { text_not_utf8(hdr, ty) } {
+        log::error!("{what} of the message is not UTF-8, so the message is not used");
+        return None;
+    }
     let common = hdr as *mut CCommon;
     let block = hdr as *const u8;
     let mut generic = match unsafe { owner(hdr) } {
@@ -839,7 +892,8 @@ unsafe fn receive(
     let msg = (|| unsafe {
         let (g, ty, timeout, matches) = (gateway(gw)?, wanted_type(ty)?, timeout(ms)?, matches?);
         let filter = |m: &GenericMessage| accepts(m.class_name(), ty) && matches(m);
-        Ok(deliver(g.gw.receive_if(filter, timeout)?, ty))
+        let found = fjage::__private::receive_matching(&g.gw, filter, timeout)?;
+        Ok(deliver(found, ty))
     })();
     unsafe { finish(err, "receive", std::ptr::null_mut(), msg) }
 }
@@ -902,7 +956,11 @@ pub unsafe extern "C" fn fjage_Gateway_receiveIf_(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_new_Message_(class_name: *const c_char, perf: u32) -> *mut c_void {
     guarded!(std::ptr::null_mut(), {
-        let class_name = unsafe { text(class_name) }.unwrap_or(ANY_CLASS.to_str().unwrap());
+        let Ok(class_name) = (unsafe { checked_text(class_name) }) else {
+            log::error!("the class name of the message is not UTF-8");
+            return std::ptr::null_mut();
+        };
+        let class_name = class_name.unwrap_or(ANY_CLASS.to_str().unwrap());
         let mut generic = GenericMessage::new(class_name, Performative::Inform);
         generic.perf = perf_from_c(perf);
         unsafe { handed_struct(generic, &MESSAGE_TYPE.0) }
@@ -927,9 +985,12 @@ pub unsafe extern "C" fn fjage_AgentID_parameter_(
             let value = if holder.is_null() {
                 aid.aid.get_indexed::<Value>(param, index)?
             } else {
+                if owner(holder).is_some_and(|owned| owned.invalid.is_some()) {
+                    return Err(invalid("the value to set is text that is not UTF-8"));
+                }
                 let value =
                     message_value(holder, "value").ok_or_else(|| invalid("no value to set"))?;
-                aid.aid.set_indexed(param, index, value)?
+                aid.aid.set_indexed(param, index, value.into_owned())?
             };
             let mut generic = GenericMessage::default();
             match value {
@@ -980,9 +1041,42 @@ pub unsafe extern "C" fn fjage_Message_as_(msg: *const CHeader, ty: *const CType
         if !unsafe { accepts(owned.generic.class_name(), ty) } {
             return std::ptr::null_mut();
         }
-        let view = unsafe { to_struct(owned.generic.clone(), ty) };
+        let Some(current) = (unsafe { from_struct(msg as *mut CHeader) }) else {
+            return std::ptr::null_mut();
+        };
+        let view = unsafe { to_struct(current, ty) };
         owned.views.push(unsafe { (*view).hdr.owner } as *mut Owned);
         view as *mut c_void
+    })
+}
+
+/// Whether a message from the library is of the class of `ty`, or of a child of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Message_isA_(msg: *const CHeader, ty: *const CType) -> bool {
+    guarded!(false, {
+        if msg.is_null() {
+            return false;
+        }
+        match (unsafe { checked_type(ty) }, unsafe { owner(msg) }) {
+            (Some(ty), Some(owned)) => unsafe { accepts(owned.generic.class_name(), ty) },
+            _ => false,
+        }
+    })
+}
+
+/// Writes a new message ID, 36 characters and a zero byte, into `id`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_newMessageID_(id: *mut c_char) {
+    guarded!((), {
+        if id.is_null() {
+            return;
+        }
+        let text = fjage::new_message_id();
+        let bytes = &text.as_bytes()[..text.len().min(36)];
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), id as *mut u8, bytes.len());
+            *id.add(bytes.len()) = 0;
+        }
     })
 }
 
@@ -1000,14 +1094,17 @@ pub unsafe extern "C" fn fjage_Message_getClassName_(msg: *const CHeader) -> *co
 }
 
 /// The value of a field by name: from the struct if its type lists the field, or else from the message as it arrived.
-unsafe fn message_value(msg: *const CHeader, name: &str) -> Option<Value> {
+unsafe fn message_value<'a>(msg: *const CHeader, name: &str) -> Option<Cow<'a, Value>> {
     if msg.is_null() {
         return None;
     }
     let ty = unsafe { checked_type((*msg).type_) }?;
     match unsafe { find_field(ty, name) } {
-        Some(field) => unsafe { read_field(msg as *const u8, field) },
-        None => unsafe { owner(msg) }?.generic.get(name).cloned(),
+        Some(field) => unsafe { read_field(msg as *const u8, field) }.map(Cow::Owned),
+        None => {
+            let owned: &'a Owned = unsafe { owner(msg) }?;
+            owned.generic.get(name).map(Cow::Borrowed)
+        }
     }
 }
 
@@ -1078,6 +1175,8 @@ pub struct CMap {
     cache: HashMap<(String, u32), Cached>,
     keys: Option<Vec<CString>>,
     maps: HashMap<String, Box<CMap>>,
+    // the name of an entry that was given text that is not UTF-8
+    invalid: Option<String>,
 }
 
 impl CMap {
@@ -1087,6 +1186,27 @@ impl CMap {
             cache: HashMap::new(),
             keys: None,
             maps: HashMap::new(),
+            invalid: None,
+        }
+    }
+
+    /// Notes that an entry was given text that is not UTF-8, so that a message made with it is not sent.
+    unsafe fn refuse(&mut self, name: &str) {
+        log::error!("the text given for {name} is not UTF-8");
+        match self.source {
+            Source::Message(msg) => {
+                if let Some(owned) = unsafe { owner(msg) } {
+                    owned.invalid = Some(name.to_string());
+                }
+            }
+            _ => self.invalid = Some(name.to_string()),
+        }
+    }
+
+    unsafe fn refused(&self) -> Option<&String> {
+        match self.source {
+            Source::Message(msg) => unsafe { owner(msg) }.and_then(|owned| owned.invalid.as_ref()),
+            _ => self.invalid.as_ref(),
         }
     }
 
@@ -1094,13 +1214,13 @@ impl CMap {
         hand_out(Box::into_raw(Box::new(CMap::new(source))), Handed::Map)
     }
 
-    unsafe fn value(&self, name: &str) -> Option<Value> {
+    unsafe fn value(&self, name: &str) -> Option<Cow<'_, Value>> {
         let value = match &self.source {
-            Source::Values(values) => values.get(name).cloned(),
-            Source::Parameters(parameters) => parameters.get(name).cloned(),
+            Source::Values(values) => values.get(name).map(Cow::Borrowed),
+            Source::Parameters(parameters) => parameters.get(name).map(Cow::Borrowed),
             Source::Message(msg) => unsafe { message_value(*msg, name) },
         };
-        value.filter(|v| !matches!(v, Value::Null))
+        value.filter(|v| !matches!(**v, Value::Null))
     }
 
     unsafe fn values(&self) -> BTreeMap<String, Value> {
@@ -1114,6 +1234,8 @@ impl CMap {
     }
 
     unsafe fn set(&mut self, name: &str, value: Option<Value>) {
+        // `name` may point into the keys or the cache, which are dropped below
+        let name = &name.to_string();
         if matches!(self.source, Source::Parameters(_)) {
             self.cache.clear();
             self.maps.clear();
@@ -1226,7 +1348,11 @@ pub extern "C" fn fjage_new_Map() -> *mut CMap {
 pub unsafe extern "C" fn fjage_Map_copy(map: *const CMap) -> *mut CMap {
     guarded!(std::ptr::null_mut(), {
         match unsafe { map.as_ref() } {
-            Some(map) => CMap::handed(unsafe { map.copy() }),
+            Some(map) => {
+                let copy = CMap::handed(unsafe { map.copy() });
+                unsafe { (*copy).invalid = map.refused().cloned() };
+                copy
+            }
             None => std::ptr::null_mut(),
         }
     })
@@ -1320,8 +1446,7 @@ macro_rules! scalar_value {
             guarded!(false, {
                 let found = unsafe { map_and_key(map, key) }
                     .and_then(|(map, key)| unsafe { map.value(key) })
-                    .as_ref()
-                    .and_then(<$t>::from_value);
+                    .and_then(|value| <$t>::from_value(&value));
                 match found {
                     Some(v) => {
                         if !value.is_null() {
@@ -1366,9 +1491,8 @@ pub unsafe extern "C" fn fjage_Map_getString(
     guarded!(std::ptr::null(), {
         let found = unsafe { map_and_key(map, key) }.and_then(|(map, key)| unsafe {
             map.direct::<c_char>(key, STRING).or_else(|| {
-                map.cached(key, STRING, |value, keep| match value {
-                    Value::String(s) => Some((keep_string(keep, s), 0)),
-                    _ => None,
+                map.cached(key, STRING, |value, keep| {
+                    String::from_value(value).map(|s| (keep_string(keep, &s), 0))
                 })
             })
         });
@@ -1384,7 +1508,10 @@ pub unsafe extern "C" fn fjage_Map_setString(
 ) {
     guarded!((), {
         if let Some((map, key)) = unsafe { map_and_key(map, key) } {
-            unsafe { map.set(key, text(value).map(Value::from)) }
+            match unsafe { checked_text(value) } {
+                Ok(value) => unsafe { map.set(key, value.map(Value::from)) },
+                Err(_) => unsafe { map.refuse(key) },
+            }
         }
     })
 }
@@ -1492,7 +1619,7 @@ pub unsafe extern "C" fn fjage_Map_isComplex(map: *const CMap, key: *const c_cha
         unsafe { map_and_key(map, key) }
             .and_then(|(map, key)| unsafe { map.value(key) })
             .is_some_and(|value| {
-                matches!(value, Value::ComplexFloats(_) | Value::ComplexDoubles(_))
+                matches!(*value, Value::ComplexFloats(_) | Value::ComplexDoubles(_))
             })
     })
 }
@@ -1503,10 +1630,10 @@ pub unsafe extern "C" fn fjage_Map_setComplex(map: *mut CMap, key: *const c_char
         let Some((map, key)) = (unsafe { map_and_key(map, key) }) else {
             return;
         };
-        let changed = match unsafe { map.value(key) } {
-            Some(value @ (Value::Floats(_) | Value::ComplexFloats(_))) => f32::parts(&value)
+        let changed = match unsafe { map.value(key) }.as_deref() {
+            Some(value @ (Value::Floats(_) | Value::ComplexFloats(_))) => f32::parts(value)
                 .map(|(parts, _)| f32::joined(whole_pairs(key, parts, complex), complex)),
-            Some(value @ (Value::Doubles(_) | Value::ComplexDoubles(_))) => f64::parts(&value)
+            Some(value @ (Value::Doubles(_) | Value::ComplexDoubles(_))) => f64::parts(value)
                 .map(|(parts, _)| f64::joined(whole_pairs(key, parts, complex), complex)),
             _ => None,
         };
@@ -1547,19 +1674,19 @@ pub unsafe extern "C" fn fjage_Map_setStrings(
     count: usize,
 ) {
     guarded!((), {
-        let value = if values.is_null() {
-            None
-        } else {
-            let pointers = unsafe { std::slice::from_raw_parts(values, count) };
-            Some(Value::from(
-                pointers
-                    .iter()
-                    .map(|&p| unsafe { text(p) }.unwrap_or("").to_string())
-                    .collect::<Vec<String>>(),
-            ))
+        let Some((map, key)) = (unsafe { map_and_key(map, key) }) else {
+            return;
         };
-        if let Some((map, key)) = unsafe { map_and_key(map, key) } {
-            unsafe { map.set(key, value) }
+        if values.is_null() {
+            return unsafe { map.set(key, None) };
+        }
+        let items: Result<Vec<String>, _> = unsafe { std::slice::from_raw_parts(values, count) }
+            .iter()
+            .map(|&p| unsafe { checked_text(p) }.map(|item| item.unwrap_or("").to_string()))
+            .collect();
+        match items {
+            Ok(items) => unsafe { map.set(key, Some(Value::from(items))) },
+            Err(_) => unsafe { map.refuse(key) },
         }
     })
 }
@@ -1606,7 +1733,7 @@ pub unsafe extern "C" fn fjage_Map_getMap(map: *const CMap, key: *const c_char) 
             return std::ptr::null();
         };
         if !map.maps.contains_key(key) {
-            let Some(Value::Map(values)) = (unsafe { map.value(key) }) else {
+            let Some(Value::Map(values)) = (unsafe { map.value(key) }).map(Cow::into_owned) else {
                 return std::ptr::null();
             };
             map.maps
@@ -1621,9 +1748,44 @@ pub unsafe extern "C" fn fjage_Map_getMap(map: *const CMap, key: *const c_char) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_Map_setMap(map: *mut CMap, key: *const c_char, value: *const CMap) {
     guarded!((), {
-        let value = unsafe { value.as_ref() }.map(|held| Value::Map(unsafe { held.values() }));
+        let held = unsafe { value.as_ref() };
+        let value = held.map(|held| Value::Map(unsafe { held.values() }));
         if let Some((map, key)) = unsafe { map_and_key(map, key) } {
-            unsafe { map.set(key, value) }
+            match held.and_then(|held| unsafe { held.refused() }) {
+                Some(_) => unsafe { map.refuse(key) },
+                None => unsafe { map.set(key, value) },
+            }
         }
     })
 }
+
+macro_rules! list_value {
+    ($set:ident, $t:ty) => {
+        /// Holds numbers as a list, which is sent as a plain JSON array and never packed.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $set(
+            map: *mut CMap,
+            key: *const c_char,
+            values: *const $t,
+            count: usize,
+        ) {
+            guarded!((), {
+                let value = if values.is_null() {
+                    None
+                } else {
+                    Some(plain_list(
+                        unsafe { std::slice::from_raw_parts(values, count) }.to_vec(),
+                    ))
+                };
+                if let Some((map, key)) = unsafe { map_and_key(map, key) } {
+                    unsafe { map.set(key, value) }
+                }
+            })
+        }
+    };
+}
+
+list_value!(fjage_Map_setIntList_, i32);
+list_value!(fjage_Map_setLongList_, i64);
+list_value!(fjage_Map_setFloatList_, f32);
+list_value!(fjage_Map_setDoubleList_, f64);

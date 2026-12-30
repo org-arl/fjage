@@ -8,8 +8,8 @@ use fjage::messages::{
     DeleteFileReq, GetFileReq, GetFileRsp, ParameterReq, ParameterRsp, PutFileReq, ShellExecReq,
 };
 use fjage::{
-    AgentID, Complex, DoubleArray, FjageError, FloatArray, Gateway, GenericMessage, Message,
-    Performative, Timeout, Value,
+    AgentID, Complex, DoubleArray, FjageError, FloatArray, FromValue, Gateway, GenericMessage,
+    Message, Performative, Timeout, Value,
 };
 use std::time::Duration;
 
@@ -306,6 +306,47 @@ fn complex_arrays() {
     assert_eq!(got.signal, Some(vec![7.0, 8.0]));
 }
 
+#[fjage::message("org.arl.fjage.test.ListsMsg", perf = Request)]
+struct ListsMsg {
+    #[list]
+    hops: Option<Vec<i32>>,
+    #[list]
+    times: Option<Vec<i64>>,
+    #[list]
+    gains: Option<Vec<f32>>,
+    #[list]
+    location: Option<Vec<f64>>,
+    summary: Option<String>,
+}
+
+#[test]
+fn lists_reach_java_fields_that_are_not_primitive_arrays() {
+    let gw = gateway_or_skip!();
+    let req = ListsMsg {
+        hops: Some(vec![1, 2, 3]),
+        times: Some(vec![5_000_000_000]),
+        gains: Some(vec![0.5, 1.5]),
+        location: Some(vec![1.25, -2.5]),
+        ..Default::default()
+    };
+    let rsp: ListsMsg = gw.agent("lists").request(&req, 5000).unwrap().unwrap();
+    assert_eq!(
+        rsp.summary.as_deref(),
+        Some("[1, 2, 3] [5000000000] [0.5, 1.5] [1.25, -2.5]")
+    );
+    assert_eq!(rsp.hops, req.hops);
+    assert_eq!(rsp.times, req.times);
+    assert_eq!(rsp.gains, req.gains);
+    assert_eq!(rsp.location, req.location);
+
+    let empty = ListsMsg {
+        hops: Some(Vec::new()),
+        ..Default::default()
+    };
+    let rsp: ListsMsg = gw.agent("lists").request(&empty, 5000).unwrap().unwrap();
+    assert_eq!(rsp.summary.as_deref(), Some("[] null null null"));
+}
+
 #[test]
 fn enum_parameters() {
     let gw = gateway_or_skip!();
@@ -317,6 +358,18 @@ fn enum_parameters() {
         "org.arl.fjage.test.Mode.IDLE"
     );
     assert_eq!(agent.get::<Mode>("mode").unwrap(), Mode::Idle);
+
+    let untyped = agent.get::<Value>("priority").unwrap();
+    let Value::Map(pair) = &untyped else {
+        panic!("an enum value arrives with its class name, but this is {untyped:?}");
+    };
+    assert_eq!(
+        pair.get("clazz"),
+        Some(&Value::from("org.arl.fjage.test.Priority"))
+    );
+    assert_eq!(pair.get("data"), Some(&Value::from("NORMAL")));
+    let reported = agent.set("priority", untyped).unwrap();
+    assert_eq!(String::from_value(&reported), Some("NORMAL".to_string()));
 }
 
 #[test]

@@ -224,6 +224,8 @@ There are three kinds of message, and the `shell`, `custom` and `generic` exampl
 
 In Rust, a field named `min_temp` is sent as `minTemp`, which is the name the Java class uses.
 
+An array of numbers is sent in a packed form that Java reads only into an array of primitives, such as `int[]`. A field that is a `List<Integer>` or a `Double[]` in the Java class must be marked as a list, or Java drops the whole message: `#[list]` in Rust, `list(int32_t)` in C, and `FJAGE_LIST(hops)` in C++.
+
 ### Sending
 
 `send()` hands a message to the gateway and returns at once. It returns false if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. True means the message was accepted, not that the agent received it.
@@ -257,7 +259,7 @@ Only `request()` and the receive calls take a timeout. Parameter access uses the
 
 ### Topics
 
-`gw.topic("name")` makes a topic. A message sent to a topic goes to every agent and gateway subscribed to it. `subscribe()` and `unsubscribe()` control which topics the gateway listens to. `topic_for_agent()` gives the topic on which an agent publishes its notifications.
+`gw.topic("name")` makes a topic. A message sent to a topic goes to every agent and gateway subscribed to it. `subscribe()` and `unsubscribe()` control which topics the gateway listens to. `unsubscribe()` returns false if the gateway was not subscribed to the topic. `topic_for_agent()` gives the topic on which an agent publishes its notifications.
 
 ### Parameters
 
@@ -280,12 +282,13 @@ Running out of time in `request()` or a receive call, and a lookup that finds no
 | Agent does not have the parameter | `ParameterUnavailable` | `FJAGE_ERR_PARAM_UNAVAILABLE` |
 | Answer that makes no sense | `Protocol` | `FJAGE_ERR_PROTOCOL` |
 | Bad argument | `InvalidArgument` | `FJAGE_ERR_INVALID_ARGUMENT` |
+| Refused for lack of authentication | `AuthFailure` | `FJAGE_ERR_AUTH_FAILURE` |
 
 In Rust, a call that can fail returns `fjage::Result`.
 
 In C, a call that can fail takes `int *err` as its last argument and stores `FJAGE_OK` or one of the codes there. `NULL` may be passed if the reason is not wanted. The result of the call is returned as usual, so `NULL` with `FJAGE_OK` means "nothing", and `NULL` with another code means the call failed.
 
-In C++, a failed call throws. Each failure has a class derived from `fjage::FjageError`: `ConnectionFailedError`, `ConnectionLostError`, `GatewayClosedError`, `FjageTimeoutError`, `ParameterUnavailableError` and `ProtocolError`. A bad argument throws `std::invalid_argument`.
+In C++, a failed call throws. Each failure has a class derived from `fjage::FjageError`: `ConnectionFailedError`, `ConnectionLostError`, `GatewayClosedError`, `FjageTimeoutError`, `ParameterUnavailableError`, `ProtocolError` and `AuthFailureError`. A bad argument throws `std::invalid_argument`.
 
 ### Options
 

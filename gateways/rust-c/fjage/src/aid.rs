@@ -77,27 +77,39 @@ impl AgentID {
         }
     }
 
-    fn gateway(&self) -> Result<Arc<Inner>> {
-        self.owner.upgrade().ok_or(FjageError::GatewayClosed)
+    /// The gateway that this agent ID is from, or `None` if it is not from one.
+    fn gateway(&self) -> Result<Option<Arc<Inner>>> {
+        if Weak::ptr_eq(&self.owner, &Weak::new()) {
+            return Ok(None);
+        }
+        self.owner
+            .upgrade()
+            .map(Some)
+            .ok_or(FjageError::GatewayClosed)
     }
 
-    /// Sends a message to this agent or topic. Returns false only if the
-    /// gateway is closed.
+    /// Sends a message to this agent or topic. Returns false if the gateway
+    /// is closed, or if this agent ID is not from a gateway.
     pub fn send(&self, msg: &impl Message) -> bool {
         let mut msg = msg.encode();
         msg.recipient = Some(self.clone());
-        self.gateway().is_ok_and(|gw| gw.send_or_log(msg))
+        matches!(self.gateway(), Ok(Some(gw)) if gw.send_or_log(msg))
     }
 
-    /// Sends a request to this agent and waits for the reply.
+    /// Sends a request to this agent and waits for the reply. Returns
+    /// `Ok(None)` if no reply arrives in time, or if this agent ID is not
+    /// from a gateway.
     pub fn request<T: Message>(
         &self,
         msg: &impl Message,
         timeout: impl Into<Timeout>,
     ) -> Result<Option<T>> {
+        let Some(gateway) = self.gateway()? else {
+            return Ok(None);
+        };
         let mut msg = msg.encode();
         msg.recipient = Some(self.clone());
-        self.gateway()?.request(msg, timeout.into())
+        gateway.request(msg, timeout.into())
     }
 
     /// Reads a parameter of this agent. Ask for an `Option` if the parameter
@@ -122,7 +134,7 @@ impl AgentID {
     pub fn get_all_indexed(&self, index: i32) -> Result<Parameters> {
         let mut req = GenericMessage::new(PARAMETER_REQ, Performative::Request);
         req.set("index", index);
-        let rsp = self.parameter_rsp(&req)?;
+        let rsp = self.parameter_rsp(req)?;
         Ok(reported(&rsp))
     }
 
@@ -142,15 +154,24 @@ impl AgentID {
         req.set("index", index);
         req.set("param", param);
         if let Some(value) = value {
+            if matches!(value, Value::Float(f) if !f.is_finite()) {
+                return Err(FjageError::InvalidArgument(format!(
+                    "parameter {param} cannot be set to a number that is not finite"
+                )));
+            }
             req.set("value", value);
         }
-        let rsp = self.parameter_rsp(&req)?;
+        let rsp = self.parameter_rsp(req)?;
         parameter_value(&rsp, param)
             .ok_or_else(|| FjageError::ParameterUnavailable(format!("parameter {param} of {self}")))
     }
 
-    fn parameter_rsp(&self, req: &GenericMessage) -> Result<GenericMessage> {
-        let rsp: GenericMessage = self
+    fn parameter_rsp(&self, mut req: GenericMessage) -> Result<GenericMessage> {
+        let gateway = self.gateway()?.ok_or_else(|| {
+            FjageError::InvalidArgument(format!("agent ID {self} is not from a gateway"))
+        })?;
+        req.recipient = Some(self.clone());
+        let rsp: GenericMessage = gateway
             .request(req, Timeout::Default)?
             .ok_or(FjageError::Timeout)?;
         if rsp.class_name() != PARAMETER_RSP {

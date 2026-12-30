@@ -110,6 +110,7 @@ A function that can fail takes `int *err` as its last argument, and stores one o
 | `FJAGE_ERR_PARAM_UNAVAILABLE` | The agent's answer does not contain the parameter. |
 | `FJAGE_ERR_PROTOCOL` | An answer arrived, but not of the kind expected. |
 | `FJAGE_ERR_INVALID_ARGUMENT` | An argument cannot be used, such as a `NULL` name. |
+| `FJAGE_ERR_AUTH_FAILURE` | The master container refused a request for lack of authentication, or refused the credentials when the gateway connected again. |
 
 `FJAGE_OK` is 0 and the error codes are negative.
 
@@ -120,6 +121,8 @@ int err = FJAGE_OK;
 AgentID *shell = Gateway_agentForService(gw, Services_SHELL, &err);
 if (shell == NULL && err != FJAGE_OK) printf("lookup failed: %d\n", err);
 ```
+
+Text is UTF-8. Text that is not valid UTF-8 is refused: a call that is given it fails with `FJAGE_ERR_INVALID_ARGUMENT`, a message that holds it is not sent, and a map setter that is given it does not set the value. A received message that is not valid UTF-8 is dropped, and a warning is logged.
 
 ## Memory
 
@@ -152,15 +155,16 @@ void Gateway_setDirectoryTimeout(Gateway *gw, int32_t millis);
 void Gateway_flush(Gateway *gw);
 ```
 
-- `new_Gateway()` connects to the master container. `options` may be `NULL` for the defaults. The first connection is tried once, and the function returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED` if it does not succeed. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
+- `new_Gateway()` connects to the master container. `options` may be `NULL` for the defaults. The first connection is tried once, and the function returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED` if it does not succeed. With `credentials`, the function also waits for the master container to accept them, and fails the same way if the connection drops before it has answered. If the connection is lost later, the gateway connects again by itself, unless the `reconnect` option is off.
 - `Gateway_close()` sends what is still waiting to be sent, ends the connection, and wakes every call that is waiting on the gateway. It returns once the messages already handed to a live connection are written, or after the connect timeout if the master container stops reading; messages still waiting for a lost connection are dropped. It does not release the gateway, so other threads that still use it get `FJAGE_ERR_CLOSED` and not a crash. A closed gateway cannot be opened again.
 - `fjage_free(gw)` closes and releases the gateway. No thread may be using the gateway then, or use it afterwards.
 - `Gateway_getAgentID()` is the agent ID of the gateway itself. It is borrowed, and valid until the gateway is released.
 - `Gateway_setTimeout()` sets the default wait for a request and the wait for parameter access. `Gateway_setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit; any other negative value is logged and ignored.
-- If `credentials` are given and the master container refuses them, `new_Gateway()` returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED`. A lookup that the master container refuses for lack of authentication fails with `FJAGE_ERR_PROTOCOL`.
+- If `credentials` are given and the master container refuses them, `new_Gateway()` returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED`. If it refuses them when the gateway connects again after a lost connection, the gateway closes, and the calls that are waiting and every later call fail with `FJAGE_ERR_AUTH_FAILURE`.
+- A lookup or request that the master container refuses for lack of authentication fails with `FJAGE_ERR_AUTH_FAILURE`.
 - `Gateway_flush()` discards the messages that are waiting to be received.
 
-A gateway may be shared between threads. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. A message or an agent ID may be handed to another thread, but not used from two threads at once.
+A gateway may be shared between threads. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. An agent ID may be shared between threads too. A message or a map may be handed to another thread, but not used from two threads at once.
 
 ## Options
 
@@ -172,12 +176,12 @@ options.timeout = 500;
 Gateway *gw = new_Gateway("localhost", 5081, &options, NULL);
 ```
 
-`fjage_Options_init()` fills in the defaults, and must be called before any field is changed.
+`fjage_Options_init()` fills in the defaults, and must be called before any field is changed. `new_Gateway()` fails with `FJAGE_ERR_INVALID_ARGUMENT` if it is given options that were not set up this way.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `queueSize` | `size_t` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
-| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. |
+| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. The limit does not apply while the gateway is connected. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
 | `reconnectDelay` | `int32_t` | 1000 | Wait between attempts to connect again, in milliseconds. |
 | `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
@@ -302,7 +306,7 @@ Each line of the list gives the type, the name and the default of one field. The
 The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)`. Without it, the message is built with `fjage_new(WeatherForecastReq, ...)`.
 
 - **Field names.** A field is sent under the name it has in the list, so the names are those of the Java class. A fourth item on the line gives another name to send the field under, for a name that C does not allow: `F(bool, auto_, false, "auto")`.
-- **Field types.** A field is an `int32_t`, `int64_t`, `float`, `double`, `bool`, `String`, `AgentID`, `enum(E)`, `MaybeBool`, `MaybeInt` or `MaybeLong`, or an `array(T)` where `T` is `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `String`. `String` and `AgentID` are written only in a field list, and make fields of type `const char *` and `const AgentID *`.
+- **Field types.** A field is an `int32_t`, `int64_t`, `float`, `double`, `bool`, `String`, `AgentID`, `enum(E)`, `MaybeBool`, `MaybeInt` or `MaybeLong`, an `array(T)` where `T` is `uint8_t`, `int32_t`, `int64_t`, `float`, `double` or `String`, or a `list(T)` where `T` is `int32_t`, `int64_t`, `float` or `double`. `String` and `AgentID` are written only in a field list, and make fields of type `const char *` and `const AgentID *`.
 - **Enums.** An enum travels as the name of its value, as fjåge sends enums. A field `enum(Priority)` needs the names in an array called `Priority_names`, in the order of the values, which count from 0:
 
   ```c
@@ -350,6 +354,15 @@ The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)
   ```
 
   An array whose `data` is `NULL` is unset. The default of an array field is always an unset array, written `NULL` in the field list.
+- **Lists.** A field that is a Java `List` or an array of boxed numbers, such as `List<Integer>` or `Double[]`, is written `list(T)` and not `array(T)`:
+
+  ```c
+  #define RouteNtf_FIELDS(F)   \
+    F(list(int32_t), hops, NULL) \
+    F(array(float), samples, NULL)
+  ```
+
+  An `array(T)` of numbers is sent in a packed form that only a Java array of primitives such as `int[]` can read, so Java drops the whole message if the field is a list. `list(T)` makes the same struct member as `array(T)`, and is used in the same way, but is always sent as a plain list. A list whose `data` is not `NULL` and whose `length` is 0 is sent as an empty list. A `NaN` in the list is sent as `null`. A list cannot be complex. The word changes only how the field is sent: either form is read on receipt.
 - **Complex arrays.** A `FloatArray` or `DoubleArray` may hold complex numbers, and has a third member, `isComplex`, that says so. `data` then holds the real and imaginary part of each number in turn, and `length` counts the complex numbers, so `data` has twice as many entries. The pointer can be cast to a pointer to complex numbers:
 
   ```c
@@ -362,7 +375,7 @@ The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)
 
   `ComplexFloats()` and `ComplexDoubles()` make a complex array from a pointer to complex numbers, or to their parts in turn, and the count of complex numbers. A program that reads `data[i]` up to `length` without looking at `isComplex` sees only the first half of the numbers.
 - **Defaults.** The default in the field list is the value a new message starts with.
-- **Absent fields.** A field is unset if it is a `String`, `AgentID` or array that is `NULL`, a `float` or `double` that is `NaN`, an enum value whose name is `NULL`, or a `MaybeBool`, `MaybeInt` or `MaybeLong` that is not set. An unset field is not sent. A field that is missing from a received message is unset, whatever its default, as a Java field that is `null`. A field of a type that cannot be unset, such as an `int32_t`, has its default.
+- **Absent fields.** A field is unset if it is a `String`, `AgentID` or array that is `NULL`, a `float` or `double` that is `NaN`, an enum value whose name is `NULL`, or a `MaybeBool`, `MaybeInt` or `MaybeLong` that is not set. An unset field is not sent. An infinite `float` or `double` is sent as Java sends it. A field that is missing from a received message is unset, whatever its default, as a Java field that is `null`. A field of a type that cannot be unset, such as an `int32_t`, has its default.
 
 A child class is defined with `FJAGE_CHILD_MESSAGE`, which also takes the parent. Its field list starts with the parent's list:
 
@@ -394,7 +407,7 @@ T *Message_as(T, msg);
 
 - `new_Message()` makes a message of the given class, such as `"org.arl.fjage.GenericMessage"`. Unlike the `new_...` forms above, it is made by the library and is released with `fjage_free()`.
 - `Message_getClassName()` gives the fully qualified class name of any message. The text is borrowed.
-- `Message_as(T, msg)` gives the same message as a `T *`, or `NULL` if its class is neither `T` nor a child of `T`. The result belongs to `msg` and goes with it.
+- `Message_as(T, msg)` gives the same message as a `T *`, or `NULL` if its class is neither `T` nor a child of `T`. The result is a copy of the message as it is at the call: a later change to either is not seen in the other. It belongs to `msg` and goes with it.
 
 The other fields of a message are a map, described in the next section. `Message_fields(msg)` gives that map. It belongs to the message, and is valid until the message is released. Only a message that came from the library has one; for a message written in place the result is `NULL`. Change a message either through its struct or through its map, not both: text and arrays that the map has already returned are not read again from the struct.
 
@@ -447,6 +460,7 @@ The array getters are `Map_getBytes`, `_getInts`, `_getLongs`, `_getFloats`, `_g
 
 - `Map_isComplex()` tells whether an array of float or double holds complex numbers. `Map_getFloats()` and `Map_getDoubles()` then give the real and imaginary part of each number in turn, and count those parts. To set a complex array, set the parts with `Map_setFloats()` or `Map_setDoubles()` and then call `Map_setComplex()` with `true`. The array must be of float or double and have an even number of parts. Only an array that is a field of a message is sent as complex: one inside a map is sent as its parts in turn, and a warning is logged.
 - A getter returns `false`, or `NULL`, if the value is absent or of another type. A number is read as any number type that can hold it.
+- Java sends some values, such as an enum or an agent ID held in a map or as a parameter value, as a map with the two keys `clazz` and `data`. `Map_getType()` gives `FJAGE_MAP` for such a value, and `Map_getMap()` gives that map. The getters for a `bool`, a number, text and an agent ID read its `data`. Put back unchanged with `Map_setMap()`, it reaches Java as the type it came from.
 - Text, arrays, maps and keys that a map returns are borrowed, and valid until the map is changed or released.
 - A setter copies what it is given. Setting text, an array or a map to `NULL` removes the value.
 - `Map_getAgentID()` returns a new agent ID, to release with `fjage_free()`. One from the fields of a received message can be used to reach that agent.
@@ -473,7 +487,7 @@ bool AgentID_send(aid, msg);
 
 `Gateway_send()` sends the message to the recipient named in it. `AgentID_send()` sends it to that agent or topic, whatever the message names. `msg` is a pointer to a message of any type.
 
-Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, or the message holds text that is not UTF-8. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 A message with a `NULL` `messageID` is given an ID when it is sent.
 
@@ -491,7 +505,10 @@ A request sends the message and waits for the reply to it. `T` is the type of re
 | A reply | `FJAGE_OK` | The reply. |
 | `NULL` | `FJAGE_OK` | No reply came in time. |
 | `NULL` | `FJAGE_ERR_PROTOCOL` | A reply came, but of another class than `T`. |
-| `NULL` | `FJAGE_ERR_INVALID_ARGUMENT` | The message has no recipient. Nothing is sent. |
+| `NULL` | `FJAGE_ERR_INVALID_ARGUMENT` | The message has no recipient, or holds text that is not UTF-8. Nothing is sent. |
+| `NULL` | `FJAGE_ERR_AUTH_FAILURE` | The master container refused the request for lack of authentication. |
+
+The reply goes to the request that is waiting for it, even if another thread is waiting in a receive call that would accept it.
 
 ## Receiving
 
@@ -518,7 +535,7 @@ static bool is_urgent(const fjage_MessageHeader *msg, void *context) {
 }
 ```
 
-It is given each candidate as a struct of type `T`, and the `context` pointer that was passed to `Gateway_receiveIf()`. It runs on the calling thread, and must not call the gateway.
+It is given each candidate as a struct of type `T`, and the `context` pointer that was passed to `Gateway_receiveIf()`. It runs on the calling thread while the gateway is locked, so it must be quick, must not call the gateway, and must not wait for another thread that uses the gateway. It sees each message once per call.
 
 A gateway receives messages addressed to its own agent ID, and messages published on the topics it has subscribed to.
 
@@ -529,7 +546,7 @@ bool Gateway_subscribe(Gateway *gw, const AgentID *topic);
 bool Gateway_unsubscribe(Gateway *gw, const AgentID *topic);
 ```
 
-Both return `false` only if the gateway is closed. Given the agent ID of an agent, they act on that agent's notification topic.
+`Gateway_subscribe()` returns `false` only if the gateway is closed. `Gateway_unsubscribe()` also returns `false` if the gateway was not subscribed to the topic. Given the agent ID of an agent, they act on that agent's notification topic.
 
 ```c
 AgentID *news = Gateway_topic(gw, "news");
@@ -586,7 +603,7 @@ Map *AgentID_getAllIndexed(const AgentID *aid, int32_t index, int *err);
 
 `AgentID_getAll()` reads every parameter of the agent into a map, and `AgentID_getAllIndexed()` every indexed parameter at `index`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. A getter on this map also accepts the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. Setters and `Map_key()` always use the full name. The map is released with `fjage_free()`. On failure the result is `NULL`, with the codes that the getters use.
 
-A parameter whose value is a Java enum is read as text with `AgentID_getString()`, and gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`. It is set with `AgentID_setString()`, if the agent accepts the name as text.
+A parameter whose value is a Java enum is read as text with `AgentID_getString()`, and gives the name of the value in the form that Java sends for that enum, such as `HIGH` or `org.example.Mode.ACTIVE`. It is set with `AgentID_setString()`, if the agent accepts the name as text. In the map from `AgentID_getAll()`, it is a map with `clazz` and `data`, as described under [Maps](#maps), and `Map_getString()` on it gives the name.
 
 ### Setters
 
@@ -605,7 +622,7 @@ bool AgentID_setIndexedDouble(const AgentID *aid, const char *param, int32_t ind
 
 The array setters are `AgentID_setBytes`, `_setInts`, `_setLongs`, `_setFloats`, `_setDoubles` and `_setStrings`, each taking an array and its length.
 
-A setter returns `true` if the agent's answer contains the parameter. The value that the agent reports afterwards may differ from the one asked for. A scalar setter stores the reported value in `*actual`, if `actual` is not `NULL`.
+A setter returns `true` if the agent's answer contains the parameter. The value that the agent reports afterwards may differ from the one asked for. A scalar setter stores the reported value in `*actual`, if `actual` is not `NULL`. A number that is `NaN` or infinite cannot be set, and the call fails with `FJAGE_ERR_INVALID_ARGUMENT`.
 
 ```c
 double actual = 0;

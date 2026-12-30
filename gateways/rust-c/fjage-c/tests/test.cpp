@@ -127,6 +127,17 @@ struct SignalNtf : Message {
   FJAGE_MESSAGE(SignalNtf, "org.arl.fjage.test.SignalNtf", Performative::INFORM, signal, wide)
 };
 
+struct ListsMsg : Message {
+  std::vector<int32_t> hops;
+  std::optional<std::vector<int64_t>> times;
+  std::vector<float> gain;
+  std::optional<std::vector<double>> location;
+  std::optional<std::string> summary;
+  FJAGE_MESSAGE(ListsMsg, "org.arl.fjage.test.ListsMsg", Performative::REQUEST, FJAGE_LIST(hops),
+                FJAGE_LIST(times), FJAGE_LIST(FJAGE_NAMED(gain, "gains")), FJAGE_LIST(location),
+                summary)
+};
+
 struct RealSignalNtf : Message {
   std::optional<std::vector<float>> signal;
   FJAGE_MESSAGE(RealSignalNtf, "org.arl.fjage.test.SignalNtf", Performative::INFORM, signal)
@@ -400,7 +411,8 @@ static void testParameters(Gateway &gw) {
   THROWS(ProtocolError, server.get<std::vector<int32_t>>("s"));
   THROWS(std::invalid_argument, AgentID("S").get<int32_t>("x"));
   THROWS(std::invalid_argument, AgentID("S").set("a", 1));
-  THROWS(std::invalid_argument, AgentID("S").request(Message(Performative::REQUEST)));
+  CHECK(!AgentID("S").request(Message(Performative::REQUEST)));
+  CHECK(!AgentID("S").send(Message(Performative::REQUEST)));
   THROWS(std::invalid_argument, gw.setTimeout(-5));
   THROWS(std::invalid_argument, gw.setDirectoryTimeout(-5));
   gw.setTimeout(200);
@@ -674,9 +686,53 @@ static void testBetweenGateways(Gateway &gw) {
   CHECK(!other.receive());
 }
 
+static void testLists(Gateway &gw) {
+  AgentID lists = gw.agent("lists");
+  ListsMsg req;
+  req.hops = {1, 2, 3};
+  req.times = std::vector<int64_t>{5000000000};
+  req.gain = {0.5f, 1.5f};
+  req.location = std::vector<double>{1.25, -2.5};
+  auto rsp = lists.request<ListsMsg>(req, 5000);
+  REQUIRE(rsp);
+  CHECK(rsp->summary == "[1, 2, 3] [5000000000] [0.5, 1.5] [1.25, -2.5]");
+  CHECK(rsp->hops == req.hops);
+  CHECK(rsp->times == req.times);
+  CHECK(rsp->gain == req.gain);
+  CHECK(rsp->location == req.location);
+
+  rsp = lists.request<ListsMsg>(ListsMsg(), 5000);
+  REQUIRE(rsp);
+  CHECK(rsp->summary == "[] null [] null");
+  CHECK(rsp->hops.empty() && !rsp->times);
+}
+
+static void testRefusals(Gateway &gw) {
+  setLogLevel(FJAGE_LOG_OFF);
+  auto shell = gw.agentForService(Services::SHELL);
+  REQUIRE(shell);
+  ShellExecReq exec;
+  exec.recipient = shell;
+  exec.command = "caf\xe9";
+  CHECK(!gw.send(exec));
+  THROWS(std::invalid_argument, gw.request(exec, 500));
+  THROWS(std::invalid_argument, shell->set("x", std::string("caf\xe9")));
+  setLogLevel(FJAGE_LOG_WARN);
+
+  Map map;
+  map.set("small", std::numeric_limits<uint64_t>::max() / 2);
+  CHECK(map.get<int64_t>("small") == std::numeric_limits<int64_t>::max());
+  THROWS(std::out_of_range, map.set("large", std::numeric_limits<uint64_t>::max()));
+  CHECK(!map.contains("large"));
+
+  THROWS(AuthFailureError, native::check(FJAGE_ERR_AUTH_FAILURE, "request"));
+  THROWS(FjageError, native::check(FJAGE_ERR_AUTH_FAILURE, "request"));
+}
+
 static void testTopics(Gateway &gw) {
   AgentID publisher = gw.agent("pub");
   AgentID topic = gw.topic("test-topic");
+  CHECK(!gw.unsubscribe(topic));
   CHECK(publisher.set("tick", true) == true);
   CHECK(publisher.get<bool>("tick") == true);
   CHECK(!gw.receive(1200));
@@ -690,6 +746,7 @@ static void testTopics(Gateway &gw) {
   CHECK(temperature && *temperature >= 0 && *temperature <= 100);
 
   CHECK(gw.unsubscribe(AgentID("test-topic", true)));
+  CHECK(!gw.unsubscribe(topic));
   std::this_thread::sleep_for(std::chrono::milliseconds(700));
   gw.flush();
   CHECK(!gw.receive(1200));
@@ -766,6 +823,8 @@ int main() {
     testParameters(gw);
     testCustomMessages(gw);
     testBetweenGateways(gw);
+    testLists(gw);
+    testRefusals(gw);
     testTopics(gw);
     testNative(gw);
     gw.close();

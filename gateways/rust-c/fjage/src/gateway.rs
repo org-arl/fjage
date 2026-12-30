@@ -92,6 +92,9 @@ impl From<Duration> for Timeout {
 const OPEN: u8 = 0;
 const CLOSED: u8 = 1;
 const CLOSED_BY_LOSS: u8 = 2;
+const CLOSED_BY_REFUSAL: u8 = 3;
+
+const READ_BUFFER: usize = 256 * 1024;
 
 enum Deadline {
     Now,
@@ -114,9 +117,22 @@ struct Outbox {
     writer_running: bool,
 }
 
+/// What a waiting request got.
+enum Answer {
+    Reply(GenericMessage),
+    Denied,
+}
+
 struct State {
-    queue: VecDeque<GenericMessage>,
+    /// Each message with its arrival number, in order of arrival.
+    queue: VecDeque<(u64, GenericMessage)>,
+    arrivals: u64,
     answers: HashMap<String, Option<serde_json::Map<String, Json>>>,
+    /// Requests that are waiting, by message ID.
+    replies: HashMap<String, Option<Answer>>,
+    /// The ID of the request that presented the credentials on this connection.
+    sign_on: Option<String>,
+    accepted: Option<bool>,
     timeout: Duration,
     directory_timeout: Duration,
 }
@@ -204,17 +220,18 @@ impl Gateway {
             outgoing_changed: Condvar::new(),
             state: Mutex::new(State {
                 queue: VecDeque::new(),
+                arrivals: 0,
                 answers: HashMap::new(),
+                replies: HashMap::new(),
+                sign_on: None,
+                accepted: None,
                 timeout: options.timeout,
                 directory_timeout: options.directory_timeout,
             }),
             changed: Condvar::new(),
             options,
         });
-        let auth_id = inner.connected(stream);
-        if let Some(id) = &auth_id {
-            inner.lock_state().answers.insert(id.clone(), None);
-        }
+        let presented = inner.connected(stream);
         let reading = inner.clone();
         let writing = inner.clone();
         let started = spawn("fjage-reader", move || reading.run(reader))
@@ -227,8 +244,8 @@ impl Gateway {
             inner.close();
             return Err(FjageError::ConnectionFailed(e));
         }
-        if let Some(id) = auth_id {
-            if let Err(e) = inner.await_auth(&id) {
+        if presented {
+            if let Err(e) = inner.await_auth() {
                 inner.close();
                 return Err(e);
             }
@@ -294,13 +311,16 @@ impl Gateway {
         let topic = self.as_topic(topic);
         self.inner
             .watch(|subscriptions| subscriptions.insert(topic.to_json()))
+            .is_some()
     }
 
-    /// Unsubscribes from a topic. Returns false only if the gateway is closed.
+    /// Unsubscribes from a topic. Returns false if there was no such
+    /// subscription, or if the gateway is closed.
     pub fn unsubscribe(&self, topic: &AgentID) -> bool {
         let topic = self.as_topic(topic);
         self.inner
             .watch(|subscriptions| subscriptions.remove(&topic.to_json()))
+            == Some(true)
     }
 
     fn as_topic(&self, topic: &AgentID) -> AgentID {
@@ -370,14 +390,14 @@ impl Gateway {
 
     /// Takes the oldest received message. Returns `Ok(None)` if none arrives in time.
     pub fn receive(&self, timeout: impl Into<Timeout>) -> Result<Option<GenericMessage>> {
-        self.inner.receive(|_| true, timeout.into(), false)
+        self.inner.receive(|_| true, timeout.into())
     }
 
     /// Takes the oldest received message of a class, or of a registered child of it.
     pub fn receive_by_type<T: Message>(&self, timeout: impl Into<Timeout>) -> Result<Option<T>> {
         let msg = self
             .inner
-            .receive(|m| T::accepts(m.class_name()), timeout.into(), false)?;
+            .receive(|m| T::accepts(m.class_name()), timeout.into())?;
         Ok(msg.and_then(|m| T::decode(&m)))
     }
 
@@ -392,7 +412,11 @@ impl Gateway {
     }
 
     /// Takes the oldest received message of a class for which the filter
-    /// returns true. The filter must not call the gateway.
+    /// returns true.
+    ///
+    /// The filter runs while the gateway holds back incoming messages and
+    /// other calls. It must be quick, must not call the gateway, and must not
+    /// wait for another thread that uses the gateway.
     pub fn receive_if<T: Message>(
         &self,
         filter: impl Fn(&T) -> bool,
@@ -401,9 +425,20 @@ impl Gateway {
         let matches = |m: &GenericMessage| {
             T::accepts(m.class_name()) && T::decode(m).is_some_and(|t| filter(&t))
         };
-        let msg = self.inner.receive(matches, timeout.into(), false)?;
+        let msg = self.inner.receive(matches, timeout.into())?;
         Ok(msg.and_then(|m| T::decode(&m)))
     }
+}
+
+/// Takes the oldest received message for which `matches` returns true, without copying those it
+/// passes over.
+#[doc(hidden)]
+pub fn receive_matching(
+    gw: &Gateway,
+    matches: impl Fn(&GenericMessage) -> bool,
+    timeout: Timeout,
+) -> Result<Option<GenericMessage>> {
+    gw.inner.receive(matches, timeout)
 }
 
 impl Drop for Gateway {
@@ -503,13 +538,21 @@ impl Inner {
         self.closed.load(Ordering::SeqCst) != OPEN
     }
 
+    /// The error for a call on a gateway that has closed. `by_loss` is the
+    /// error if a lost connection closed it.
+    fn ended(&self, by_loss: FjageError) -> FjageError {
+        match self.closed.load(Ordering::SeqCst) {
+            CLOSED_BY_LOSS => by_loss,
+            CLOSED_BY_REFUSAL => FjageError::AuthFailure(
+                "the master container refused the credentials after reconnecting".into(),
+            ),
+            _ => FjageError::GatewayClosed,
+        }
+    }
+
     /// The error for a call that was waiting when the gateway closed.
     fn closed_error(&self) -> FjageError {
-        if self.closed.load(Ordering::SeqCst) == CLOSED_BY_LOSS {
-            FjageError::ConnectionLost
-        } else {
-            FjageError::GatewayClosed
-        }
+        self.ended(FjageError::ConnectionLost)
     }
 
     fn close(&self) {
@@ -523,6 +566,9 @@ impl Inner {
             };
             if remaining.is_zero() {
                 log::warn!("closed before everything was written");
+                if let Some(stream) = &outbox.stream {
+                    let _ = stream.shutdown(Shutdown::Both);
+                }
                 break;
             }
             outbox = self
@@ -547,21 +593,22 @@ impl Inner {
         self.changed.notify_all();
     }
 
-    /// Takes a new connection into use. Returns the ID of the request that
-    /// presents the credentials, if there are any.
-    fn connected(&self, stream: TcpStream) -> Option<String> {
+    /// Takes a new connection into use. Returns whether it presents credentials.
+    fn connected(&self, stream: TcpStream) -> bool {
+        let sign_on = self.options.credentials.as_ref().map(|_| new_message_id());
+        let mut state = self.lock_state();
+        state.sign_on = sign_on.clone();
+        state.accepted = None;
+        drop(state);
         let mut outbox = self.lock_outbox();
         if self.is_closed() {
             let _ = stream.shutdown(Shutdown::Both);
-            return None;
+            return false;
         }
         let mut auth = json!({"action": "auth", "name": self.name});
-        let mut auth_id = None;
-        if let Some(credentials) = &self.options.credentials {
-            let id = new_message_id();
+        if let (Some(credentials), Some(id)) = (&self.options.credentials, &sign_on) {
             auth["creds"] = json!(credentials);
             auth["id"] = json!(id);
-            auth_id = Some(id);
         }
         outbox.stream = Some(Arc::new(stream));
         outbox.sign_on = VecDeque::from([Outgoing::Line(auth.to_string()), Outgoing::Watch]);
@@ -569,30 +616,32 @@ impl Inner {
             .outgoing
             .retain(|outgoing| matches!(outgoing, Outgoing::Line(_)));
         self.outgoing_changed.notify_all();
-        auth_id
+        sign_on.is_some()
     }
 
-    /// Waits for the master's verdict on the credentials.
-    fn await_auth(&self, id: &str) -> Result<()> {
-        let refused = |why: &str| {
-            FjageError::ConnectionFailed(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                why.to_string(),
-            ))
+    /// Waits for the master's verdict on the credentials of the first connection.
+    fn await_auth(&self) -> Result<()> {
+        let failed = |kind, why: &str| {
+            FjageError::ConnectionFailed(std::io::Error::new(kind, why.to_string()))
         };
         let deadline = Self::after(self.options.connect_timeout);
         let mut state = self.lock_state();
-        let result = loop {
-            if self.is_closed() {
-                break Err(refused(
-                    "the connection closed before the credentials were accepted",
-                ));
+        loop {
+            match state.accepted {
+                Some(true) => return Ok(()),
+                Some(false) => {
+                    return Err(failed(
+                        std::io::ErrorKind::PermissionDenied,
+                        "the master container refused the credentials",
+                    ));
+                }
+                None => {}
             }
-            if let Some(answer) = state.answers.get_mut(id).and_then(Option::take) {
-                break match answer.get("auth") {
-                    Some(Json::Bool(true)) => Ok(()),
-                    _ => Err(refused("the master container refused the credentials")),
-                };
+            if self.is_closed() || self.losses.load(Ordering::SeqCst) != 0 {
+                return Err(failed(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "the connection was lost before the credentials were accepted",
+                ));
             }
             match self.wait(state, &deadline) {
                 Some(guard) => state = guard,
@@ -600,13 +649,10 @@ impl Inner {
                     log::warn!(
                         "the master container did not say whether it accepts the credentials"
                     );
-                    state = self.lock_state();
-                    break Ok(());
+                    return Ok(());
                 }
             }
-        };
-        state.answers.remove(id);
-        result
+        }
     }
 
     /// Hands a line to the writer thread. While the connection is down, the
@@ -614,7 +660,7 @@ impl Inner {
     fn write_or_queue(&self, line: String) -> Result<()> {
         let mut outbox = self.lock_outbox();
         if self.is_closed() {
-            return Err(FjageError::GatewayClosed);
+            return Err(self.ended(FjageError::GatewayClosed));
         }
         outbox.outgoing.push_back(Outgoing::Line(line));
         if outbox.stream.is_none() {
@@ -624,17 +670,19 @@ impl Inner {
         Ok(())
     }
 
-    fn watch(&self, change: impl FnOnce(&mut BTreeSet<String>) -> bool) -> bool {
+    /// Changes the watch list. Returns whether it changed, or `None` if the gateway is closed.
+    fn watch(&self, change: impl FnOnce(&mut BTreeSet<String>) -> bool) -> Option<bool> {
         let mut outbox = self.lock_outbox();
         if self.is_closed() {
-            return false;
+            return None;
         }
+        let changed = change(&mut outbox.subscriptions);
         // while the connection is down, signing on again sends the list
-        if change(&mut outbox.subscriptions) && outbox.stream.is_some() {
+        if changed && outbox.stream.is_some() {
             outbox.outgoing.push_back(Outgoing::Watch);
             self.outgoing_changed.notify_all();
         }
-        true
+        Some(changed)
     }
 
     /// The writer thread: the only place that writes to the connection, so
@@ -675,7 +723,7 @@ impl Inner {
                 outbox.trim(self.options.send_queue_size);
             }
         }
-        let stream = outbox.stream.take();
+        let stream = outbox.stream.clone();
         let mut waiting = std::mem::take(&mut outbox.sign_on);
         waiting.append(&mut outbox.outgoing);
         let lines: Vec<String> = waiting
@@ -688,7 +736,10 @@ impl Inner {
                 lines.iter().all(|line| write_line(&stream, line)) && write_line(&stream, SIGN_OFF);
             let _ = stream.shutdown(Shutdown::Both);
         }
-        self.lock_outbox().writer_running = false;
+        let mut outbox = self.lock_outbox();
+        outbox.stream = None;
+        outbox.writer_running = false;
+        drop(outbox);
         self.outgoing_changed.notify_all();
     }
 
@@ -746,7 +797,8 @@ impl Inner {
         }
         msg.sender = Some(AgentID::owned(&self.name, false, self));
         self.write_or_queue(format!(
-            r#"{{"action":"send","relay":true,"message":{}}}"#,
+            r#"{{"action":"send","relay":true,"id":{},"message":{}}}"#,
+            Json::String(msg.message_id.clone()),
             msg.to_json_text()
         ))
     }
@@ -754,7 +806,7 @@ impl Inner {
     pub(crate) fn send_or_log(self: &Arc<Self>, msg: GenericMessage) -> bool {
         match self.send(msg) {
             Ok(()) => true,
-            Err(FjageError::GatewayClosed) => false,
+            Err(FjageError::GatewayClosed | FjageError::AuthFailure(_)) => false,
             Err(e) => {
                 log::warn!("message not sent: {e}");
                 false
@@ -767,16 +819,43 @@ impl Inner {
         msg: GenericMessage,
         timeout: Timeout,
     ) -> Result<Option<T>> {
-        let message_id = msg.message_id.clone();
-        self.send(msg)?;
-        let fail_fast = self.options.fail_fast;
-        let Some(reply) = self.receive(
-            |m| m.in_reply_to.as_deref() == Some(message_id.as_str()),
-            timeout,
-            fail_fast,
-        )?
-        else {
-            return Ok(None);
+        let id = msg.message_id.clone();
+        let losses = self
+            .options
+            .fail_fast
+            .then(|| self.losses.load(Ordering::SeqCst));
+        let deadline = self.deadline(timeout);
+        self.lock_state().replies.insert(id.clone(), None);
+        let sent = self.send(msg);
+        let mut state = self.lock_state();
+        let answer = loop {
+            if let Err(e) = sent {
+                break Err(e);
+            }
+            if let Some(answer) = state.replies.get_mut(&id).and_then(Option::take) {
+                break Ok(Some(answer));
+            }
+            if let Err(e) = self.check_waiting(losses) {
+                break Err(e);
+            }
+            match self.wait(state, &deadline) {
+                Some(guard) => state = guard,
+                None => {
+                    state = self.lock_state();
+                    break Ok(None);
+                }
+            }
+        };
+        state.replies.remove(&id);
+        drop(state);
+        let reply = match answer? {
+            Some(Answer::Reply(reply)) => reply,
+            Some(Answer::Denied) => {
+                return Err(FjageError::AuthFailure(
+                    "the master container denied the request".into(),
+                ));
+            }
+            None => return Ok(None),
         };
         match T::decode(&reply) {
             Some(typed) => Ok(Some(typed)),
@@ -792,9 +871,7 @@ impl Inner {
         let matches = |m: &GenericMessage| {
             m.in_reply_to.as_deref() == Some(message_id) && T::accepts(m.class_name())
         };
-        Ok(self
-            .receive(matches, timeout, false)?
-            .and_then(|m| T::decode(&m)))
+        Ok(self.receive(matches, timeout)?.and_then(|m| T::decode(&m)))
     }
 
     /// Fails a waiting call if the gateway closed, or if the connection was
@@ -813,18 +890,24 @@ impl Inner {
         &self,
         matches: impl Fn(&GenericMessage) -> bool,
         timeout: Timeout,
-        fail_fast: bool,
     ) -> Result<Option<GenericMessage>> {
         if self.is_closed() {
-            return Err(FjageError::GatewayClosed);
+            return Err(self.ended(FjageError::GatewayClosed));
         }
-        let losses = fail_fast.then(|| self.losses.load(Ordering::SeqCst));
         let deadline = self.deadline(timeout);
         let mut state = self.lock_state();
+        let mut tested = 0;
         loop {
-            self.check_waiting(losses)?;
-            if let Some(index) = state.queue.iter().position(&matches) {
-                return Ok(state.queue.remove(index));
+            let untested = state
+                .queue
+                .partition_point(|(arrival, _)| *arrival <= tested);
+            let found = (untested..state.queue.len()).find(|&i| matches(&state.queue[i].1));
+            if let Some(index) = found {
+                return Ok(state.queue.remove(index).map(|(_, msg)| msg));
+            }
+            tested = state.arrivals;
+            if self.is_closed() {
+                return Err(self.closed_error());
             }
             match self.wait(state, &deadline) {
                 Some(guard) => state = guard,
@@ -857,17 +940,21 @@ impl Inner {
             if let Err(e) = written {
                 break Err(e);
             }
-            if let Err(e) = self.check_waiting(losses) {
-                break Err(e);
-            }
             if let Some(answer) = state.answers.get_mut(&id).and_then(Option::take) {
-                break if answer.get("auth") == Some(&Json::Bool(false)) {
+                break if answer.get("inResponseTo").and_then(Json::as_str) != Some(action) {
                     Err(FjageError::Protocol(format!(
-                        "the master container refused {action} for lack of authentication"
+                        "the answer to {action} is an answer to something else"
+                    )))
+                } else if answer.get("auth") == Some(&Json::Bool(false)) {
+                    Err(FjageError::AuthFailure(format!(
+                        "the master container denied {action}"
                     )))
                 } else {
                     Ok(answer)
                 };
+            }
+            if let Err(e) = self.check_waiting(losses) {
+                break Err(e);
             }
             match self.wait(state, &deadline) {
                 Some(guard) => state = guard,
@@ -942,7 +1029,7 @@ impl Inner {
     /// Reads lines until the connection ends. Returns false if the gateway
     /// must not connect again.
     fn read(self: &Arc<Self>, stream: TcpStream) -> bool {
-        let mut reader = BufReader::new(stream);
+        let mut reader = BufReader::with_capacity(READ_BUFFER, stream);
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -1003,21 +1090,41 @@ impl Inner {
             }
             Some(_) => {}
             None => {
-                if object.get("auth") == Some(&Json::Bool(false)) {
+                let denied = object.get("auth") == Some(&Json::Bool(false));
+                if let Json::String(id) = &id {
+                    let mut state = self.lock_state();
+                    if state.sign_on.as_deref() == Some(id.as_str()) {
+                        let accepted = object.get("auth") == Some(&Json::Bool(true));
+                        state.accepted = Some(accepted);
+                        drop(state);
+                        self.changed.notify_all();
+                        if !accepted {
+                            log::error!("the master container refused the credentials");
+                            self.close_as(CLOSED_BY_REFUSAL);
+                        }
+                        return accepted;
+                    }
+                    if let Some(slot) = state.answers.get_mut(id) {
+                        *slot = Some(object);
+                        self.changed.notify_all();
+                        return true;
+                    }
+                    if denied {
+                        if let Some(slot) = state.replies.get_mut(id) {
+                            *slot = Some(Answer::Denied);
+                            self.changed.notify_all();
+                            return true;
+                        }
+                    }
+                }
+                if denied {
                     log::error!(
-                        "the master container refused {} for lack of authentication",
+                        "the master container denied {}",
                         object
                             .get("inResponseTo")
                             .and_then(Json::as_str)
                             .unwrap_or("a request")
                     );
-                }
-                if let Json::String(id) = &id {
-                    let mut state = self.lock_state();
-                    if let Some(slot) = state.answers.get_mut(id) {
-                        *slot = Some(object);
-                        self.changed.notify_all();
-                    }
                 }
             }
         }
@@ -1045,11 +1152,22 @@ impl Inner {
         msg.sender = msg.sender.map(|a| a.with_owner(self));
         msg.recipient = msg.recipient.map(|a| a.with_owner(self));
         let mut state = self.lock_state();
+        let awaited = msg
+            .in_reply_to
+            .clone()
+            .filter(|id| matches!(state.replies.get(id), Some(None)));
+        if let Some(id) = awaited {
+            state.replies.insert(id, Some(Answer::Reply(msg)));
+            self.changed.notify_all();
+            return;
+        }
         if state.queue.len() >= self.options.queue_size {
             state.queue.pop_front();
             log::warn!("incoming queue is full, dropped the oldest message");
         }
-        state.queue.push_back(msg);
+        state.arrivals += 1;
+        let arrival = state.arrivals;
+        state.queue.push_back((arrival, msg));
         self.changed.notify_all();
     }
 }

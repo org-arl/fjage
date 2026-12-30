@@ -33,3 +33,13 @@ pub(crate) unsafe fn text<'a>(ptr: *const c_char) -> Option<&'a str> {
     }
     unsafe { CStr::from_ptr(ptr) }.to_str().ok()
 }
+
+/// Text from C: `Ok(None)` for a null pointer, and `Err` for text that is not UTF-8.
+pub(crate) unsafe fn checked_text<'a>(
+    ptr: *const c_char,
+) -> Result<Option<&'a str>, std::str::Utf8Error> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    unsafe { CStr::from_ptr(ptr) }.to_str().map(Some)
+}

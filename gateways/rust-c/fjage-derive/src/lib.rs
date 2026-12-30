@@ -1,7 +1,7 @@
 //! The `#[fjage::message]` and `#[fjage::enumeration]` attributes. Use them through the `fjage` crate.
 
 use proc_macro::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Expr, Fields, Ident, LitStr, Path, Token, parse_macro_input};
@@ -89,6 +89,11 @@ const COMMON: [&str; 6] = [
 ///
 /// A field `script_args` is sent as `scriptArgs`. A field can give another
 /// JSON name with `#[name("...")]`, and a starting value with `#[default(...)]`.
+///
+/// An array of numbers is sent in a packed form that Java reads only into a
+/// primitive array, such as `int[]`. A field that is a `List<Integer>` or a
+/// `Double[]` in Java must be tagged `#[list]`, which sends it as a plain
+/// JSON array. The tag is for `Vec<i32>`, `Vec<i64>`, `Vec<f32>` and `Vec<f64>`.
 #[proc_macro_attribute]
 pub fn message(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as Args);
@@ -132,10 +137,14 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
         }
         let mut json_name = camel_case(rust_name);
         let mut default: Option<Expr> = None;
+        let mut list = false;
         let mut kept = Vec::new();
         for attr in &field.attrs {
             if attr.path().is_ident("name") {
                 json_name = attr.parse_args::<LitStr>()?.value();
+            } else if attr.path().is_ident("list") {
+                attr.meta.require_path_only()?;
+                list = true;
             } else if attr.path().is_ident("default") {
                 default = Some(attr.parse_args()?);
             } else {
@@ -149,7 +158,13 @@ fn expand(args: Args, input: DeriveInput) -> syn::Result<proc_macro2::TokenStrea
             None => quote! { #ident: ::core::default::Default::default() },
         });
         json_names.push(json_name.clone());
-        encoders.push(quote! { msg.set(#json_name, ::core::clone::Clone::clone(&self.#ident)); });
+        encoders.push(if list {
+            quote_spanned! { ty.span() =>
+                msg.set(#json_name, <#ty as ::fjage::__private::ListField>::to_list(&self.#ident));
+            }
+        } else {
+            quote! { msg.set(#json_name, ::core::clone::Clone::clone(&self.#ident)); }
+        });
         decoders.push(quote! {
             let found = match msg.get(#json_name) {
                 ::core::option::Option::Some(value) => {

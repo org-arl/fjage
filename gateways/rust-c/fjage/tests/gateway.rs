@@ -857,14 +857,318 @@ fn refused_credentials_fail_the_connection() {
 }
 
 #[test]
-fn a_query_refused_for_lack_of_authentication_is_an_error() {
+fn a_dropped_connection_before_the_verdict_fails_the_connection() {
+    let master = Master::new();
+    let port = master.port();
+    let opening =
+        std::thread::spawn(move || Gateway::with_options("127.0.0.1", port, with_credentials()));
+    let mut peer = master.accept();
+    peer.read();
+    drop(peer);
+    assert!(matches!(
+        opening.join().unwrap(),
+        Err(FjageError::ConnectionFailed(e)) if e.kind() == std::io::ErrorKind::ConnectionAborted
+    ));
+}
+
+/// Connects a gateway that presents credentials, which the master accepts.
+fn connect_with_credentials(master: &Master) -> (Gateway, Peer) {
+    let port = master.port();
+    let options = Options {
+        credentials: Some("secret".into()),
+        ..quick()
+    };
+    let opening = std::thread::spawn(move || Gateway::with_options("127.0.0.1", port, options));
+    let mut peer = master.accept();
+    let auth = peer.read();
+    peer.write(json!({"id": auth["id"], "inResponseTo": "auth", "auth": true}));
+    peer.read();
+    (opening.join().unwrap().unwrap(), peer)
+}
+
+#[test]
+fn credentials_refused_on_reconnecting_close_the_gateway() {
+    let master = Master::new();
+    let (gw, peer) = connect_with_credentials(&master);
+    let gw = Arc::new(gw);
+    let waiting = {
+        let gw = gw.clone();
+        std::thread::spawn(move || gw.receive(5000))
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    drop(peer);
+    let mut peer = master.accept();
+    let auth = peer.read();
+    assert_eq!(auth["creds"], "secret");
+    peer.write(json!({"id": auth["id"], "inResponseTo": "auth", "auth": false}));
+
+    assert!(matches!(
+        waiting.join().unwrap(),
+        Err(FjageError::AuthFailure(_))
+    ));
+    assert!(matches!(gw.agents(), Err(FjageError::AuthFailure(_))));
+    assert!(matches!(gw.receive(0), Err(FjageError::AuthFailure(_))));
+    let shell = gw.agent("shell");
+    assert!(matches!(
+        shell.request::<GenericMessage>(&GenericMessage::default(), 100),
+        Err(FjageError::AuthFailure(_))
+    ));
+    assert!(matches!(
+        shell.get::<i32>("x"),
+        Err(FjageError::AuthFailure(_))
+    ));
+    assert!(!shell.send(&GenericMessage::default()));
+    assert!((0..4).any(|_| peer.is_closed()));
+}
+
+#[test]
+fn a_denied_query_is_an_error() {
     let master = Master::new();
     let (gw, mut peer, _) = master.connect(Options::default());
     let asking = std::thread::spawn(move || (gw.agents(), gw));
     let query = peer.read();
     peer.write(json!({"id": query["id"], "inResponseTo": "agents", "auth": false}));
     let (answer, _gw) = asking.join().unwrap();
+    assert!(matches!(answer, Err(FjageError::AuthFailure(_))));
+}
+
+#[test]
+fn a_denied_request_fails_at_once() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    let asking = std::thread::spawn(move || {
+        let start = Instant::now();
+        let reply = gw
+            .agent("shell")
+            .request::<GenericMessage>(&GenericMessage::default(), 5000);
+        (reply, start.elapsed(), gw)
+    });
+    let request = peer.read();
+    assert_eq!(request["id"], request["message"]["data"]["msgID"]);
+    peer.write(json!({"id": request["id"], "inResponseTo": "send", "auth": false}));
+    let (reply, waited, _gw) = asking.join().unwrap();
+    assert!(matches!(reply, Err(FjageError::AuthFailure(_))));
+    assert!(waited < Duration::from_secs(2));
+}
+
+#[test]
+fn an_answer_to_another_query_is_an_error() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    let asking = std::thread::spawn(move || (gw.agents(), gw));
+    let query = peer.read();
+    peer.write(json!({"id": query["id"], "inResponseTo": "services", "services": []}));
+    let (answer, _gw) = asking.join().unwrap();
     assert!(matches!(answer, Err(FjageError::Protocol(_))));
+}
+
+#[test]
+fn a_request_gets_its_reply_ahead_of_a_waiting_receive() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    let gw = Arc::new(gw);
+    let receiving = {
+        let gw = gw.clone();
+        std::thread::spawn(move || gw.receive(2000))
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    let requesting = {
+        let gw = gw.clone();
+        std::thread::spawn(move || {
+            gw.agent("a")
+                .request::<GenericMessage>(&GenericMessage::default(), 2000)
+        })
+    };
+    let request = peer.read();
+    let id = request["message"]["data"]["msgID"].clone();
+    peer.deliver("X", json!({"msgID": "first", "inReplyTo": id}));
+    peer.deliver("X", json!({"msgID": "second", "inReplyTo": id}));
+    assert_eq!(
+        requesting.join().unwrap().unwrap().unwrap().message_id,
+        "first"
+    );
+    assert_eq!(
+        receiving.join().unwrap().unwrap().unwrap().message_id,
+        "second"
+    );
+}
+
+#[test]
+fn a_reply_that_arrived_before_the_connection_was_lost_is_returned() {
+    let master = Master::new();
+    for _ in 0..20 {
+        let (gw, mut peer, _) = master.connect(Options {
+            fail_fast: true,
+            reconnect: false,
+            ..quick()
+        });
+        let requesting = std::thread::spawn(move || {
+            gw.agent("a")
+                .request::<GenericMessage>(&GenericMessage::default(), 5000)
+        });
+        let request = peer.read();
+        peer.deliver(
+            "X",
+            json!({"msgID": "reply", "inReplyTo": request["message"]["data"]["msgID"]}),
+        );
+        drop(peer);
+        assert_eq!(
+            requesting.join().unwrap().unwrap().unwrap().message_id,
+            "reply"
+        );
+    }
+}
+
+#[test]
+fn a_request_that_was_sent_reports_a_connection_lost_for_good() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options {
+        reconnect: false,
+        ..quick()
+    });
+    let requesting = std::thread::spawn(move || {
+        gw.agent("a")
+            .request::<GenericMessage>(&GenericMessage::default(), 5000)
+    });
+    peer.read();
+    drop(peer);
+    assert!(matches!(
+        requesting.join().unwrap(),
+        Err(FjageError::ConnectionLost)
+    ));
+}
+
+#[test]
+fn a_filter_sees_each_message_once() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    peer.deliver("X", json!({"msgID": "a"}));
+    peer.deliver("X", json!({"msgID": "b"}));
+    while gw.receive_by_type::<GetFileRsp>(50).unwrap().is_some() {}
+    std::thread::sleep(Duration::from_millis(100));
+    let seen = std::sync::Mutex::new(Vec::new());
+    let found = std::thread::scope(|scope| {
+        let receiving = scope.spawn(|| {
+            gw.receive_if(
+                |m: &GenericMessage| {
+                    seen.lock().unwrap().push(m.message_id.clone());
+                    m.message_id == "d"
+                },
+                5000,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        peer.deliver("X", json!({"msgID": "c"}));
+        std::thread::sleep(Duration::from_millis(100));
+        peer.deliver("X", json!({"msgID": "d"}));
+        receiving.join().unwrap()
+    });
+    assert_eq!(found.unwrap().unwrap().message_id, "d");
+    assert_eq!(*seen.lock().unwrap(), ["a", "b", "c", "d"]);
+    assert_eq!(gw.receive(0).unwrap().unwrap().message_id, "a");
+}
+
+#[test]
+fn an_agent_id_that_is_not_from_a_gateway_cannot_reach_an_agent() {
+    let nobody = AgentID::new("nobody");
+    assert!(!nobody.send(&GenericMessage::default()));
+    assert!(matches!(
+        nobody.request::<GenericMessage>(&GenericMessage::default(), 100),
+        Ok(None)
+    ));
+    assert!(matches!(
+        nobody.get::<i32>("x"),
+        Err(FjageError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        nobody.set("x", 1),
+        Err(FjageError::InvalidArgument(_))
+    ));
+
+    let master = Master::new();
+    let (gw, _peer, _) = master.connect(Options::default());
+    let agent = gw.agent("a");
+    drop(gw);
+    assert!(matches!(
+        agent.request::<GenericMessage>(&GenericMessage::default(), 100),
+        Err(FjageError::GatewayClosed)
+    ));
+}
+
+#[test]
+fn a_parameter_cannot_be_set_to_a_number_that_is_not_finite() {
+    let master = Master::new();
+    let (gw, _peer, _) = master.connect(Options::default());
+    let agent = gw.agent("a");
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            agent.set("gain", value),
+            Err(FjageError::InvalidArgument(_))
+        ));
+    }
+}
+
+#[test]
+fn unsubscribe_reports_whether_there_was_a_subscription() {
+    let master = Master::new();
+    let (gw, _peer, _) = master.connect(Options::default());
+    let news = gw.topic("news");
+    assert!(!gw.unsubscribe(&news));
+    assert!(gw.subscribe(&news));
+    assert!(gw.unsubscribe(&news));
+    assert!(!gw.unsubscribe(&news));
+    gw.close();
+    assert!(!gw.subscribe(&news));
+    assert!(!gw.unsubscribe(&news));
+}
+
+#[fjage::message("com.example.RouteNtf", perf = Inform)]
+struct RouteNtf {
+    #[list]
+    hops: Option<Vec<i32>>,
+    #[list]
+    times: Vec<i64>,
+    #[list]
+    #[name("gains")]
+    gain: Vec<f32>,
+    #[list]
+    location: Option<Vec<f64>>,
+    #[list]
+    empty: Vec<f64>,
+    packed: Vec<i32>,
+}
+
+#[test]
+fn a_list_field_is_sent_as_a_plain_array_and_read_in_both_forms() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options::default());
+    let ntf = RouteNtf {
+        hops: Some(vec![1, 2, 3]),
+        times: vec![i64::MAX],
+        gain: vec![0.5, f32::NAN],
+        location: Some(vec![1.25, -2.5]),
+        packed: vec![1, 2],
+        ..Default::default()
+    };
+    assert!(gw.agent("a").send(&ntf));
+    let sent = peer.read()["message"]["data"].clone();
+    assert_eq!(sent["hops"], json!([1, 2, 3]));
+    assert_eq!(sent["times"], json!([i64::MAX]));
+    assert_eq!(sent["gains"], json!([0.5, null]));
+    assert_eq!(sent["location"], json!([1.25, -2.5]));
+    assert_eq!(sent["empty"], json!([]));
+    assert_eq!(sent["packed"]["clazz"], "[I");
+
+    assert!(gw.agent("a").send(&RouteNtf::default()));
+    assert!(peer.read()["message"]["data"].get("hops").is_none());
+
+    peer.deliver(
+        "com.example.RouteNtf",
+        json!({"hops": {"clazz": "[I", "data": "AQAAAAIAAAA="}, "location": [1.5, 2.5]}),
+    );
+    let back: RouteNtf = gw.receive_by_type(2000).unwrap().unwrap();
+    assert_eq!(back.hops, Some(vec![1, 2]));
+    assert_eq!(back.location, Some(vec![1.5, 2.5]));
 }
 
 #[test]
@@ -972,6 +1276,9 @@ fn close_gives_up_on_a_master_that_stops_reading() {
     let start = Instant::now();
     gw.close();
     assert!(start.elapsed() < Duration::from_secs(2));
+    let start = Instant::now();
+    gw.close();
+    assert!(start.elapsed() < Duration::from_millis(100));
 }
 
 #[test]
