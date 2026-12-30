@@ -160,6 +160,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must default timeout to 1000 milliseconds if not specified.
 - The default timeout may be configurable at the gateway level.
 - Must return `null` if no response arrives within the timeout.
+- Must get the response to its message, even if a pending `receive()` also matches it.
 - Must throw the language's invalid-argument error, without sending a request, if the message has no recipient.
 - Must throw `GatewayClosedError` if the gateway is closed. If the gateway closes while waiting, must throw the error for the cause of the close, as described in [Connection state](#connection-state).
 - May throw `ConnectionLostError` if the connection is lost while waiting and fail-fast on disconnect is enabled.
