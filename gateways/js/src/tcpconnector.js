@@ -135,12 +135,15 @@ class TCPConnector {
   /**
   * Write a string to the connector, or queue it until the connection opens
   * @param {string} s - string to be written out of the connector to the master
-  * @return {boolean} - false if the connector is closed, true otherwise
+  * @param {boolean} [queue=true] - queue the string if there is no connection, instead of dropping it
+  * @return {boolean} - true if the string was written or queued
   */
-  write(s){
+  write(s, queue=true){
     if (this._closed) return false;
-    if (this.sock && this.sock.readyState == SOCKET_OPEN && !this._holdWrites) this.sock.send(s+'\n');
-    else _queueWrite(this.pendingOnOpen, s);
+    const open = this.sock && this.sock.readyState == SOCKET_OPEN;
+    if (open && !this._holdWrites) this.sock.send(s+'\n');
+    else if (open || queue) _queueWrite(this.pendingOnOpen, s);
+    else return false;
     return true;
   }
 

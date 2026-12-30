@@ -316,13 +316,14 @@ export class Gateway {
   * fjage level actions that do not require a response, such as alive, wantMessages, etc.
   * @private
   * @param {JSONMessage} msg - JSONMessage to be sent to the master container
+  * @param {boolean} [queue=true] - queue the message if there is no connection, instead of dropping it
   * @returns {boolean} - true if the message was written or queued
   */
-  _msgTx(msg) {
+  _msgTx(msg, queue=true) {
     const s = msg.toJSON();
     if(this.debug) console.log('> '+s);
     this._sendEvent('tx', s);
-    return this.connector.write(s);
+    return this.connector.write(s, queue);
   }
 
   /**
@@ -448,7 +449,7 @@ export class Gateway {
     let watch = Object.keys(this._subscriptions);
     watch.push(this.aid.toJSON());
     const jsonMsg = JSONMessage.createWantsMessagesFor(watch.map(id => AgentID.fromJSON(id)));
-    this._msgTx(jsonMsg);
+    this._msgTx(jsonMsg, false);
   }
 
   /**
@@ -619,6 +620,7 @@ export class Gateway {
   */
   async canLocateAgent(agentID, timeout=this._directoryTimeout) {
     const name = agentID instanceof AgentID ? agentID.toJSON() : agentID;
+    if (!name || typeof name != 'string') throw new TypeError('agentID must be an AgentID or a non-empty string');
     const agents = await this.agents(timeout);
     return agents.some(aid => aid.toJSON() === name);
   }
@@ -658,7 +660,9 @@ export class Gateway {
   async agentsForService(service, timeout=this._directoryTimeout) {
     let jsonMsg = JSONMessage.createAgentsForService(service);
     let rsp = await this._msgTxRx(jsonMsg, timeout);
-    return rsp.agentIDs || [];
+    const agentIDs = rsp.agentIDs ?? [];
+    if (!Array.isArray(agentIDs)) throw new ProtocolError('Response has no list of agents');
+    return agentIDs;
   }
 
   /**

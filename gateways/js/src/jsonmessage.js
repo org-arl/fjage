@@ -73,7 +73,7 @@ export class JSONMessage {
         const parsed = JSON.parse(jsonString, _decodeBase64);
         if (parsed.message) parsed.message = Message.fromJSON(parsed.message);
         if (parsed.agentID) parsed.agentID = AgentID.fromJSON(parsed.agentID, owner);
-        if (parsed.agentIDs) parsed.agentIDs = parsed.agentIDs.map(id => AgentID.fromJSON(id, owner));
+        if (Array.isArray(parsed.agentIDs)) parsed.agentIDs = parsed.agentIDs.map(id => AgentID.fromJSON(id, owner));
         Object.assign(this, parsed);
       } catch (e) {
         throw new Error('Invalid JSON string: ' + e.message, { cause: e });

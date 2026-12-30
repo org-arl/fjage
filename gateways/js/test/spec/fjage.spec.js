@@ -506,6 +506,19 @@ describe('Gateway lifecycle', function () {
     const sent = socket.send.calls.allArgs().map(args => JSON.parse(args[0]));
     expect(sent.length).toBe(1);
     expect(sent[0].agentIDs).toEqual(['#t2', gw.aid.toJSON()]);
+    // the gateway does not know yet that the connection is lost
+    socket.readyState = closed;
+    gw.subscribe(gw.topic('t3'));
+    disconnect();
+    gw.subscribe(gw.topic('t4'));
+    gw.addConnListener(connected => { if (connected) gw.subscribe(gw.topic('t5')); });
+    jasmine.clock().tick(100);
+    socket.send.calls.reset();
+    openConnection();
+    expect(socket.send.calls.allArgs().map(args => JSON.parse(args[0]).agentIDs)).toEqual([
+      ['#t2', '#t3', '#t4', gw.aid.toJSON()],
+      ['#t2', '#t3', '#t4', '#t5', gw.aid.toJSON()]
+    ]);
   });
 
   it('should reject with a timeout error when a queued directory query gets no response', async function () {
@@ -649,6 +662,9 @@ describe('Gateway lifecycle', function () {
       gw._onMsgRx(JSON.stringify({ id: query.id, inResponseTo: 'agents', agentIDs: ['S', 'shell'] }));
       expect(await result).toBe(expected);
     }
+    socket.send.calls.reset();
+    for (const arg of [undefined, '', {}]) await expectAsync(gw.canLocateAgent(arg)).toBeRejectedWithError(TypeError);
+    expect(sentMessages()).toEqual([]);
     spyOn(gw, 'canLocateAgent').and.resolveTo(true);
     expect(await gw.containsAgent('S', 500)).toBeTrue();
     expect(gw.canLocateAgent).toHaveBeenCalledOnceWith('S', 500);
@@ -1215,6 +1231,8 @@ describe('An AgentID', function () {
     spyOn(gw, 'request');
     await expectAsync(gw.agent('S').set(null, 1)).toBeRejectedWithError(TypeError);
     await expectAsync(gw.agent('S').set(['a', 'b'], [1])).toBeRejectedWithError(TypeError);
+    await expectAsync(gw.agent('S').set([null, 'b'], [1, 2])).toBeRejectedWithError(TypeError);
+    await expectAsync(gw.agent('S').get(['a', ''])).toBeRejectedWithError(TypeError);
     expect(gw.request).not.toHaveBeenCalled();
   });
 
@@ -1241,6 +1259,7 @@ describe('An AgentID', function () {
       expect(await aid.get('nil')).toBeNull();
       expect(await aid.get(['x', 'other', 'y'])).toEqual([7, 5, undefined]);
       await expectAsync(aid.get('q.x')).toBeRejectedWithError(ParameterUnavailableError);
+      await expectAsync(aid.get('a.p.x')).toBeRejectedWithError(ParameterUnavailableError);
       await expectAsync(aid.get('y')).toBeRejectedWithError(ParameterUnavailableError);
       await expectAsync(aid.set('y', 1)).toBeRejectedWithError(ParameterUnavailableError);
       respond({ param: 'x', value: 0 });

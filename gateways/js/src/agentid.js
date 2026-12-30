@@ -8,7 +8,7 @@ const DEFAULT_TIMEOUT = 1000; // Default timeout for non-owned AgentIDs
 
 
 /**
-* Finds the key for a parameter. Names match with or without their qualifier.
+* Finds the key for a parameter. Names match with or without their qualifier, but not with a different one.
 *
 * @private
 * @param {Object.<string, *>} values - parameter values by name
@@ -17,7 +17,19 @@ const DEFAULT_TIMEOUT = 1000; // Default timeout for non-owned AgentIDs
 */
 function _findParam(values, name) {
   if (Object.hasOwn(values, name)) return name;
-  return Object.keys(values).find(k => k.endsWith('.' + name) || name.endsWith('.' + k));
+  const short = n => n.slice(n.lastIndexOf('.') + 1);
+  return Object.keys(values).find(k => k.includes('.') != name.includes('.') && short(k) == short(name));
+}
+
+/**
+* Checks parameter names before anything is sent.
+*
+* @private
+* @param {string|string[]} params - parameter name(s)
+*/
+function _checkNames(params) {
+  const names = Array.isArray(params) ? params : [params];
+  if (!names.every(p => p && typeof p == 'string')) throw new TypeError('Parameter names must be non-empty strings');
 }
 
 /**
@@ -132,9 +144,10 @@ export class AgentID {
   * by the agent. It rejects with FjageTimeoutError if there is no response, ParameterUnavailableError if the response
   * does not contain the parameter, and ProtocolError if the response is not a ParameterRsp. It also rejects if this AgentID has no owner. For an array of parameters,
   * the ones that are not available are undefined, and the promise rejects only if none of them are available.
+  * A timeout does not cancel the request, so the agent may still set the parameter later.
   */
   async set (params, values, index=-1, timeout=this._timeout) {
-    if (!params) throw new TypeError('Parameter name must be specified');
+    _checkNames(params);
     let msg = new ParameterReq();
     if (Array.isArray(params)){
       if (params.length != values.length) throw new TypeError(`Parameters and values arrays must have the same length: ${params.length} != ${values.length}`);
@@ -154,7 +167,7 @@ export class AgentID {
       msg.param = params;
       msg.value = values;
     }
-    return this._requestParams(msg, params, index, timeout, `Unable to set ${this.name}.${params} to ${values}`);
+    return this._requestParams(msg, params, index, timeout, `Unable to set ${this.name}.${params}`);
   }
 
   /**
@@ -169,6 +182,7 @@ export class AgentID {
   async get(params, index=-1, timeout=this._timeout) {
     let msg = new ParameterReq();
     if (params){
+      _checkNames(params);
       if (Array.isArray(params)) {
         const clonedParams = params.slice(); // Clone the array to avoid side effects
         msg.param = clonedParams.shift();
