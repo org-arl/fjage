@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import logging
 import keyword
+import numbers
 import sys
 from typing import Callable, ClassVar, Iterable, Optional, Any, Dict, TYPE_CHECKING, get_type_hints
 
@@ -18,6 +19,7 @@ logger.addHandler(logging.NullHandler())
 
 _MESSAGE_REGISTRY: Dict[str, type["Message"]] = {}
 _NUMPY_AVAILABLE:bool = False
+_COMPLEX_TYPES: tuple[type, ...] = (complex,)
 
 # Attempt to import numpy for array handling
 # If numpy is not available, we don't need to
@@ -25,6 +27,7 @@ _NUMPY_AVAILABLE:bool = False
 try:
     import numpy # type: ignore[import-not-found]
     _NUMPY_AVAILABLE = True
+    _COMPLEX_TYPES = (complex, numpy.complexfloating)
 
     def _serialize_numpy_array(value: numpy.ndarray, key: str, props: Dict):
         """Convert a numpy array to a JSON-serializable dict, mark complex arrays."""
@@ -35,6 +38,11 @@ try:
 
 except ImportError:
     _NUMPY_AVAILABLE = False
+
+def _is_complex_list(value: Any) -> bool:
+    """Check for a list of numbers of which at least one is complex."""
+    return (isinstance(value, (list, tuple)) and any(isinstance(v, _COMPLEX_TYPES) for v in value)
+            and all(isinstance(v, numbers.Number) for v in value))
 
 def _normalize_field_name(name: str) -> str:
     """
@@ -163,6 +171,9 @@ class Message:
                 props[wire_key] = value.to_json()
             elif _NUMPY_AVAILABLE is True and isinstance(value, numpy.ndarray):
                 props[wire_key] = _serialize_numpy_array(value, wire_key, props)
+            elif _is_complex_list(value):
+                props[f"{wire_key}__isComplex"] = True
+                props[wire_key] = [float(x) for v in value for x in (v.real, v.imag)]
             else:
                 props[wire_key] = value
         return {"clazz": self.__clazz__, "data": props}

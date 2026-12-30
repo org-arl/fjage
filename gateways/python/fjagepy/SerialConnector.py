@@ -16,12 +16,12 @@ class SerialConnector(Connector):
     Requires the optional `pyserial` dependency (`pip install fjagepy[serial]`).
     """
 
-    def __init__(self, devname: str, baud: int = 9600, reconnect_delay: float = 5) -> None:
+    def __init__(self, devname: str, baud: int = 9600, reconnect_delay: float = 1) -> None:
         """
         Args:
             devname : serial device name (e.g. '/dev/ttyUSB0'), or a pyserial URL (e.g. 'loop://').
             baud : baud rate. Defaults to 9600.
-            reconnect_delay : seconds to wait before reconnecting, or -1 to disable reconnection. Defaults to 5.
+            reconnect_delay : seconds to wait before reconnecting, or -1 to disable reconnection. Defaults to 1.
         """
         if not isinstance(devname, str) or not devname.strip():
             raise ValueError("devname must be a non-empty string")
@@ -75,12 +75,13 @@ class SerialConnector(Connector):
 
             self._connected = False
             self._cleanup_port()
+            thread = self._read_thread
 
-            # Wait for read thread to finish
-            if self._read_thread and self._read_thread.is_alive():
-                self._read_thread.join(timeout=2.0)
-
-            logger.debug("Disconnected")
+        # Wait for the read thread to finish, unless called from its receive callback. This is
+        # done outside the lock, since the callback may be waiting for it to send().
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        logger.debug("Disconnected")
         self._notify_connection(False)
 
     def is_connected(self) -> bool:

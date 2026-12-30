@@ -3,9 +3,11 @@ from __future__ import annotations
 import logging
 from typing import Optional, Any, TYPE_CHECKING
 
+from .Errors import FjageError, FjageTimeoutError, ParameterUnavailableError, ProtocolError
+
 if TYPE_CHECKING:
     from .Gateway import Gateway
-    from .Message import Message
+    from .Message import Message, ParameterReq, ParameterRsp
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -13,8 +15,20 @@ logger.addHandler(logging.NullHandler())
 # Default timeout for non-owned AgentIDs (in milliseconds)
 DEFAULT_TIMEOUT = 1000
 
-#   - Accessing unknown attributes performs a remote parameter GET; returns `None` if not found.
-#   - Assigning unknown attributes performs a remote parameter SET.
+_FIELDS = ('name', 'owner', 'topic', 'index', '_timeout')
+
+def _reported_params(rsp: ParameterRsp) -> dict[str, Any]:
+    """Combine the first parameter, in rsp.param and rsp.value, with the others, in rsp.values."""
+    params: dict[str, Any] = {}
+    param = getattr(rsp, 'param', None)
+    if param is not None:
+        params[param] = getattr(rsp, 'value', None)  # the container may leave out a null value
+    params.update(getattr(rsp, 'values', None) or {})
+    return params
+
+#   - Accessing unknown attributes performs a remote parameter GET; returns `None` on any failure.
+#   - Assigning unknown attributes performs a remote parameter SET, ignoring any failure.
+#   - Names starting with `_` are never parameters, so Python and IPython can probe for their hooks.
 #   - Using `aid[index]` selects indexed parameters.
 class AgentID:
     """
@@ -27,6 +41,9 @@ class AgentID:
     you can use `value = aid.param`. To set the value of the parameter, you can use `aid.param = value`.
     If the parameter is indexed, you can use `aid[index].param` to refer to the indexed parameter.
     For example, `aid[1].param` refers to the first indexed parameter "param" of the agent.
+
+    The dot notation gives `None` if the parameter cannot be read, and ignores failures to set it.
+    Use `get()` and `set()` to have failures raised as errors.
 
     Args:
         name : name of the agent
@@ -59,22 +76,21 @@ class AgentID:
         """
         return self.topic
 
-    def send(self, msg:Message) -> None:
+    def send(self, msg: Message) -> bool:
         """Sends a message to the agent represented by this id.
 
         Args:
             msg: message to send
 
-        Raises:
-            RuntimeError: if this AgentID has no owner (unowned AgentID cannot send messages)
+        Returns:
+            bool: result of the gateway's send(), or False if this AgentID has no owner
         """
+        if self.owner is None:
+            return False
         msg.recipient = self
-        if self.owner:
-            self.owner.send(msg)
-        else:
-            raise RuntimeError('Unowned AgentID cannot send messages')
+        return self.owner.send(msg)
 
-    def request(self, msg:Message, timeout: Optional[int] = None) -> Optional[Message]:
+    def request(self, msg: Message, timeout: Optional[int] = None) -> Optional[Message]:
         """Sends a request to the agent represented by this id and waits for a response.
 
         Args:
@@ -82,45 +98,94 @@ class AgentID:
             timeout (int, optional): timeout in milliseconds. Defaults to owner's timeout.
 
         Returns:
-            Response message
+            Response message, or None on timeout or if this AgentID has no owner
 
         Raises:
-            RuntimeError: if this AgentID has no owner (unowned AgentID cannot send messages)
+            FjageError: as for :py:meth:`Gateway.request`
         """
-        if timeout is None:
-            timeout = self._timeout
+        if self.owner is None:
+            return None
         msg.recipient = self
-        if self.owner:
-            return self.owner.request(msg, timeout)
-        else:
-            raise RuntimeError('Unowned AgentID cannot send messages')
+        return self.owner.request(msg, self._timeout if timeout is None else timeout)
 
-    def get(self, index: Optional[int] = -1) -> dict[str, Any]:
-        """Gets the values of all parameters on the agent.
+    def get(self, name: Optional[str] = None, index: Optional[int] = None, timeout: Optional[int] = None) -> Any:
+        """Gets the value of a parameter of the agent, or of all its parameters.
 
         Args:
-            index : index for indexed parameters. Defaults to -1 (no index).
+            name : name of the parameter, with or without its qualifier. Defaults to None, for all parameters.
+            index : index for indexed parameters. Defaults to the index of this AgentID, which is -1 (no index)
+                unless selected with `aid[index]`.
+            timeout : timeout in milliseconds. Defaults to owner's timeout.
 
         Returns:
-            dict: dictionary of all parameters and their values
+            value of the parameter, or a dictionary of all parameters and their values if no name is given
 
         Raises:
-            RuntimeError: if this AgentID has no owner (unowned AgentID cannot get parameters)
+            ParameterUnavailableError: if the response does not contain the parameter
+            FjageTimeoutError: if the agent does not respond in time
+            ProtocolError: if the response is not a ParameterRsp
+            RuntimeError: if this AgentID has no owner
         """
+        req = self._parameter_req(index)
+        if name is None:
+            return _reported_params(self._request_params(req, timeout))
+        self._check_name(name)
+        return self._reported_value(name, self._request_params(req.get(name), timeout))
+
+    def set(self, name: str, value: Any, index: Optional[int] = None, timeout: Optional[int] = None) -> Any:
+        """Sets the value of a parameter of the agent.
+
+        Args:
+            name : name of the parameter, with or without its qualifier
+            value : value to set. None does not change the parameter, as the agent takes it as a request to get it.
+            index : index for indexed parameters. Defaults to the index of this AgentID, which is -1 (no index)
+                unless selected with `aid[index]`.
+            timeout : timeout in milliseconds. Defaults to owner's timeout.
+
+        Returns:
+            value reported by the agent, which may differ from the value requested
+
+        Raises:
+            ValueError: if name is not a non-empty string
+            ParameterUnavailableError: if the response does not contain the parameter
+            FjageTimeoutError: if the agent does not respond in time
+            ProtocolError: if the response is not a ParameterRsp
+            RuntimeError: if this AgentID has no owner
+        """
+        self._check_name(name)
+        return self._reported_value(name, self._request_params(self._parameter_req(index).set(name, value), timeout))
+
+    @staticmethod
+    def _check_name(name: Any) -> None:
+        if isinstance(name, int):
+            raise ValueError("parameter name must be a string. To give only an index, use index=...")
+        if not isinstance(name, str) or not name:
+            raise ValueError("parameter name must be a non-empty string")
+
+    def _parameter_req(self, index: Optional[int]) -> ParameterReq:
         from .Message import ParameterReq
+        return ParameterReq(index=self.index if index is None else index)
 
-        rsp = self.request(ParameterReq(index=index))
-        if rsp is None or 'param' not in rsp.__dict__ or 'value' not in rsp.__dict__:
-            return {}
+    def _request_params(self, req: ParameterReq, timeout: Optional[int] = None) -> ParameterRsp:
+        from .Message import ParameterRsp
+        if self.owner is None:
+            raise RuntimeError('Unowned AgentID cannot access parameters')
+        rsp = self.request(req, timeout)
+        if rsp is None:
+            raise FjageTimeoutError(f"No response from {self.name} to a parameter request")
+        if not isinstance(rsp, ParameterRsp):
+            raise ProtocolError(f"Expected a ParameterRsp from {self.name}, but got {rsp}")
+        return rsp
 
-        # the first parameter is in rsp.param and rsp.value and the others are in the dict rsp.values,
-        # we combine them into a single dictionary
-        params = {}
-        if 'param' in rsp.__dict__ and 'value' in rsp.__dict__:
-            params[rsp.param] = rsp.value
-        if 'values' in rsp.__dict__ and isinstance(rsp.values, dict):
-            params.update(rsp.values)
-        return params
+    def _reported_value(self, name: str, rsp: ParameterRsp) -> Any:
+        params = _reported_params(rsp)
+        if name in params:
+            return params[name]
+        for key, value in params.items():
+            # names match with or without a qualifier, but not with a different one
+            if ('.' in name) != ('.' in key) and name.rsplit('.', 1)[-1] == key.rsplit('.', 1)[-1]:
+                return value
+        raise ParameterUnavailableError(f"Parameter {name} is not available on {self.name}")
 
     def to_json(self) -> str:
         """Gets a JSON string representation of the agent id.
@@ -181,19 +246,15 @@ class AgentID:
             return
 
         # Print a Java style Agent information
-        from .Message import ParameterReq
-        rsp = self.request(ParameterReq(index=self.index))
-        if rsp is None or 'param' not in rsp.__dict__ or 'value' not in rsp.__dict__:
+        try:
+            rsp = self._request_params(self._parameter_req(None))
+        except FjageError:
             p.text(str(self) if not cycle else '...')
             return
-
-        # the first parameter is in rsp.param and rsp.value and the others are in the dict rsp.values,
-        # we combine them into a single dictionary
-        params = {}
-        if 'param' in rsp.__dict__ and 'value' in rsp.__dict__:
-            params[rsp.param] = rsp.value
-        if 'values' in rsp.__dict__ and isinstance(rsp.values, dict):
-            params.update(rsp.values)
+        params = _reported_params(rsp)
+        if not params:
+            p.text(str(self) if not cycle else '...')
+            return
 
         if 'title' in params:
             p.text('<<< ' + str(params['title']) + ' >>>\n')
@@ -246,24 +307,26 @@ class AgentID:
         return new_aid
 
     # Magic methods to support dynamic parameter access using dot notation
-    def __getattr__(self, param: str) -> None | Any:
-        if param in ['name', 'owner', 'topic', 'index', '_timeout'] or param.startswith('_ipython'):
-            return self.__dict__[param]
-
-        from .Message import ParameterReq
-
-        rsp = self.request(ParameterReq(index=self.index).get(param))
-        if rsp is None or 'param' not in rsp.__dict__ or 'value' not in rsp.__dict__:
+    def __getattr__(self, param: str) -> Any:
+        if param.startswith('_') or param in _FIELDS:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{param}'")
+        if self.owner is None:
             return None
-        return rsp.__dict__.get('value', None)
+        try:
+            return self.get(param)
+        except FjageError as e:
+            logger.debug(f"Unable to get {param}: {e}")
+            return None
 
-    def __setattr__(self, param : str, value : Any) -> Any | None:
-        if param in ['name', 'owner', 'topic', 'index', '_timeout']:
+    def __setattr__(self, param: str, value: Any) -> None:
+        if param in _FIELDS:
             self.__dict__[param] = value
-            return value
-
-        from .Message import ParameterReq
-        rsp = self.request(ParameterReq(index=self.index).set(param, value))
-        if rsp is None or 'param' not in rsp.__dict__ or 'value' not in rsp.__dict__:
-            return None
-        return rsp.__dict__.get('value', None)
+            return
+        if param.startswith('_'):
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{param}'")
+        if self.owner is None:
+            return
+        try:
+            self.set(param, value)
+        except FjageError as e:
+            logger.debug(f"Unable to set {param}: {e}")

@@ -1,5 +1,5 @@
 import pytest, logging
-from fjagepy import AgentID, Gateway
+from fjagepy import AgentID, FjageTimeoutError, Gateway, ParameterUnavailableError
 from .conftest import DEFAULT_HOST, DEFAULT_PORT
 
 logging.basicConfig(level=logging.DEBUG)
@@ -121,10 +121,35 @@ def test_agentid_set_indexed_param_array(gateway):
 def test_agentid_get_all_indexed_params(gateway):
     """AgentID should get the values of all indexed parameter on a Agent."""
     aid = AgentID('S', owner=gateway, topic=False)
-    val = aid.get(1)
+    val = aid.get(index=1)
+    assert aid[1].get() == val
     params = {
         'org.arl.fjage.test.Params.z': 4,
         'org.arl.fjage.test.Params.s': 'yyy',
         'org.arl.fjage.test.Params.y': 3
     }
     assert val == params
+
+def test_agentid_get_method(gateway):
+    """AgentID.get() should get a parameter, with or without an index, and raise if it is unknown."""
+    aid = gateway.agent('S')
+    assert aid.get('y') == 2
+    assert aid.get('org.arl.fjage.test.Params.y') == 2
+    assert aid.get('y', 1) == 3
+    assert aid[1].get('y') == 3
+    with pytest.raises(ParameterUnavailableError):
+        aid.get('k')
+
+def test_agentid_set_method(gateway):
+    """AgentID.set() should return the value reported by the agent."""
+    aid = gateway.agent('S')
+    assert aid.set('a', 42) == 42
+    assert aid.set('a', 0) == 0
+    assert aid.set('s', 'boo', index=1) == 'yyy'
+    with pytest.raises(ParameterUnavailableError):
+        aid.set('k', 1)
+
+def test_agentid_get_timeout(gateway):
+    """AgentID.get() should raise if the agent does not exist."""
+    with pytest.raises(FjageTimeoutError):
+        gateway.agent('nobody').get('x', timeout=200)

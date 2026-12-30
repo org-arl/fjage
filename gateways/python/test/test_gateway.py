@@ -257,15 +257,11 @@ def test_gateway_request_all_services(gateway):
     assert 'org.arl.fjage.test.Services.TEST' in services
     gateway.close()
 
-def test_gateway_check_agent_exists(gateway):
-    """Gateway should be able to check if an agent exists on the master container."""
-    aid = AgentID('S', owner=gateway)
-    exists = gateway.containsAgent(aid)
-    assert exists is True
-    aid = AgentID('T', owner=gateway)
-    exists = gateway.containsAgent(aid)
-    assert exists is False
-    gateway.close()
+def test_gateway_can_locate_agent(gateway):
+    """Gateway should find agents in the master container, in other containers connected to it, and itself."""
+    assert gateway.canLocateAgent(gateway.agent('S')) is True
+    assert gateway.canLocateAgent(gateway.agent('remote')) is True
+    assert gateway.canLocateAgent(gateway.agent('T')) is False
 
 def test_gateway_get_agent_for_service(gateway):
     """Gateway should be able to get the agent for a service."""

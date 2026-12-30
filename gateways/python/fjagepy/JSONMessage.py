@@ -44,6 +44,7 @@ class JSONMessage:
         self.answer: Optional[bool] = None
         self.message: Optional[Message] = None
         self.relay: Optional[bool] = None
+        self.auth: Optional[bool] = None
 
         # Deserialize if string provided
         if json_str:
@@ -51,8 +52,8 @@ class JSONMessage:
             for k, v in obj.items():
                 if k == "message" and isinstance(v, dict):
                     self.message = Message.from_json(v, owner=owner)
-                elif k == "agentID" :
-                    self.agentID = AgentID.from_json(v, owner=owner)
+                elif k == "agentID":
+                    self.agentID = AgentID.from_json(v, owner=owner) if v else None
                 elif k == "agentIDs" and isinstance(v, list):
                     self.agentIDs = [AgentID.from_json(a, owner=owner) for a in v]
                 else:
@@ -110,6 +111,7 @@ class JSONMessage:
         if not isinstance(msg, Message):
             raise ValueError("msg must be an instance of Message")
         jm = JSONMessage()
+        jm.id = msg.msgID or jm.id  # the master uses this id to report that it denied the message
         jm.action = Actions.SEND.value
         jm.relay = relay
         jm.message = msg
@@ -134,15 +136,6 @@ class JSONMessage:
     def createServices() -> "JSONMessage":
         jm = JSONMessage()
         jm.action = Actions.SERVICES.value
-        return jm
-
-    @staticmethod
-    def createContainsAgent(agentID: AgentID) -> "JSONMessage":
-        if not isinstance(agentID, AgentID):
-            raise ValueError("agentID must be an instance of AgentID")
-        jm = JSONMessage()
-        jm.action = Actions.CONTAINS_AGENT.value
-        jm.agentID = agentID
         return jm
 
     @staticmethod

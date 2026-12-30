@@ -1,12 +1,14 @@
-"""Reconnection and close tests against a loopback fake server, so connections can be dropped on demand."""
+"""Connection state and close tests against a loopback fake server, so connections can be dropped on demand."""
 import json
 import socket
+import sys
 import threading
 import time
 
 import pytest
 
-from fjagepy import Gateway, Message, Performative, TCPConnector
+from fjagepy import (Gateway, Message, Performative, TCPConnector, AuthFailureError, ConnectionFailedError,
+                     ConnectionLostError, FjageTimeoutError, GatewayClosedError, ProtocolError)
 from fjagepy.JSONMessage import JSONMessage
 
 TIMEOUT = 3.0
@@ -165,10 +167,11 @@ def request_msg(gw):
 
 
 def test_close_wakes_blocking_receive(gw):
-    """A receive() blocked forever should return None as soon as the gateway is closed."""
+    """A receive() blocked forever should fail as soon as the gateway is closed."""
     call = Call(gw, lambda: gw.receive(timeout=Gateway.BLOCKING))
     gw.close()
-    assert call.join() is None
+    with pytest.raises(GatewayClosedError):
+        call.join()
 
 
 @pytest.mark.parametrize('fn', [
@@ -176,30 +179,40 @@ def test_close_wakes_blocking_receive(gw):
     lambda gw: gw.request(request_msg(gw), timeout=10000),
 ], ids=['receive', 'request'])
 def test_close_wakes_timed_calls(gw, fn):
-    """A timed receive() or request() in progress should return None at once on close, not wait out its timeout."""
+    """A timed receive() or request() in progress should fail at once on close, not wait out its timeout."""
     call = Call(gw, lambda: fn(gw))
     gw.close()
-    assert call.join() is None
+    with pytest.raises(GatewayClosedError):
+        call.join()
     assert call.elapsed < 1.0
 
 
 def test_close_wakes_directory_call(gw, server):
-    """A directory query in progress should return its empty default on close."""
+    """A directory query in progress should fail on close."""
     call = Call(gw, lambda: gw.agents(timeout=Gateway.BLOCKING))
     server.expect(lambda line: json.loads(line).get('action') == 'agents')
     gw.close()
-    assert call.join() == []
+    with pytest.raises(GatewayClosedError):
+        call.join()
 
 
-def test_receive_after_close_returns_none(gw):
-    """A receive() after close should return None instead of blocking, even with messages queued."""
+def test_calls_after_close(gw):
+    """After close, calls that need the connection or the queue should fail, even with messages queued."""
     gw._queue.append(Message(perf=Performative.INFORM))
+    topic = gw.topic('test-topic')
+    gw.subscribe(topic)
     gw.close()
-    result = []
-    call = threading.Thread(target=lambda: result.append(gw.receive(timeout=Gateway.BLOCKING)), daemon=True)
-    call.start()
-    call.join(1.0)
-    assert result == [None]
+    for fn in (gw.receive, lambda: gw.receive(timeout=Gateway.BLOCKING), lambda: gw.request(request_msg(gw)),
+               gw.agents, gw.services, lambda: gw.agentForService('x'), lambda: gw.agentsForService('x'),
+               lambda: gw.canLocateAgent(gw.aid), lambda: gw.agent('a').get('x'), lambda: gw.agent('a').set('x', 1)):
+        with pytest.raises(GatewayClosedError):
+            fn()
+    assert gw.send(request_msg(gw)) is False
+    assert gw.agent('a').send(Message()) is False
+    assert gw.subscribe(topic) is False
+    assert gw.unsubscribe(topic) is False
+    assert gw.agent('a').x is None
+    gw.flush()
 
 
 def test_close_twice(gw):
@@ -217,11 +230,11 @@ def test_drop_without_reconnect_wakes_receive(server):
         call = Call(gw, lambda: gw.receive(timeout=Gateway.BLOCKING))
         gw._queue.append(Message(perf=Performative.INFORM))
         server.drop()
-        assert call.join() is None
+        with pytest.raises(ConnectionLostError):
+            call.join()
         # the gateway is closed, so queued messages are no longer returned
-        t0 = time.monotonic()
-        assert gw.receive(timeout=Gateway.BLOCKING) is None
-        assert time.monotonic() - t0 < 1.0
+        with pytest.raises(GatewayClosedError):
+            gw.receive(timeout=Gateway.BLOCKING)
     finally:
         gw.close()
 
@@ -241,3 +254,201 @@ def test_drop_with_reconnect_keeps_receive_waiting(gw, server):
     server.send(JSONMessage.createSend(msg=ntf, relay=True).to_json())
     rx = call.join()
     assert rx is not None and rx.recipient == topic
+
+
+def action(name):
+    """Predicate matching a line with the given action."""
+    return lambda line: json.loads(line).get('action') == name
+
+
+def answer(server, name, **fields):
+    """Answer the next request with the given action, from a background thread, and return the thread."""
+    def run():
+        rq = json.loads(server.expect(action(name)))
+        server.send(json.dumps({'id': rq['id'], 'inResponseTo': name, **fields}))
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def go_offline(gw, server):
+    server.drop()
+    assert wait_until(lambda: not gw._online)
+
+
+def numbered(gw, n):
+    msg = request_msg(gw)
+    msg.n = n
+    return msg
+
+
+def test_first_connection_failure():
+    """A failed first connection should raise ConnectionFailedError, and not be retried."""
+    with socket.create_server(('127.0.0.1', 0)) as sock:
+        port = sock.getsockname()[1]
+    with pytest.raises(ConnectionFailedError):
+        Gateway('127.0.0.1', port)
+    # a container that starts later should not be contacted, even after the reconnect delay of 1 second
+    with socket.create_server(('127.0.0.1', port)) as sock:
+        sock.settimeout(1.5)
+        with pytest.raises(TimeoutError):
+            sock.accept()
+
+
+def test_shutdown_closes_gateway(gw, server):
+    """A shutdown from the master should close the gateway at once, and not reconnect."""
+    call = Call(gw, lambda: gw.receive(timeout=Gateway.BLOCKING))
+    server.send('{"action": "shutdown"}')
+    with pytest.raises(ConnectionLostError):
+        call.join()
+    assert call.elapsed < 1.0
+    server.expect(lambda line: line == '{"alive": false}')
+    assert wait_until(lambda: not gw.is_connected())
+    with pytest.raises(GatewayClosedError):
+        gw.receive()
+    server.drop()
+    server.sock.settimeout(0.5)
+    with pytest.raises(TimeoutError):
+        server.sock.accept()
+
+
+def test_messages_are_queued_while_reconnecting(gw, server):
+    """Messages sent while offline should follow the watch list on the new connection, in order."""
+    go_offline(gw, server)
+    assert gw.subscribe(gw.topic('test-topic')) is True
+    for n in range(3):
+        assert gw.send(numbered(gw, n)) is True
+    server.accept()
+    lines = [json.loads(server.rx.readline()) for _ in range(4)]
+    assert lines[0]['action'] == 'wantsMessagesFor' and '#test-topic' in lines[0]['agentIDs']
+    assert [line['message']['data']['n'] for line in lines[1:]] == [0, 1, 2]
+
+
+def test_full_outgoing_queue_drops_oldest(gw, server, monkeypatch, caplog):
+    monkeypatch.setattr(sys.modules['fjagepy.Gateway'], 'MAX_OUTBOX_SIZE', 2)
+    go_offline(gw, server)
+    for n in range(3):
+        assert gw.send(numbered(gw, n)) is True
+    assert 'dropping the oldest' in caplog.text
+    server.accept()
+    server.expect(watching(gw.aid.get_name()))
+    assert [json.loads(server.rx.readline())['message']['data']['n'] for _ in range(2)] == [1, 2]
+
+
+def test_directory_call_while_reconnecting(gw, server):
+    """A directory call made while offline should be answered on the new connection."""
+    go_offline(gw, server)
+    call = Call(gw, lambda: gw.agents(timeout=3000))
+    server.accept()
+    answer(server, 'agents', agentIDs=['a'])
+    assert [aid.get_name() for aid in call.join()] == ['a']
+
+
+def test_large_send_to_slow_reader(gw, server):
+    """A send that has to wait for the reader should not break the connection."""
+    msg = request_msg(gw)
+    msg.text = 'x' * 20_000_000
+    sender = threading.Thread(target=lambda: gw.send(msg), daemon=True)
+    sender.start()
+    time.sleep(0.5)
+    server.conn.settimeout(20)
+    line = server.expect(action('send'))
+    assert len(line) > 20_000_000
+    sender.join(TIMEOUT)
+    assert gw.is_connected()
+
+
+def test_send_without_recipient(gw):
+    assert gw.send(Message()) is False
+    with pytest.raises(ValueError):
+        gw.request(Message())
+
+
+@pytest.mark.parametrize('fn', [
+    lambda gw: gw.agents(timeout=50),
+    lambda gw: gw.services(timeout=50),
+    lambda gw: gw.canLocateAgent(gw.aid, timeout=50),
+    lambda gw: gw.agentForService('x', timeout=50),
+    lambda gw: gw.agentsForService('x', timeout=50),
+], ids=['agents', 'services', 'canLocateAgent', 'agentForService', 'agentsForService'])
+def test_directory_call_timeout(gw, fn):
+    with pytest.raises(FjageTimeoutError):
+        fn(gw)
+    with pytest.raises(TimeoutError):   # the built-in error works too
+        fn(gw)
+
+
+def test_receive_and_request_timeout(gw):
+    assert gw.receive(timeout=20) is None
+    assert gw.request(request_msg(gw), timeout=20) is None
+
+
+@pytest.mark.parametrize('fields', [{}, {'agentID': None}, {'agentID': ''}])
+def test_no_agent_for_service(gw, server, fields):
+    answer(server, 'agentForService', **fields)
+    assert gw.agentForService('x', timeout=1000) is None
+
+
+def test_can_locate_agent_asks_for_agents(gw, server):
+    """canLocateAgent() and its deprecated aliases should look in the list of agents."""
+    answer(server, 'agents', agentIDs=['a', 'b'])
+    assert gw.canLocateAgent(gw.agent('b')) is True
+    answer(server, 'agents', agentIDs=['a', 'b'])
+    assert gw.can_locate_agent(gw.agent('c')) is False
+    for fn in (gw.containsAgent, gw.contains_agent):
+        answer(server, 'agents', agentIDs=['a', 'b'])
+        with pytest.deprecated_call():
+            assert fn(gw.agent('b')) is True
+    with pytest.raises(ValueError):
+        gw.canLocateAgent('b')
+
+
+def test_directory_response_without_list(gw, server):
+    answer(server, 'agents')
+    with pytest.raises(ProtocolError):
+        gw.agents(timeout=1000)
+
+
+def test_denied_directory_call(gw, server):
+    answer(server, 'agents', auth=False)
+    with pytest.raises(AuthFailureError):
+        gw.agents(timeout=1000)
+    answer(server, 'agentForService', auth=False)
+    with pytest.raises(AuthFailureError):
+        gw.agentForService('x', timeout=1000)
+
+
+def test_denied_request(gw, server):
+    """A request that the master denies should fail at once, not wait out its timeout."""
+    answer(server, 'send', auth=False)
+    t0 = time.monotonic()
+    with pytest.raises(AuthFailureError):
+        gw.request(request_msg(gw), timeout=int(TIMEOUT * 1000))
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_unsubscribe(gw, server):
+    """Unsubscribing should stop messages, and only work once."""
+    topic = gw.topic('test-topic')
+    assert gw.unsubscribe(topic) is False
+    assert gw.subscribe(topic) is True
+    assert gw.unsubscribe(topic) is True
+    assert gw.unsubscribe(topic) is False
+    ntf = Message(recipient=topic, sender=gw.agent('pub'))
+    server.send(JSONMessage.createSend(msg=ntf, relay=True).to_json())
+    assert gw.receive(timeout=200) is None
+
+
+def test_reply_to_agents_query(gw, server):
+    server.send('{"id": "1", "action": "agents"}')
+    rsp = json.loads(server.expect(lambda line: 'inResponseTo' in line))
+    assert rsp['agentIDs'] == [gw.aid.get_name()]
+    assert rsp['agentTypes'] == ['fjagepy.Gateway']
+
+
+def test_unread_messages_survive_reconnect(gw, server):
+    gw._queue.append(Message())
+    go_offline(gw, server)
+    server.accept()
+    assert wait_until(lambda: gw._online)
+    assert gw.receive() is not None

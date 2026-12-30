@@ -4,6 +4,8 @@ from .Gateway import Gateway
 from .Message import Message, message, ParameterReq, ParameterRsp, PutFileReq, GetFileReq, DeleteFileReq, ShellExecReq, GetFileRsp
 from .Performative import Performative
 from .AgentID import AgentID
+from .Errors import (FjageError, FjageTimeoutError, ParameterUnavailableError, GatewayClosedError,
+                     ConnectionFailedError, ConnectionLostError, ProtocolError, AuthFailureError)
 from .Services import Services
 
 from .Connector import Connector
@@ -33,5 +35,13 @@ __all__ = [
     "GetFileReq",
     "DeleteFileReq",
     "ShellExecReq",
-    "GetFileRsp"
+    "GetFileRsp",
+    "FjageError",
+    "FjageTimeoutError",
+    "ParameterUnavailableError",
+    "GatewayClosedError",
+    "ConnectionFailedError",
+    "ConnectionLostError",
+    "ProtocolError",
+    "AuthFailureError"
 ]

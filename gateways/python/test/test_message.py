@@ -498,3 +498,20 @@ def test_message_rejects_non_performative_perf():
     """perf must be a Performative."""
     with pytest.raises(TypeError, match='perf must be a Performative.*keyword arguments'):
         GetFileReq(None, 0)
+
+@pytest.mark.parametrize('value', [[1+2j, 3-4j], (1+2j, 3-4j)])
+def test_message_encode_complex_list(value):
+    """Lists of complex numbers should be encoded like complex arrays, and survive a round trip."""
+    data = Message(signal=value).to_json()
+    assert data['data']['signal'] == [1, 2, 3, -4]
+    assert data['data']['signal__isComplex'] is True
+    rx = Message.from_json(data)
+    assert rx.signal == list(value)
+    assert rx.to_json() == data
+
+
+def test_message_encode_mixed_list():
+    """Real numbers in a complex list should be encoded as complex, and other lists left alone."""
+    assert Message(signal=[1, 2j]).to_json()['data']['signal'] == [1, 0, 0, 2]
+    assert Message(signal=[1, 2.5]).to_json()['data']['signal'] == [1, 2.5]
+    assert 'signal__isComplex' not in Message(signal=[1, 2.5]).to_json()['data']

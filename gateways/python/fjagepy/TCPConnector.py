@@ -1,6 +1,7 @@
 import socket
 import logging
 import math
+import selectors
 import threading
 from typing import Any, Callable, List, Optional
 
@@ -14,12 +15,12 @@ logger.addHandler(logging.NullHandler())
 class TCPConnector(Connector):
     """Simple TCP connector using synchronous sockets."""
 
-    def __init__(self, hostname: str = 'localhost', port: int = 1100, reconnect_delay: float = 5):
+    def __init__(self, hostname: str = 'localhost', port: int = 1100, reconnect_delay: float = 1):
         """
         Args:
             hostname : hostname or IP address of the fjåge container. Defaults to 'localhost'.
             port : port of the fjåge container. Defaults to 1100.
-            reconnect_delay : seconds to wait before reconnecting, or -1 to disable reconnection. Defaults to 5.
+            reconnect_delay : seconds to wait before reconnecting, or -1 to disable reconnection. Defaults to 1.
         """
         if not isinstance(hostname, str) or not hostname.strip():
             raise ValueError("hostname must be a non-empty string")
@@ -67,12 +68,13 @@ class TCPConnector(Connector):
 
             self._connected = False
             self._cleanup_socket()
+            thread = self._read_thread
 
-            # Wait for read thread to finish
-            if self._read_thread and self._read_thread.is_alive():
-                self._read_thread.join(timeout=2.0)
-
-            logger.debug("Disconnected")
+        # Wait for the read thread to finish, unless called from its receive callback. This is
+        # done outside the lock, since the callback may be waiting for it to send().
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        logger.debug("Disconnected")
         self._notify_connection(False)
 
     def is_connected(self) -> bool:
@@ -112,7 +114,7 @@ class TCPConnector(Connector):
 
             try:
                 self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                self._socket.settimeout(10.0)  # 10 second connection timeout
+                self._socket.settimeout(10.0)  # 10 second timeout to connect, and then to send
                 self._socket.connect((self.hostname, self.port))
                 self._connected = True
                 logger.debug(f"Connected to {self.hostname}:{self.port}")
@@ -141,16 +143,20 @@ class TCPConnector(Connector):
         """Background thread that reads data and calls the callback."""
         buffer = ""
 
+        selector = selectors.DefaultSelector()
         try:
-            if not self._socket:
+            sock = self._socket
+            if not sock:
                 return
-
-            # Set socket to non-blocking for periodic stop checks
-            self._socket.settimeout(0.1)
+            selector.register(sock, selectors.EVENT_READ)
 
             while not self._stop_event.is_set() and self._connected:
                 try:
-                    data = self._socket.recv(4096)
+                    # Wait with a selector for periodic stop checks, since a short
+                    # timeout on the socket would also apply to send()
+                    if not selector.select(0.1):
+                        continue
+                    data = sock.recv(4096)
                     if not data:
                         # Connection closed by peer
                         with self._lock:
@@ -169,9 +175,6 @@ class TCPConnector(Connector):
                         except Exception as e:
                             logger.warning(f"Callback error: {e}")
 
-                except socket.timeout:
-                    # Normal timeout, continue loop
-                    continue
                 except Exception as e:
                     if self._connected:  # Only log if we expect to be connected
                         logger.warning(f"Read error: {e}")
@@ -183,6 +186,7 @@ class TCPConnector(Connector):
         except Exception as e:
             logger.warning(f"Read loop error: {e}")
         finally:
+            selector.close()
             # Connection lost (not a disconnect()): notify, then auto-reconnect if configured
             if not self._stop_event.is_set():
                 self._notify_connection(False)
