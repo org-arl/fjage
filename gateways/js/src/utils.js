@@ -12,6 +12,23 @@ export function _guid(len) {
 }
 
 
+const MAX_QUEUED_WRITES = 128;             // max number of messages to hold while there is no connection
+
+/**
+ * Adds a message to a queue of outgoing messages, dropping the oldest one if the queue is full.
+ *
+ * @private
+ * @param {string[]} queue
+ * @param {string} s
+ */
+export function _queueWrite(queue, s) {
+  if (queue.length >= MAX_QUEUED_WRITES) {
+    queue.shift();
+    console.warn('Outgoing queue is full, dropping the oldest message');
+  }
+  queue.push(s);
+}
+
 /**
  * A simple and lightweight implementation of UUIDv7.
  *

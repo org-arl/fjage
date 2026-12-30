@@ -1,3 +1,5 @@
+import { _queueWrite } from './utils.js';
+
 const SOCKET_OPEN = 'open';
 const SOCKET_OPENING = 'opening';
 const DEFAULT_RECONNECT_TIME = 5000;       // ms, delay between retries to connect to the server.
@@ -33,7 +35,7 @@ class TCPConnector {
     this._connectionState = undefined;    // last reported connection state
     this._closed = false;
     this._reconnectTimer = null;
-    this.pendingOnOpen = [];              // list of callbacks make as soon as gateway is open
+    this.pendingOnOpen = [];              // messages to send as soon as the connection opens
     this.connListeners = [];              // external listeners wanting to listen connection events
     this.debug = false;
     this._sockInit(host, port);
@@ -61,15 +63,14 @@ class TCPConnector {
 
   _sockInit(host, port){
     if (!createConnection){
-      try {
-        // @ts-ignore
-        import('net').then(module => {
-          createConnection = module.createConnection;
-          this._sockSetup(host, port);
-        });
-      }catch(error){
-        if(this.debug) console.log('Unable to import net module');
-      }
+      // @ts-ignore
+      import('net').then(module => {
+        createConnection = module.createConnection;
+        this._sockSetup(host, port);
+      }, error => {
+        if(this.debug) console.log('Unable to import net module', error);
+        this._onSockClose();
+      });
     }else{
       this._sockSetup(host, port);
     }
@@ -85,8 +86,8 @@ class TCPConnector {
       this.sock.on('close', this._onSockClose.bind(this));
       this.sock.send = data => {this.sock.write(data);};
     } catch (error) {
-      if(this.debug) console.log('Connection failed to ', this.sock.host + ':' + this.sock.port);
-      return;
+      if(this.debug) console.log('Connection failed to ', host + ':' + port);
+      queueMicrotask(() => this._onSockClose());
     }
   }
 
@@ -94,7 +95,6 @@ class TCPConnector {
     if (this._closed || this._reconnectTimer !== null || this._firstConn || !this._keepAlive || this.sock.readyState == SOCKET_OPENING || this.sock.readyState == SOCKET_OPEN) return;
     this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null;
-      this.pendingOnOpen = [];
       this._sockSetup(this.url.hostname, this.url.port);
     }, this._reconnectTime);
   }
@@ -111,8 +111,7 @@ class TCPConnector {
     this.sock.on('data', this._processSockData.bind(this));
     this._buf = '';
     this._sendConnEvent(true);
-    this.pendingOnOpen.forEach(cb => cb());
-    this.pendingOnOpen.length = 0;
+    this.pendingOnOpen.splice(0).forEach(s => this.sock.send(s+'\n'));
   }
 
   _processSockData(s){
@@ -134,22 +133,15 @@ class TCPConnector {
   }
 
   /**
-  * Write a string to the connector
+  * Write a string to the connector, or queue it until the connection opens
   * @param {string} s - string to be written out of the connector to the master
-  * @return {boolean} - true if connect was able to write or queue the string to the underlying socket
+  * @return {boolean} - false if the connector is closed, true otherwise
   */
   write(s){
     if (this._closed) return false;
-    if (!this.sock || this.sock.readyState == SOCKET_OPENING){
-      this.pendingOnOpen.push(() => {
-        this.sock.send(s+'\n');
-      });
-      return true;
-    } else if (this.sock.readyState == SOCKET_OPEN) {
-      this.sock.send(s+'\n');
-      return true;
-    }
-    return false;
+    if (this.sock && this.sock.readyState == SOCKET_OPEN) this.sock.send(s+'\n');
+    else _queueWrite(this.pendingOnOpen, s);
+    return true;
   }
 
   /**

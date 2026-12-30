@@ -1,3 +1,5 @@
+import { _queueWrite } from './utils.js';
+
 const DEFAULT_RECONNECT_TIME = 5000;       // ms, delay between retries to connect to the server.
 
 /**
@@ -30,7 +32,7 @@ class WSConnector {
     this._connectionState = undefined;    // last reported connection state
     this._closed = false;
     this._reconnectTimer = null;
-    this.pendingOnOpen = [];              // list of callbacks make as soon as gateway is open
+    this.pendingOnOpen = [];              // messages to send as soon as the connection opens
     this.connListeners = [];              // external listeners wanting to listen connection events
     this._websockSetup(this.url);
   }
@@ -63,7 +65,7 @@ class WSConnector {
       this.sock.onclose = this._onWebsockClose.bind(this);
     } catch (error) {
       if(this.debug) console.log('Connection failed to ', url);
-      return;
+      queueMicrotask(() => this._onWebsockClose());
     }
   }
 
@@ -72,7 +74,6 @@ class WSConnector {
     if(this.debug) console.log('Reconnecting to ', this.sock.url);
     this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null;
-      this.pendingOnOpen = [];
       this._websockSetup(this.sock.url);
     }, this._reconnectTime);
   }
@@ -89,8 +90,7 @@ class WSConnector {
     this.sock.onmessage = event => { if (this._onWebsockRx) this._onWebsockRx.call(this,event.data); };
     this._firstConn = false;
     this._sendConnEvent(true);
-    this.pendingOnOpen.forEach(cb => cb());
-    this.pendingOnOpen.length = 0;
+    this.pendingOnOpen.splice(0).forEach(s => this.sock.send(s+'\n'));
   }
 
   toString(){
@@ -100,21 +100,15 @@ class WSConnector {
   }
 
   /**
-  * Write a string to the connector
+  * Write a string to the connector, or queue it until the connection opens
   * @param {string} s - string to be written out of the connector to the master
+  * @return {boolean} - false if the connector is closed, true otherwise
   */
   write(s){
     if (this._closed) return false;
-    if (!this.sock || this.sock.readyState == this.sock.CONNECTING){
-      this.pendingOnOpen.push(() => {
-        this.sock.send(s+'\n');
-      });
-      return true;
-    } else if (this.sock.readyState == this.sock.OPEN) {
-      this.sock.send(s+'\n');
-      return true;
-    }
-    return false;
+    if (this.sock && this.sock.readyState == this.sock.OPEN) this.sock.send(s+'\n');
+    else _queueWrite(this.pendingOnOpen, s);
+    return true;
   }
 
   /**
