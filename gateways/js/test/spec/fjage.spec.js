@@ -1248,6 +1248,7 @@ describe('An AgentID', function () {
     await expectAsync(gw.agent('S').set(['a', 'b'], [1])).toBeRejectedWithError(TypeError);
     await expectAsync(gw.agent('S').set([null, 'b'], [1, 2])).toBeRejectedWithError(TypeError);
     await expectAsync(gw.agent('S').get(['a', ''])).toBeRejectedWithError(TypeError);
+    await expectAsync(gw.agent('S').get('')).toBeRejectedWithError(TypeError);
     expect(gw.request).not.toHaveBeenCalled();
   });
 

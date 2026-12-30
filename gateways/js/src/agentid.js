@@ -181,7 +181,7 @@ export class AgentID {
   */
   async get(params, index=-1, timeout=this._timeout) {
     let msg = new ParameterReq();
-    if (params){
+    if (params != null){
       _checkNames(params);
       if (Array.isArray(params)) {
         const clonedParams = params.slice(); // Clone the array to avoid side effects
