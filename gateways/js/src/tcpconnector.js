@@ -2,7 +2,7 @@ import { _queueWrite } from './utils.js';
 
 const SOCKET_OPEN = 'open';
 const SOCKET_OPENING = 'opening';
-const DEFAULT_RECONNECT_TIME = 5000;       // ms, delay between retries to connect to the server.
+const DEFAULT_RECONNECT_TIME = 1000;       // ms, delay between retries to connect to the server.
 const CLOSE_TIMEOUT = 500;                 // ms, time for the server to close its side after we sign off.
 
 var createConnection;
@@ -20,7 +20,7 @@ class TCPConnector {
   * @param {number} [opts.port=1100] - port number of the master container to connect to
   * @param {boolean} [opts.keepAlive=true] - try to reconnect if the connection is lost
   * @param {boolean} [opts.debug=false] - debug info to be logged to console?
-  * @param {number} [opts.reconnectTime=5000] - time before reconnection is attempted after an error
+  * @param {number} [opts.reconnectTime=1000] - time before reconnection is attempted after an error
   */
   constructor(opts = {}) {
     let host = opts.hostname || 'localhost';

@@ -1,6 +1,6 @@
 import { _queueWrite } from './utils.js';
 
-const DEFAULT_RECONNECT_TIME = 5000;       // ms, delay between retries to connect to the server.
+const DEFAULT_RECONNECT_TIME = 1000;       // ms, delay between retries to connect to the server.
 
 /**
 * @class
@@ -16,7 +16,7 @@ class WSConnector {
   * @param {string} [opts.pathname="/"] - path of the master container to connect to
   * @param {boolean} [opts.keepAlive=true] - try to reconnect if the connection is lost
   * @param {boolean} [opts.debug=false] - debug info to be logged to console?
-  * @param {number} [opts.reconnectTime=5000] - time before reconnection is attempted after an error
+  * @param {number} [opts.reconnectTime=1000] - time before reconnection is attempted after an error
   */
   constructor(opts = {}) {
     let host = opts.hostname || 'localhost';

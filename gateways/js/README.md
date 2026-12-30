@@ -82,7 +82,7 @@ try {
 
 Using `ready` is optional. Messages sent before the connection opens are queued. If the first connection fails, the gateway closes and does not retry.
 
-After the first connection, the gateway reconnects whenever the connection is lost, unless `keepAlive` is `false`. Messages sent in the meantime are queued, and pending operations keep waiting until their timeout. The queue holds 128 messages. When it is full, the oldest is dropped with a warning. Set `cancelPendingOnDisconnect` to `true` to make pending `request()`, parameter and directory calls reject as soon as the connection is lost.
+After the first connection, the gateway reconnects whenever the connection is lost, unless `keepAlive` is `false`. It tries once a second. Messages sent in the meantime are queued, and pending operations keep waiting until their timeout. The queue holds 128 messages. When it is full, the oldest is dropped with a warning. Set `cancelPendingOnDisconnect` to `true` to make pending `request()`, parameter and directory calls reject as soon as the connection is lost.
 
 The gateway closes for good when you call `close()`, when the master container asks it to shut down, or when a connection that will not be re-established is lost. Everything that is pending then rejects. After that, `send()`, `subscribe()` and `unsubscribe()` return `false`, and all other calls that need the connection or the incoming queue reject with `GatewayClosedError`.
 
@@ -105,7 +105,8 @@ await gw.agentForService('org.arl.fjage.shell.Services.SHELL');     // null if t
 |---|---|
 | `FjageTimeoutError` | A parameter or directory call got no response within its timeout. |
 | `ParameterUnavailableError` | The agent's response does not contain the parameter. |
-| `ProtocolError` | The response is not of the expected type, or the master container denied a directory call. |
+| `ProtocolError` | The response is not of the expected type. |
+| `AuthFailureError` | The master container denied the request, as the connection is not allowed to make it. |
 | `GatewayClosedError` | The gateway is closed, or `close()` was called while the call was pending. |
 | `ConnectionFailedError` | The first connection to the master container failed. |
 | `ConnectionLostError` | The connection was lost while the call was pending, and the gateway will not reconnect or `cancelPendingOnDisconnect` is set. |

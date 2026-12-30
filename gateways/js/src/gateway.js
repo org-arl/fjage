@@ -6,7 +6,7 @@ import { _guid, UUID7 } from './utils.js';
 import TCPConnector from './tcpconnector.js';
 import WSConnector from './wsconnector.js';
 import { JSONMessage, Actions } from './jsonmessage.js';
-import { FjageTimeoutError, GatewayClosedError, ConnectionFailedError, ConnectionLostError, ProtocolError } from './errors.js';
+import { FjageTimeoutError, GatewayClosedError, ConnectionFailedError, ConnectionLostError, ProtocolError, AuthFailureError } from './errors.js';
 
 const DEFAULT_QUEUE_SIZE = 128;              // max number of old unreceived messages to store
 const DEFAULT_REQUEST_TIMEOUT = 1000;        // default timeout for request() in milliseconds
@@ -277,6 +277,10 @@ export class Gateway {
           this._queue.push(msg);
         }
       }
+    } else if (!jsonMsg.action && jsonMsg.auth === false) {
+      // master denied a message, which has the same id as the JSONMessage that carried it
+      Object.values(this._pending_receives).find(op => op.isRequest && op.filter.msgID == jsonMsg.id)
+        ?.reject(new AuthFailureError('Master container denied the request'));
     } else if (jsonMsg.action == Actions.SHUTDOWN) {
       this._close(new ConnectionLostError('Master container asked the gateway to shut down'));
     } else {
@@ -338,7 +342,7 @@ export class Gateway {
     });
     this._msgTx(rq);
     const rsp = await pending;
-    if (rsp.auth === false) throw new ProtocolError(`Master container denied the request for ${rq.action}`);
+    if (rsp.auth === false) throw new AuthFailureError(`Master container denied the request for ${rq.action}`);
     return rsp;
   }
 
@@ -578,7 +582,7 @@ export class Gateway {
 
   /**
   * Gets a list of all agents visible through the gateway. This and the other directory queries
-  * reject with FjageTimeoutError if there is no response within the timeout, and with ProtocolError if the
+  * reject with FjageTimeoutError if there is no response within the timeout, and with AuthFailureError if the
   * master container denies them.
   *
   * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
@@ -686,7 +690,7 @@ export class Gateway {
   /**
   * Sends a request and waits for a response. This method returns a {Promise} which resolves when a response
   * is received or if no response is received after the timeout. It rejects if the gateway is closed, or closes
-  * while waiting.
+  * while waiting, and with AuthFailureError if the master container denies the request.
   *
   * @param {Message} msg - message to send
   * @param {number} [timeout=opts.timeout] - timeout in milliseconds

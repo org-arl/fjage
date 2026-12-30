@@ -1,4 +1,4 @@
-/* global isBrowser isJsDom isNode Performative, AgentID, Message, MessageClass, Gateway, JSONMessage it expect expectAsync describe spyOn beforeAll afterAll beforeEach afterEach jasmine PutFileReq, GetFileReq, GetFileRsp, DeleteFileReq, ShellExecReq, ParameterRsp, FjageError, FjageTimeoutError, ParameterUnavailableError, GatewayClosedError, ConnectionFailedError, ConnectionLostError, ProtocolError */
+/* global isBrowser isJsDom isNode Performative, AgentID, Message, MessageClass, Gateway, JSONMessage it expect expectAsync describe spyOn beforeAll afterAll beforeEach afterEach jasmine PutFileReq, GetFileReq, GetFileRsp, DeleteFileReq, ShellExecReq, ParameterRsp, FjageError, FjageTimeoutError, ParameterUnavailableError, GatewayClosedError, ConnectionFailedError, ConnectionLostError, ProtocolError, AuthFailureError */
 
 const DIRNAME = '.';
 const FILENAME = 'fjage-test.txt';
@@ -583,8 +583,25 @@ describe('Gateway lifecycle', function () {
       const result = query();
       const [{ id, action }] = sentMessages();
       gw._onMsgRx(JSON.stringify({ id, inResponseTo: action, auth: false }));
-      await expectAsync(result).toBeRejectedWithError(ProtocolError, /denied/);
+      await expectAsync(result).toBeRejectedWithError(AuthFailureError, /denied/);
     }
+  });
+
+  it('should reject requests that the master container denies', async function () {
+    createGateway();
+    openConnection();
+    const aid = gw.agent('a');
+    const others = [gw.request(messageTo('b'), -1), gw.receive(null, -1)];
+    for (const request of [() => aid.request(new Message()), () => aid.get('x'), () => aid.set('x', 1)]) {
+      socket.send.calls.reset();
+      const result = request();
+      const [{ id, message }] = sentMessages();
+      expect(id).toBe(message.data.msgID);
+      gw._onMsgRx(JSON.stringify({ id, inResponseTo: 'send', auth: false }));
+      await expectAsync(result).toBeRejectedWithError(AuthFailureError, /denied/);
+    }
+    for (const other of others) await expectAsync(other).toBePending();
+    others.forEach(other => other.catch(() => {}));   // rejects when the gateway closes
   });
 
   it('should only send messages', async function () {
@@ -933,7 +950,7 @@ describe('A Gateway', function () {
     expect(gw.connected).toBe(false);
     await delay(1000);
     expect(gw.connected).toBe(true);
-    gw.connector._reconnectTime = 5000;
+    gw.connector._reconnectTime = 1000;
     gw.close();
   });
 
@@ -954,7 +971,7 @@ describe('A Gateway', function () {
       await delay(1000);
       expect(spy.calls.allArgs()).toEqual([[false], [true]]);
     }
-    gw.connector._reconnectTime = 5000;
+    gw.connector._reconnectTime = 1000;
     gw.close();
   });
 
@@ -1337,7 +1354,7 @@ describe('A JSONMessage', function () {
   });
 
   it('should set the name of each error', function () {
-    for (const [name, cls] of Object.entries({ FjageError, FjageTimeoutError, ParameterUnavailableError, GatewayClosedError, ConnectionFailedError, ConnectionLostError, ProtocolError })) {
+    for (const [name, cls] of Object.entries({ FjageError, FjageTimeoutError, ParameterUnavailableError, GatewayClosedError, ConnectionFailedError, ConnectionLostError, ProtocolError, AuthFailureError })) {
       const error = new cls('reason');
       expect(error.toString()).toBe(name + ': reason');
       expect(error).toBeInstanceOf(FjageError);

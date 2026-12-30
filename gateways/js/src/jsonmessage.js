@@ -93,6 +93,7 @@ export class JSONMessage {
       throw new TypeError('Invalid message type');
     }
     const jsonMsg = new JSONMessage();
+    if (msg.msgID) jsonMsg.id = msg.msgID; // the master container uses this id to report that it denied the message
     jsonMsg.action = Actions.SEND;
     jsonMsg.relay = relay;
     jsonMsg.message = msg;
