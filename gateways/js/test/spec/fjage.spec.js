@@ -604,6 +604,28 @@ describe('Gateway lifecycle', function () {
     others.forEach(other => other.catch(() => {}));   // rejects when the gateway closes
   });
 
+  it('should report whether a subscription was removed', function () {
+    createGateway();
+    openConnection();
+    expect(gw.unsubscribe(gw.topic('t'))).toBeFalse();
+    gw.subscribe(gw.agent('a'));
+    socket.send.calls.reset();
+    expect(gw.unsubscribe(gw.topic('t'))).toBeFalse();
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(gw.unsubscribe(gw.agent('a'))).toBeTrue();
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    expect(gw.unsubscribe(gw.agent('a'))).toBeFalse();
+  });
+
+  it('should not send anything from an AgentID without an owner', async function () {
+    const aid = new AgentID('a');
+    expect(aid.send(new Message())).toBeFalse();
+    expect(await aid.request(new Message())).toBeNull();
+    await expectAsync(aid.get('x')).toBeRejectedWithError(Error, /Unowned/);
+    await expectAsync(aid.get()).toBeRejectedWithError(Error, /Unowned/);
+    await expectAsync(aid.set('x', 1)).toBeRejectedWithError(Error, /Unowned/);
+  });
+
   it('should only send messages', async function () {
     createGateway();
     openConnection();

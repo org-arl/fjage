@@ -33,7 +33,9 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - Received messages that were not consumed yet are kept when the gateway reconnects.
 - A response goes to the `request()` waiting for it before any pending `receive()` that also matches it.
 - `AgentID.get()` without a parameter name resolves to an empty object if the agent reports no parameters. Before, it rejected.
-- `AgentID.send()` returns the result of `Gateway.send()`, and `unsubscribe()` returns a boolean.
+- `AgentID.send()` returns the result of `Gateway.send()`.
+- `unsubscribe()` returns `true` if it removed a subscription, and `false` otherwise.
+- **Breaking:** on an `AgentID` without an owner, `send()` returns `false` and `request()` resolves to `null`, instead of throwing. `get()` and `set()` still reject.
 - Replies to the master container include empty lists, and the type of the gateway agent.
 
 ### Fixed

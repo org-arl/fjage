@@ -60,12 +60,12 @@ export class AgentID {
   * Sends a message to the agent represented by this id.
   *
   * @param {Message} msg - message to send
-  * @returns {boolean} - true if the message was accepted for transmission
+  * @returns {boolean} - true if the message was accepted for transmission, false if this AgentID has no owner
   */
   send(msg) {
+    if (!this.owner) return false;
     msg.recipient = this;
-    if (this.owner) return this.owner.send(msg);
-    else throw new Error('Unowned AgentID cannot send messages');
+    return this.owner.send(msg);
   }
 
   /**
@@ -73,12 +73,12 @@ export class AgentID {
   *
   * @param {Message} msg - request to send
   * @param {number} [timeout=owner.timeout] - timeout in milliseconds
-  * @returns {Promise<Message|null>} - response, null on timeout
+  * @returns {Promise<Message|null>} - response, null on timeout or if this AgentID has no owner
   */
   async request(msg, timeout=this._timeout) {
+    if (!this.owner) return null;
     msg.recipient = this;
-    if (this.owner) return this.owner.request(msg, timeout);
-    else throw new Error('Unowned AgentID cannot send messages');
+    return this.owner.request(msg, timeout);
   }
 
   /**
@@ -127,7 +127,7 @@ export class AgentID {
   * @param {number} [timeout=owner.timeout] - timeout for the response
   * @returns {Promise<(Object|Object[])>} - a promise which returns the new value(s) of the parameters, as reported
   * by the agent. It rejects with FjageTimeoutError if there is no response, ParameterUnavailableError if the response
-  * does not contain the parameter, and ProtocolError if the response is not a ParameterRsp. For an array of parameters,
+  * does not contain the parameter, and ProtocolError if the response is not a ParameterRsp. It also rejects if this AgentID has no owner. For an array of parameters,
   * the ones that are not available are undefined, and the promise rejects only if none of them are available.
   */
   async set (params, values, index=-1, timeout=this._timeout) {
@@ -194,6 +194,7 @@ export class AgentID {
   async _requestParams(msg, params, index, timeout, failure) {
     msg.index = index ?? -1;
     if (!Number.isInteger(msg.index)) throw new TypeError(`Parameter index must be an integer, not ${index}`);
+    if (!this.owner) throw new Error('Unowned AgentID cannot access parameters');
     const rsp = await this.request(msg, timeout);
     if (!rsp) throw new FjageTimeoutError(`${failure}: no response within ${timeout} ms`);
     if (!(rsp instanceof ParameterRsp)) throw new ProtocolError(`${failure}: response is ${rsp}, not a ParameterRsp`);

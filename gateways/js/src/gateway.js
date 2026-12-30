@@ -570,11 +570,12 @@ export class Gateway {
   * Unsubscribes the gateway from a given topic.
   *
   * @param {AgentID} topic - the topic to unsubscribe
-  * @returns {boolean} - false if the gateway is closed, true otherwise
+  * @returns {boolean} - true if unsubscribed, false if there was no subscription or the gateway is closed
   */
   unsubscribe(topic) {
     if (this._closed) return false;
     if (!topic.isTopic()) topic = new AgentID(topic.getName() + '__ntf', true, this);
+    if (!this._subscriptions[topic.toJSON()]) return false;
     delete this._subscriptions[topic.toJSON()];
     this._update_watch();
     return true;
