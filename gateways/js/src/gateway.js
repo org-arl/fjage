@@ -236,8 +236,20 @@ export class Gateway {
   * @returns {void}
   */
   _onMsgRx(data) {
-    var jsonMsg;
     if (this._closed) return;   // rest of the data that came with a shutdown
+    try {
+      this._processMsg(data);
+    } catch (error) {
+      console.warn('Failed to process message : ' + data, error);
+    }
+  }
+
+  /**
+  * @private
+  * @param {string} data - stringfied JSON data received from the master container to be processed
+  * @returns {void}
+  */
+  _processMsg(data) {
     if (this.debug) console.log('< '+data);
     this._sendEvent('rx', data);
     // handle alive messages from master container
@@ -245,11 +257,7 @@ export class Gateway {
       this.connector.write('{"alive": true}');
       return;
     }
-    try {
-      jsonMsg = new JSONMessage(data, this);
-    }catch(e){
-      return;
-    }
+    const jsonMsg = new JSONMessage(data, this);
     this._sendEvent('rxp', jsonMsg);
     if (jsonMsg.id && jsonMsg.id in this._pending_actions) {
       // response to a pending request to master
@@ -258,6 +266,7 @@ export class Gateway {
       // incoming message from master
       const msg = jsonMsg.message;
       if (!msg) return;
+      if (!msg.recipient) throw new Error('Message has no recipient');
       this._sendEvent('rxmsg', msg);
       if ((msg.recipient.toJSON() == this.aid.toJSON())|| this._subscriptions[msg.recipient.toJSON()]) {
         // send to any "message" listeners
@@ -281,7 +290,7 @@ export class Gateway {
         rsp.agentTypes = ['Gateway'];
         break;
         case 'containsAgent':
-        rsp.answer = (jsonMsg.agentID.toJSON() == this.aid.toJSON());
+        rsp.answer = !!jsonMsg.agentID && jsonMsg.agentID.toJSON() == this.aid.toJSON();
         break;
         case 'services':
         rsp.services = [];
@@ -323,11 +332,13 @@ export class Gateway {
   async _msgTxRx(rq, timeout = this._timeout) {
     this._checkOpen();
     rq.id = UUID7.generate().toString();
-    const rsp = this._addPending(this._pending_actions, rq.id, timeout, op => {
+    const pending = this._addPending(this._pending_actions, rq.id, timeout, op => {
       if (this.debug) console.log('Receive Timeout : ' + JSON.stringify(rq));
       op.reject(new FjageTimeoutError(`No response to ${rq.action} within ${timeout} ms`));
     });
     this._msgTx(rq);
+    const rsp = await pending;
+    if (rsp.auth === false) throw new ProtocolError(`Master container denied the request for ${rq.action}`);
     return rsp;
   }
 
@@ -567,7 +578,8 @@ export class Gateway {
 
   /**
   * Gets a list of all agents visible through the gateway. This and the other directory queries
-  * reject with FjageTimeoutError if there is no response within the timeout.
+  * reject with FjageTimeoutError if there is no response within the timeout, and with ProtocolError if the
+  * master container denies them.
   *
   * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
   * @returns {Promise<AgentID[]>} - a promise which returns an array of all agent ids when resolved
@@ -653,7 +665,9 @@ export class Gateway {
   * or the message has no recipient
   */
   send(msg) {
-    if (this._closed || !msg.recipient) return false;
+    if (this._closed) return false;
+    if (!(msg instanceof Message)) throw new TypeError('Only a Message can be sent');
+    if (!msg.recipient) return false;
     msg.sender = this.aid;
     this._sendEvent('txmsg', msg);
     const jsonMsg = JSONMessage.createSend(msg, true);

@@ -105,12 +105,12 @@ await gw.agentForService('org.arl.fjage.shell.Services.SHELL');     // null if t
 |---|---|
 | `FjageTimeoutError` | A parameter or directory call got no response within its timeout. |
 | `ParameterUnavailableError` | The agent's response does not contain the parameter. |
-| `ProtocolError` | The response is not of the expected type. |
+| `ProtocolError` | The response is not of the expected type, or the master container denied a directory call. |
 | `GatewayClosedError` | The gateway is closed, or `close()` was called while the call was pending. |
 | `ConnectionFailedError` | The first connection to the master container failed. |
 | `ConnectionLostError` | The connection was lost while the call was pending, and the gateway will not reconnect or `cancelPendingOnDisconnect` is set. |
 
-Invalid arguments, such as a request without a recipient or `set()` without a parameter name, reject with a `TypeError` and send nothing.
+Invalid arguments, such as a request without a recipient, `set()` without a parameter name or an index that is not an integer, reject with a `TypeError` and send nothing.
 
 ```js
 import { Gateway, ParameterUnavailableError } from 'fjage';

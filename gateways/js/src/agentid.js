@@ -192,7 +192,8 @@ export class AgentID {
   * @returns {Promise<(Object|Object[])>}
   */
   async _requestParams(msg, params, index, timeout, failure) {
-    msg.index = Number.isInteger(index) ? index : -1;
+    msg.index = index ?? -1;
+    if (!Number.isInteger(msg.index)) throw new TypeError(`Parameter index must be an integer, not ${index}`);
     const rsp = await this.request(msg, timeout);
     if (!rsp) throw new FjageTimeoutError(`${failure}: no response within ${timeout} ms`);
     if (!(rsp instanceof ParameterRsp)) throw new ProtocolError(`${failure}: response is ${rsp}, not a ParameterRsp`);

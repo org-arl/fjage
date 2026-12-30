@@ -25,6 +25,8 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - **Breaking:** `cancelPendingOnDisconnect` makes pending `request()`, parameter and directory calls reject with `ConnectionLostError`. Before, `request()` resolved to `null` and directory calls were not affected. It no longer affects `receive()`.
 - **Breaking:** `receive()` and `request()` resolve to `null` on a timeout, not `undefined`.
 - **Breaking:** `send()` returns `false` and `request()` rejects with a `TypeError` if the message has no recipient. `AgentID.set()` rejects with a `TypeError` if there is no parameter name.
+- **Breaking:** `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if the index is not an integer. Before, they ignored it and used the parameter without an index.
+- `send()` throws a `TypeError`, not a plain `Error`, if its argument is not a `Message`.
 - **Breaking:** byte arrays are decoded as signed values, from -128 to 127. Use `Uint8Array.from(array)` to get values from 0 to 255.
 - Messages and requests sent while the gateway is reconnecting are queued instead of dropped. The queue holds up to 128 messages, also before the first connection. When it is full, the oldest is dropped with a warning.
 - Received messages that were not consumed yet are kept when the gateway reconnects.
@@ -37,6 +39,8 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 
 - `receive()` without a filter now gets messages that arrive while it waits.
 - `AgentID.get()` and `AgentID.set()` no longer return the value of another parameter in the response. They reject with `ParameterUnavailableError` if the requested one is missing.
+- A message that cannot be processed, such as one without a recipient, is logged and skipped. Before, it threw an uncaught error, and over TCP nothing after it was processed.
+- `agentForService()` and `agentsForService()` reject with `ProtocolError` if the master container denies the request. Before, it looked as if no agent provided the service.
 - `containsAgent()` finds agents in other containers connected to the master container.
 
 ### Deprecated

@@ -116,14 +116,11 @@ class TCPConnector {
 
   _processSockData(s){
     this._buf += s;
-    var lines = this._buf.split('\n');
-    lines.forEach((l, idx) => {
-      if (idx < lines.length-1){
-        if (l && this._onSockRx) this._onSockRx.call(this,l);
-      } else {
-        this._buf = l;
-      }
-    });
+    const lines = this._buf.split('\n');
+    this._buf = lines.pop();    // incomplete line
+    for (const l of lines) {
+      if (l && this._onSockRx) this._onSockRx.call(this,l);
+    }
   }
 
   toString(){

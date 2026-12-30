@@ -559,6 +559,43 @@ describe('Gateway lifecycle', function () {
     ]);
   });
 
+  it('should carry on after a message that it cannot process', async function () {
+    createGateway();
+    openConnection();
+    spyOn(console, 'warn');
+    socket.send.calls.reset();
+    const receive = gw.receive(null, -1);
+    const msg = messageTo(gw.aid.name);
+    const bad = ['{"id": "1", "action": "send", "message": {"clazz": "Test", "data": {"msgID": "1"}}}', 'not json'];
+    const lines = [...bad, '{"id": "2", "action": "containsAgent"}', JSONMessage.createSend(msg).toJSON()];
+    if (isBrowser) lines.forEach(data => socket.onmessage({ data }));
+    else gw.connector._processSockData(lines.join('\n') + '\n');
+    expect((await receive).msgID).toBe(msg.msgID);
+    expect(console.warn).toHaveBeenCalledTimes(bad.length);
+    expect(socket.send.calls.allArgs().map(args => JSON.parse(args[0]))).toEqual([{ id: '2', inResponseTo: 'containsAgent', answer: false }]);
+  });
+
+  it('should reject directory queries that the master container denies', async function () {
+    createGateway();
+    openConnection();
+    for (const query of [() => gw.agents(), () => gw.services(), () => gw.canLocateAgent('a'), () => gw.agentForService('s'), () => gw.agentsForService('s')]) {
+      socket.send.calls.reset();
+      const result = query();
+      const [{ id, action }] = sentMessages();
+      gw._onMsgRx(JSON.stringify({ id, inResponseTo: action, auth: false }));
+      await expectAsync(result).toBeRejectedWithError(ProtocolError, /denied/);
+    }
+  });
+
+  it('should only send messages', async function () {
+    createGateway();
+    openConnection();
+    expect(() => gw.send({ recipient: 'a' })).toThrowError(TypeError);
+    expect(() => gw.send({})).toThrowError(TypeError);
+    await expectAsync(gw.request({ recipient: 'a' })).toBeRejectedWithError(TypeError);
+    expect(sentMessages()).toEqual([]);
+  });
+
   it('should look for an agent in the list of agents', async function () {
     createGateway();
     openConnection();
@@ -1136,6 +1173,17 @@ describe('An AgentID', function () {
     await expectAsync(gw.agent('S').set(null, 1)).toBeRejectedWithError(TypeError);
     await expectAsync(gw.agent('S').set(['a', 'b'], [1])).toBeRejectedWithError(TypeError);
     expect(gw.request).not.toHaveBeenCalled();
+  });
+
+  it('should reject an index that is not an integer', async function () {
+    const aid = gw.agent('S');
+    const request = spyOn(gw, 'request').and.callThrough();
+    for (const index of ['1', 1.5, NaN]) {
+      await expectAsync(aid.get('z', index)).toBeRejectedWithError(TypeError);
+      await expectAsync(aid.set('z', 1, index)).toBeRejectedWithError(TypeError);
+    }
+    expect(request).not.toHaveBeenCalled();
+    expect(await aid.get('z', null)).toBe(2);
   });
 
   it('should pick the requested parameter from the response', async function () {

@@ -90,7 +90,7 @@ export class JSONMessage {
   */
   static createSend(msg, relay=false){
     if (!(msg instanceof Message)) {
-      throw new Error('Invalid message type');
+      throw new TypeError('Invalid message type');
     }
     const jsonMsg = new JSONMessage();
     jsonMsg.action = Actions.SEND;
