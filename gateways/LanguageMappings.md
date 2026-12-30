@@ -10,13 +10,7 @@ This file is guidance for implementing [Gateways.md](Gateways.md) in each langua
 
 ## Python
 
-- `null` is `None`.
-- `FjageTimeoutError` also subclasses the built-in `TimeoutError`. `GatewayClosedError`, `ConnectionFailedError` and `ConnectionLostError` also subclass the built-in `ConnectionError`. `ParameterUnavailableError`, `ProtocolError` and `AuthFailureError` subclass only `FjageError`.
-- Invalid arguments raise `ValueError`, as the `Gateway` constructor already does.
-- The `Gateway` constructor raises `ConnectionFailedError` if the first connection attempt fails.
-- `send()` returns `False` when the gateway is closed, instead of raising `ConnectionError`.
-- `AgentID` gains explicit `get()` and `set()` methods that implement the contract. `__getattr__` and `__setattr__` call them but keep their current behavior of returning `None` on timeout or error.
-- Attribute names starting with `_` raise `AttributeError` without sending a request. This covers dunder methods and IPython/Jupyter display hooks such as `_repr_html_`, so that `hasattr()` and `getattr()` with a default keep working.
+fjagepy implements the contract. See [its documentation](python/README.md#timeouts-and-errors).
 
 ## JavaScript
 

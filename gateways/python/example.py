@@ -7,7 +7,7 @@
 #   python3 example.py
 
 import logging
-from fjagepy import Gateway, Performative, Services, ShellExecReq
+from fjagepy import FjageError, Gateway, Performative, Services, ShellExecReq
 
 # Uncomment the following line to enable debug logging
 logging.basicConfig(level=logging.DEBUG)
@@ -43,7 +43,10 @@ with Gateway('localhost', 5081) as gw:
     # Set a parameter on Shell agent
     # This doesn't work because the Shell agent
     # doesn't have any settable parameters, but
-    # it shows how one could do it.
-    shell.language = 'python'
-    print(f"shell.language is : {shell.language}")
+    # it shows how one could do it. set() returns the
+    # value that the agent reports, or raises an error.
+    try:
+        print(f"shell.language is : {shell.set('language', 'python')}")
+    except FjageError as e:
+        print(f"Unable to set shell.language: {e!r}")
 

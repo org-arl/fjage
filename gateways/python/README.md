@@ -200,6 +200,62 @@ Gateway.register_message('org.example.CustomReq', CustomReq)
 
 Incoming classes that have not been registered are inflated as `Message` instances. The received `clazz` and data fields are retained, but fjagepy does not search loaded Python modules for a class with the same name.
 
+### Parameters
+
+Read and set the parameters of an agent with `get()` and `set()`. Names may be given with or without their qualifier.
+
+```python
+agent = gw.agent('S')
+agent.get('x')                          # value of a parameter
+agent.get('x', index=1, timeout=5000)   # indexed parameter, with a timeout in milliseconds
+agent.get()                             # dictionary of all parameters
+agent.set('x', 42)                      # returns the value reported by the agent, which may differ from 42
+```
+
+Attribute access is a shorthand: `agent.x`, `agent.x = 42` and `agent[1].x`. It gives `None` if the parameter cannot be read, and ignores failures to set it. Use `get()` and `set()` when failures matter. Names that start with `_` are never treated as parameters by the shorthand, and raise `AttributeError` without sending a request.
+
+`set()` with a value of `None` does not change the parameter, because the agent takes it as a request to get the value.
+
+### Finding Agents and Services
+
+```python
+gw.agents()                             # all agents visible through the gateway
+gw.services()                           # all services
+gw.canLocateAgent(gw.agent('shell'))    # True if visible, in the master or any container or gateway connected to it
+gw.agentForService(Services.SHELL)      # an agent, or None if no agent provides the service
+gw.agentsForService(Services.SHELL)     # a list, which may be empty
+```
+
+### Timeouts and Errors
+
+`receive()` and `request()` return `None` if no message arrives in time. Other failures raise one of these errors, which are all subclasses of `FjageError`:
+
+| Error | Also a | Raised when |
+|---|---|---|
+| `FjageTimeoutError` | `TimeoutError` | A parameter or directory call gets no response in time |
+| `ParameterUnavailableError` | | The agent does not report the requested parameter |
+| `GatewayClosedError` | `ConnectionError` | The gateway is closed, or is closed while the call is waiting |
+| `ConnectionFailedError` | `ConnectionError` | The `Gateway` constructor cannot connect. It tries only once. |
+| `ConnectionLostError` | `ConnectionError` | The connection is lost for good while the call is waiting, or the master container asks the gateway to shut down |
+| `ProtocolError` | | A response is not of the expected type |
+| `AuthFailureError` | | The master container denies the request, because the connection is not authorized to make it. This error is specific to fjagepy, and matches `AuthFailureException` in Java. |
+
+Invalid arguments raise `ValueError`, for example a `request()` without a recipient.
+
+`send()` returns `True` if the message was sent or queued, and `False` if the gateway is closed or the message has no recipient. `True` does not guarantee delivery. `subscribe()` and `unsubscribe()` return `False` if the gateway is closed, and `unsubscribe()` also if there was no such subscription.
+
+An `AgentID` created without a gateway cannot send messages. Its `send()` returns `False`, its `request()` returns `None`, and its `get()` and `set()` raise `RuntimeError`.
+
+### Reconnection
+
+If an established connection is lost, the gateway tries to reconnect every second, unless created with `reconnect=False`. While it is reconnecting:
+
+- Outgoing messages are queued, and sent in order once reconnected. The queue holds 512 messages. When it is full, the oldest is dropped and a warning is logged.
+- Calls that are waiting keep waiting, until a response arrives or they time out.
+- Subscriptions are kept, and so are received messages that have not been read.
+
+The gateway closes, and does not reconnect, when `close()` is called, when the master container asks it to shut down, or when the connection is lost with `reconnect=False`.
+
 ## Advanced Usage
 
 ### Custom Connectors
@@ -229,7 +285,7 @@ class MyCustomConnector(Connector):
 gw = Gateway(connector=MyCustomConnector('ws://localhost:8080/ws'))
 ```
 
-A connector defines its own constructor arguments; the Gateway simply uses the instance it is given. A connector that does not re-establish a lost connection by itself should override `reconnects()` to return `False`, so that the Gateway closes and wakes pending calls when the connection is lost. `TCPConnector(hostname, port, reconnect_delay)` may also be constructed explicitly, which is the only way to set a custom `reconnect_delay`.
+A connector defines its own constructor arguments; the Gateway simply uses the instance it is given. A connector that does not re-establish a lost connection by itself should override `reconnects()` to return `False`, so that the Gateway closes and pending calls fail when the connection is lost. Its `send()` should raise `ConnectionError` if the message cannot be written, and it should call `self._notify_connection(state)` when it connects or loses its connection, so that the Gateway knows when to queue messages and when to send them. The Gateway may call `disconnect()` from within the receive callback. `TCPConnector(hostname, port, reconnect_delay)` may also be constructed explicitly, which is the only way to set a custom `reconnect_delay`.
 
 > **Note:** up to fjagepy 2.2.0, `connector` took a Connector *class* (`Gateway(connector=TCPConnector)`). It now takes an instance.
 
