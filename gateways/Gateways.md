@@ -16,6 +16,7 @@ Gateways report failures with the following error types. Languages with exceptio
 | `ConnectionFailedError` | The first connection attempt to the master container fails. |
 | `ConnectionLostError` | An established connection fails and the operation cannot complete, either because the gateway will not reconnect or because fail-fast on disconnect is enabled. |
 | `ProtocolError` | A response arrives but is not of the expected type, for example a `ParameterReq` answered by something other than a `ParameterRsp`. |
+| `AuthFailureError` | The master container denies a `request()`, parameter or directory operation, by responding with `auth: false`. |
 
 A timeout in `receive()` or `request()` is not an error. These methods return `null`, or the language's equivalent, when no message arrives in time.
 
@@ -209,7 +210,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 ### `unsubscribe()` :: AgentID -> Boolean
 
 - Unsubscribes the gateway from a given topic.
-- Must return `false` if the gateway is closed.
+- Must return `true` if a subscription was removed, and `false` if there was none or the gateway is closed.
 
 ### `agentForService()` :: String service, (Int timeout) -> AgentID
 
@@ -319,6 +320,14 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Gateways may offer property access as a shorthand for `get()` and `set()`, with the parameter name as the property name. Indexed parameters are accessed by indexing the AgentID, for example `agent[index].property` and `agent[index].property = value`.
 - Property access is a convenience and may keep returning `null` on timeout or error instead of throwing. Some languages cannot return the agent-reported value from an assignment. Code that needs the error behavior or the reported value must call `get()` or `set()`.
 - Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language. [LanguageMappings.md](LanguageMappings.md) gives the reserved names for each language.
+
+### AgentID without an owner
+
+An AgentID created directly, rather than by a gateway, may have no gateway to use. No request is sent in this case.
+
+- `send()` must return `false`.
+- `request()` and `<<` must return `null`.
+- `get()` and `set()` must throw one of the language's own errors, since `null` is a valid parameter value. Property access may return `null` instead.
 
 ### Notes
 
