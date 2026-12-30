@@ -132,7 +132,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 ### `send()` :: Message -> Boolean
 
 - Sends a _Message_ to the recipient indicated in the message.
-- Must not block.
+- Must not wait for the message to be delivered or answered. May block while the transport is not accepting data.
 - Must return `true` if the message was accepted for transmission: written to the transport, buffered by it, or queued while connecting or reconnecting.
 - Must return `false` if the gateway is closed, or if the message has no recipient and so cannot be delivered.
 - `true` does not guarantee delivery.
