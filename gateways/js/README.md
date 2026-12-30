@@ -91,7 +91,7 @@ The gateway closes for good when you call `close()`, when the master container a
 ```js
 await gw.agents();                          // all agents visible through the gateway
 await gw.services();                        // all services visible through the gateway
-await gw.canLocateAgent('shell');           // true if the agent is visible, in any connected container
+await gw.canLocateAgent(gw.agent('shell')); // true if the agent is visible, in any connected container
 await gw.agentForService('org.arl.fjage.shell.Services.SHELL');     // null if there is none
 ```
 
@@ -106,7 +106,7 @@ await gw.agentForService('org.arl.fjage.shell.Services.SHELL');     // null if t
 | `FjageTimeoutError` | A parameter or directory call got no response within its timeout. |
 | `ParameterUnavailableError` | The agent's response does not contain the parameter. |
 | `ProtocolError` | The response is not of the expected type. |
-| `AuthFailureError` | The master container denied the request, as the connection is not allowed to make it. |
+| `AuthFailureError` | The master container denied the request, or the message whose response `receive()` waits for, as the connection is not allowed to send it. |
 | `GatewayClosedError` | The gateway is closed, or `close()` was called while the call was pending. |
 | `ConnectionFailedError` | The first connection to the master container failed. |
 | `ConnectionLostError` | The connection was lost while the call was pending, and the gateway will not reconnect or `cancelPendingOnDisconnect` is set. |

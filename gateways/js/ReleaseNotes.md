@@ -24,7 +24,7 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - **Breaking:** pending calls reject when the gateway closes, instead of waiting for their timeout. In Node.js, an unhandled rejection ends the process, so catch it even for calls whose result you ignore. Calls on a closed gateway reject with `GatewayClosedError`, and `send()`, `subscribe()` and `unsubscribe()` return `false`.
 - **Breaking:** `cancelPendingOnDisconnect` makes pending `request()`, parameter and directory calls reject with `ConnectionLostError`. Before, `request()` resolved to `null` and directory calls were not affected. It no longer affects `receive()`.
 - **Breaking:** `receive()` and `request()` resolve to `null` on a timeout, not `undefined`.
-- **Breaking:** `send()` returns `false` and `request()` rejects with a `TypeError` if the message has no recipient. `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if a parameter name is not a non-empty string, and so does `canLocateAgent()` without an agent.
+- **Breaking:** `send()` returns `false` and `request()` rejects with a `TypeError` if the message has no recipient. `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if a parameter name is not a non-empty string, and so do `canLocateAgent()` and `containsAgent()` if they do not get an `AgentID`. Use `gw.agent(name)` instead of a name.
 - **Breaking:** `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if the index is not an integer. Before, they ignored it and used the parameter without an index.
 - `send()` throws a `TypeError`, not a plain `Error`, if its argument is not a `Message`.
 - **Breaking:** byte arrays are decoded as signed values, from -128 to 127. Use `Uint8Array.from(array)` to get values from 0 to 255.
@@ -45,6 +45,7 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - A message that cannot be processed, such as one without a recipient, is logged and skipped. Before, it threw an uncaught error, and over TCP nothing after it was processed.
 - `request()`, parameter and directory calls reject with `AuthFailureError` if the master container denies them. Before, `request()` and parameter calls waited for their timeout, and `agentForService()` and `agentsForService()` looked as if no agent provided the service.
 - `containsAgent()` finds agents in other containers connected to the master container.
+- `receive()` rejects with `AuthFailureError` if it waits for the response to a message that the master container denied.
 
 ### Deprecated
 

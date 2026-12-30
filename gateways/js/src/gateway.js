@@ -8,6 +8,7 @@ import WSConnector from './wsconnector.js';
 import { JSONMessage, Actions } from './jsonmessage.js';
 import { FjageTimeoutError, GatewayClosedError, ConnectionFailedError, ConnectionLostError, ProtocolError, AuthFailureError } from './errors.js';
 
+const MAX_DENIED = 256;                      // max number of ids of denied messages to remember
 const DEFAULT_QUEUE_SIZE = 128;              // max number of old unreceived messages to store
 const DEFAULT_REQUEST_TIMEOUT = 1000;        // default timeout for request() in milliseconds
 const DEFAULT_DIRECTORY_TIMEOUT = 6000;      // default timeout for directory queries in milliseconds
@@ -119,6 +120,7 @@ export class Gateway {
     this._pending_receives = {};           // uuid to pending message mapping for receive() and request()
     this._eventListeners = {};             // external listeners wanting to listen internal events
     this._queue = [];                      // incoming message _queue
+    this._denied = new Set();              // ids of messages denied by the master container
     this.connected = false;               // connection status
     this._everConnected = false;          // has the first connection succeeded?
     this._closed = false;                 // closed gateways cannot be used again
@@ -279,8 +281,10 @@ export class Gateway {
       }
     } else if (!jsonMsg.action && jsonMsg.auth === false) {
       // master denied a message, which has the same id as the JSONMessage that carried it
-      Object.values(this._pending_receives).find(op => op.isRequest && op.filter.msgID == jsonMsg.id)
-        ?.reject(new AuthFailureError('Master container denied the request'));
+      this._denied.add(jsonMsg.id);
+      if (this._denied.size > MAX_DENIED) this._denied.delete(this._denied.values().next().value);
+      Object.values(this._pending_receives).filter(op => this._isDenied(op.filter))
+        .forEach(op => op.reject(new AuthFailureError('Master container denied the message')));
     } else if (jsonMsg.action == Actions.SHUTDOWN) {
       this._close(new ConnectionLostError('Master container asked the gateway to shut down'));
     } else {
@@ -429,6 +433,16 @@ export class Gateway {
     } else {
       return msg instanceof filter;
     }
+  }
+
+  /**
+  * Checks if a filter waits for the response to a message that the master container denied.
+  * @private
+  * @param {string|Object|function} filter
+  * @returns {boolean}
+  */
+  _isDenied(filter) {
+    return this._denied.has(filter instanceof Message ? filter.msgID : filter);
   }
 
   /**
@@ -614,21 +628,20 @@ export class Gateway {
   * Checks if an agent is visible through the gateway: in the master container, or in any
   * container or gateway connected to it.
   *
-  * @param {AgentID|string} agentID - the agent id to check
+  * @param {AgentID} agentID - the agent id to check
   * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
   * @returns {Promise<boolean>} - a promise which returns true if the agent is visible when resolved
   */
   async canLocateAgent(agentID, timeout=this._directoryTimeout) {
-    const name = agentID instanceof AgentID ? agentID.toJSON() : agentID;
-    if (!name || typeof name != 'string') throw new TypeError('agentID must be an AgentID or a non-empty string');
+    if (!(agentID instanceof AgentID)) throw new TypeError('agentID must be an AgentID');
     const agents = await this.agents(timeout);
-    return agents.some(aid => aid.toJSON() === name);
+    return agents.some(aid => aid.toJSON() === agentID.toJSON());
   }
 
   /**
   * @deprecated since version 3.0.0. Use `canLocateAgent()` instead.
   *
-  * @param {AgentID|string} agentID - the agent id to check
+  * @param {AgentID} agentID - the agent id to check
   * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
   * @returns {Promise<boolean>} - a promise which returns true if the agent is visible when resolved
   */
@@ -678,6 +691,7 @@ export class Gateway {
     if (!(msg instanceof Message)) throw new TypeError('Only a Message can be sent');
     if (!msg.recipient) return false;
     msg.sender = this.aid;
+    this._denied.delete(msg.msgID);   // it may be allowed this time
     this._sendEvent('txmsg', msg);
     const jsonMsg = JSONMessage.createSend(msg, true);
     return !!this._msgTx(jsonMsg);
@@ -711,7 +725,7 @@ export class Gateway {
   /**
   * Returns a response message received by the gateway. This method returns a {Promise} which resolves when
   * a response is received or if no response is received after the timeout. It rejects if the gateway is closed, or
-  * closes while waiting.
+  * closes while waiting, and with AuthFailureError if the master container denied the original message.
   *
   * @param {Function|Message|string} [filter] - original message to which a response is expected, or a message constructor for the type
   * of message to match, or a closure to use to match against the message. Matches any message if not specified
@@ -732,7 +746,9 @@ export class Gateway {
   async _receive(filter, timeout, isRequest=false) {
     this._checkOpen();
     const msg = this._getMessageFromQueue(filter);
-    if (msg || timeout == 0) return msg || null;
+    if (msg) return msg;
+    if (this._isDenied(filter)) throw new AuthFailureError('Master container denied the message');
+    if (timeout == 0) return null;
     this._checkOpen();    // the filter may have closed the gateway
     return this._addPending(this._pending_receives, UUID7.generate().toString(), timeout, op => {
       if (this.debug) console.log('Receive Timeout : ' + filter);

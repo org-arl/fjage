@@ -467,7 +467,7 @@ describe('Gateway lifecycle', function () {
     expect(gw.unsubscribe(gw.topic('t'))).toBeFalse();
     expect(() => gw.flush()).not.toThrow();
     for (const p of [gw.receive(), gw.receive(null, -1), gw.request(messageTo('a')), agent.request(new Message()), agent.get('x'), agent.set('x', 1),
-      gw.agents(), gw.services(), gw.canLocateAgent('a'), gw.agentForService('s'), gw.agentsForService('s')]) {
+      gw.agents(), gw.services(), gw.canLocateAgent(gw.agent('a')), gw.agentForService('s'), gw.agentsForService('s')]) {
       await expectAsync(p).toBeRejectedWithError(GatewayClosedError);
     }
     expect(socket.send).not.toHaveBeenCalled();
@@ -592,7 +592,7 @@ describe('Gateway lifecycle', function () {
   it('should reject directory queries that the master container denies', async function () {
     createGateway();
     openConnection();
-    for (const query of [() => gw.agents(), () => gw.services(), () => gw.canLocateAgent('a'), () => gw.agentForService('s'), () => gw.agentsForService('s')]) {
+    for (const query of [() => gw.agents(), () => gw.services(), () => gw.canLocateAgent(gw.agent('a')), () => gw.agentForService('s'), () => gw.agentsForService('s')]) {
       socket.send.calls.reset();
       const result = query();
       const [{ id, action }] = sentMessages();
@@ -616,6 +616,20 @@ describe('Gateway lifecycle', function () {
     }
     for (const other of others) await expectAsync(other).toBePending();
     others.forEach(other => other.catch(() => {}));   // rejects when the gateway closes
+  });
+
+  it('should reject a receive for the response to a message that the master container denies', async function () {
+    createGateway();
+    openConnection();
+    const msg = messageTo('a');
+    const deny = () => gw._onMsgRx(JSON.stringify({ id: msg.msgID, inResponseTo: 'send', auth: false }));
+    gw.send(msg);
+    const pending = [gw.receive(msg, -1), gw.receive(msg.msgID, -1)];
+    deny();
+    for (const p of [...pending, gw.receive(msg), gw.receive(msg, -1)]) await expectAsync(p).toBeRejectedWithError(AuthFailureError);
+    expect(await gw.receive()).toBeNull();
+    gw.send(msg);
+    expect(await gw.receive(msg)).toBeNull();
   });
 
   it('should report whether a subscription was removed', function () {
@@ -654,7 +668,7 @@ describe('Gateway lifecycle', function () {
   it('should look for an agent in the list of agents', async function () {
     createGateway();
     openConnection();
-    for (const [arg, expected] of [['S', true], [new AgentID('S'), true], [new AgentID('S', true), false], ['T', false]]) {
+    for (const [arg, expected] of [[new AgentID('S'), true], [new AgentID('S', true), false], [new AgentID('T'), false]]) {
       socket.send.calls.reset();
       const result = gw.canLocateAgent(arg);
       const [query] = sentMessages();
@@ -663,11 +677,12 @@ describe('Gateway lifecycle', function () {
       expect(await result).toBe(expected);
     }
     socket.send.calls.reset();
-    for (const arg of [undefined, '', {}]) await expectAsync(gw.canLocateAgent(arg)).toBeRejectedWithError(TypeError);
+    for (const arg of [undefined, 'S', {}]) await expectAsync(gw.canLocateAgent(arg)).toBeRejectedWithError(TypeError);
     expect(sentMessages()).toEqual([]);
     spyOn(gw, 'canLocateAgent').and.resolveTo(true);
-    expect(await gw.containsAgent('S', 500)).toBeTrue();
-    expect(gw.canLocateAgent).toHaveBeenCalledOnceWith('S', 500);
+    const aid = gw.agent('S');
+    expect(await gw.containsAgent(aid, 500)).toBeTrue();
+    expect(gw.canLocateAgent).toHaveBeenCalledOnceWith(aid, 500);
   });
 
   it('should reject a directory response without a list', async function () {
@@ -1107,9 +1122,9 @@ describe('A Gateway', function () {
 
   it('should be able to locate an agent in another container', async function() {
     const gw = new Gateway(gwOpts);
-    expect(await gw.canLocateAgent('remote')).toBeTrue();
+    expect(await gw.canLocateAgent(gw.agent('remote'))).toBeTrue();
     expect(await gw.canLocateAgent(gw.agent('S'))).toBeTrue();
-    expect(await gw.canLocateAgent('T')).toBeFalse();
+    expect(await gw.canLocateAgent(gw.agent('T'))).toBeFalse();
     gw.close();
   });
 
