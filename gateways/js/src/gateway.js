@@ -729,6 +729,7 @@ export class Gateway {
     this._checkOpen();
     const msg = this._getMessageFromQueue(filter);
     if (msg || timeout == 0) return msg || null;
+    this._checkOpen();    // the filter may have closed the gateway
     return this._addPending(this._pending_receives, UUID7.generate().toString(), timeout, op => {
       if (this.debug) console.log('Receive Timeout : ' + filter);
       op.resolve(null);

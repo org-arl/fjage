@@ -642,15 +642,16 @@ describe('Gateway lifecycle', function () {
     createGateway();
     openConnection();
     for (const [arg, expected] of [['S', true], [new AgentID('S'), true], [new AgentID('S', true), false], ['T', false]]) {
-      for (const method of ['canLocateAgent', 'containsAgent']) {
-        socket.send.calls.reset();
-        const result = gw[method](arg);
-        const [query] = sentMessages();
-        expect(query.action).toBe('agents');
-        gw._onMsgRx(JSON.stringify({ id: query.id, inResponseTo: 'agents', agentIDs: ['S', 'shell'] }));
-        expect(await result).toBe(expected);
-      }
+      socket.send.calls.reset();
+      const result = gw.canLocateAgent(arg);
+      const [query] = sentMessages();
+      expect(query.action).toBe('agents');
+      gw._onMsgRx(JSON.stringify({ id: query.id, inResponseTo: 'agents', agentIDs: ['S', 'shell'] }));
+      expect(await result).toBe(expected);
     }
+    spyOn(gw, 'canLocateAgent').and.resolveTo(true);
+    expect(await gw.containsAgent('S', 500)).toBeTrue();
+    expect(gw.canLocateAgent).toHaveBeenCalledOnceWith('S', 500);
   });
 
   it('should reject a directory response without a list', async function () {
