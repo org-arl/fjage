@@ -16,7 +16,7 @@ Gateways report failures with the following error types. Languages with exceptio
 | `ConnectionFailedError` | The first connection attempt to the master container fails. |
 | `ConnectionLostError` | An established connection fails and the operation cannot complete, either because the gateway will not reconnect or because fail-fast on disconnect is enabled. |
 | `ProtocolError` | A response arrives but is not of the expected type, for example a `ParameterReq` answered by something other than a `ParameterRsp`. |
-| `AuthFailureError` | The master container denies a message, parameter or directory operation, by responding with `auth: false`. |
+| `AuthFailureError` | The master container denies a `request()`, parameter or directory operation, by responding with `auth: false`. |
 
 A timeout in `receive()` or `request()` is not an error. These methods return `null`, or the language's equivalent, when no message arrives in time.
 
@@ -52,7 +52,7 @@ stateDiagram-v2
 
 - The gateway makes a single attempt to connect to the master container. The attempt succeeds when the transport is open, for example when a TCP connection is established or a serial port is opened. If it fails, the gateway closes. A target that does not exist is not retried.
 - Automatic reconnection, if supported, applies only after the first connection has succeeded.
-- `send()` puts outgoing messages in a queue instead of writing them to the transport itself. While connecting or reconnecting, they stay in the queue until the gateway is connected. The queue must be bounded, and each gateway chooses its size. When the queue is full, `send()` returns `false` and does not queue the message. Messages already in the queue are kept. Any messages still in the queue when the gateway closes are discarded.
+- `send()` puts outgoing messages in a queue instead of writing them to the transport itself. While connecting or reconnecting, they stay in the queue until the gateway is connected. The queue may be bounded, and each gateway chooses its size. When a bounded queue is full, `send()` returns `false` and does not queue the message. Messages already in the queue are kept. Any messages still in the queue when the gateway closes are discarded.
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - If the queue is full, `request()`, parameter and directory operations give the same result as when no response arrives: `request()` returns `null`, and the others throw `FjageTimeoutError`. They may do so immediately, without waiting for the timeout.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
@@ -150,7 +150,6 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must **block** for timeout milliseconds otherwise.
 - Must default timeout to 0 milliseconds if not specified.
 - Must return `null` if no message arrives within the timeout.
-- Must throw `AuthFailureError` if the filter is a message that the master container denied.
 - Must throw `GatewayClosedError` if the gateway is closed. If the gateway closes while waiting, must throw the error for the cause of the close, as described in [Connection state](#connection-state).
 
 ### `request()` :: Message, (Int timeout) -> Message
