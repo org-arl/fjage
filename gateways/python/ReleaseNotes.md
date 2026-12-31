@@ -7,7 +7,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 ### Added
 
 - `Connector.reconnects()`, which says whether a connector re-establishes a lost connection by itself. The gateway closes when it loses a connection that will not be re-established. It returns `True` by default, and `TCPConnector` and `SerialConnector` return `False` when `reconnect_delay` is -1.
-- Error types `FjageError`, `FjageTimeoutError`, `ParameterUnavailableError`, `GatewayClosedError`, `ConnectionFailedError`, `ConnectionLostError` and `ProtocolError`, as defined by the [gateway specification](../Gateways.md), and `AuthFailureError` for requests that the master container denies ([#612](https://github.com/org-arl/fjage/issues/612)).
+- Error types `FjageError`, `FjageTimeoutError`, `ParameterUnavailableError`, `GatewayClosedError`, `ConnectionFailedError`, `ConnectionLostError`, `ProtocolError` and `AuthFailureError`, as defined by the [gateway specification](../Gateways.md) ([#612](https://github.com/org-arl/fjage/issues/612)).
 - `Gateway.canLocateAgent()` and `can_locate_agent()`, which find agents in the master container and in any container or gateway connected to it ([#279](https://github.com/org-arl/fjage/issues/279)).
 - `AgentID.get(name, index, timeout)` and `AgentID.set(name, value, index, timeout)`, which raise an error if they fail.
 - Messages sent while the gateway is reconnecting are queued, up to 512 of them, and sent once it has reconnected.
@@ -34,7 +34,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 - **Breaking:** The first argument of `AgentID.get()` is the parameter name. Use `aid.get(index=1)` instead of `aid.get(1)`. The index defaults to the one selected with `aid[index]`, which `aid[index].get()` used to ignore.
 - **Breaking:** The gateway closes when the master container sends `shutdown`, instead of reconnecting.
 - **Breaking:** Attributes of an `AgentID` that start with `_` raise `AttributeError` instead of being read or set as parameters, so that `hasattr()` and IPython display hooks work. Use `get()` and `set()` for parameters with such names.
-- **Breaking:** `send()` on an `AgentID` without a gateway returns `False`, and `request()` returns `None`, instead of raising `RuntimeError`. This matches the Java gateway.
+- **Breaking:** `send()` on an `AgentID` without a gateway returns `False` instead of raising `RuntimeError`, and `request()`, `get()` and `set()` raise `ValueError` instead.
 - `Gateway.send()` and `AgentID.send()` return `True` or `False` instead of `None`.
 - `TCPConnector` and `SerialConnector` wait 1 second before reconnecting by default instead of 5, like the Java gateway.
 - **Breaking:** The built-in message classes (`ParameterReq`, `ParameterRsp`, `PutFileReq`, `GetFileReq`, `GetFileRsp`, `DeleteFileReq`, `ShellExecReq`) no longer define their own constructors and take fields as keyword arguments only, e.g. `GetFileReq(filename='a.txt')` instead of `GetFileReq('a.txt')`. Their first two positional arguments are now `in_reply_to_msg` and `perf`, as for `Message`, and passing anything other than a `Message` and a `Performative` there raises `TypeError`.

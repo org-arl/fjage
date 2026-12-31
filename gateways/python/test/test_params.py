@@ -124,10 +124,12 @@ def test_reserved_names_do_not_send_requests():
 def test_unowned():
     aid = AgentID('a')
     assert aid.send(Message()) is False
-    assert aid.request(Message()) is None
+    for fn in (lambda: aid.request(Message()), lambda: aid << Message(), aid.get, lambda: aid.get('x'),
+               lambda: aid.set('x', 1)):
+        with pytest.raises(ValueError):
+            fn()
     assert aid.x is None
-    with pytest.raises(RuntimeError):
-        aid.get('x')
+    aid.x = 1
 
 
 @pytest.mark.parametrize('index', [1.5, 'x', True])
@@ -141,8 +143,3 @@ def test_invalid_index(index):
     with pytest.raises(ValueError):
         aid[index].x
     assert aid.owner.requests == []
-
-
-def test_request_without_owner_logs_warning(caplog):
-    assert AgentID('a').request(Message()) is None
-    assert 'Request to a not sent' in caplog.text

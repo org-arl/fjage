@@ -99,14 +99,14 @@ class AgentID:
             timeout (int, optional): timeout in milliseconds. Defaults to owner's timeout.
 
         Returns:
-            Response message, or None on timeout or if this AgentID has no owner
+            Response message, or None on timeout
 
         Raises:
+            ValueError: if this AgentID has no owner
             FjageError: as for :py:meth:`Gateway.request`
         """
         if self.owner is None:
-            logger.warning(f"Request to {self.name} not sent: AgentID has no owner")
-            return None
+            raise ValueError(f"Request to {self.name} not sent: AgentID has no owner")
         msg.recipient = self
         return self.owner.request(msg, self._timeout if timeout is None else timeout)
 
@@ -123,11 +123,11 @@ class AgentID:
             value of the parameter, or a dictionary of all parameters and their values if no name is given
 
         Raises:
-            ValueError: if name is not a non-empty string, or index is not an integer
+            ValueError: if name is not a non-empty string, index is not an integer, or this AgentID has no owner
             ParameterUnavailableError: if the response does not contain the parameter
             FjageTimeoutError: if the agent does not respond in time
             ProtocolError: if the response is not a ParameterRsp
-            RuntimeError: if this AgentID has no owner
+            AuthFailureError: if the master container denies the request
         """
         req = self._parameter_req(index)
         if name is None:
@@ -149,11 +149,11 @@ class AgentID:
             value reported by the agent, which may differ from the value requested
 
         Raises:
-            ValueError: if name is not a non-empty string, or index is not an integer
+            ValueError: if name is not a non-empty string, index is not an integer, or this AgentID has no owner
             ParameterUnavailableError: if the response does not contain the parameter
             FjageTimeoutError: if the agent does not respond in time
             ProtocolError: if the response is not a ParameterRsp
-            RuntimeError: if this AgentID has no owner
+            AuthFailureError: if the master container denies the request
         """
         self._check_name(name)
         return self._reported_value(name, self._request_params(self._parameter_req(index).set(name, value), timeout))
@@ -180,8 +180,6 @@ class AgentID:
 
     def _request_params(self, req: ParameterReq, timeout: Optional[int] = None) -> ParameterRsp:
         from .Message import ParameterRsp
-        if self.owner is None:
-            raise RuntimeError('Unowned AgentID cannot access parameters')
         rsp = self.request(req, timeout)
         if rsp is None:
             raise FjageTimeoutError(f"No response from {self.name} to a parameter request")

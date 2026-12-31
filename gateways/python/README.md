@@ -238,13 +238,13 @@ gw.agentsForService(Services.SHELL)     # a list, which may be empty
 | `ConnectionFailedError` | `ConnectionError` | The `Gateway` constructor cannot connect. It tries only once. |
 | `ConnectionLostError` | `ConnectionError` | The connection is lost for good while the call is waiting, or the master container asks the gateway to shut down |
 | `ProtocolError` | | A response is not of the expected type |
-| `AuthFailureError` | | The master container denies the request, because the connection is not authorized to make it. This error is specific to fjagepy, and matches `AuthFailureException` in Java. |
+| `AuthFailureError` | | The master container denies a message, parameter or directory call, because the connection is not authorized to make it. |
 
 Invalid arguments raise `ValueError`, for example a `request()` without a recipient.
 
 `send()` returns `True` if the message was sent or queued, and `False` if the gateway is closed or the message has no recipient. `True` does not guarantee delivery. `send()` may block while the container is not reading. If nothing can be written for 10 seconds, the connection is considered lost. `close()` discards messages that are queued until the gateway reconnects. `subscribe()` and `unsubscribe()` return `False` if the gateway is closed, and `unsubscribe()` also if there was no such subscription.
 
-An `AgentID` created without a gateway cannot send messages. Its `send()` returns `False`, its `request()` returns `None`, and its `get()` and `set()` raise `RuntimeError`.
+An `AgentID` created without a gateway cannot send messages. Its `send()` returns `False`, and its `request()`, `get()` and `set()` raise `ValueError`.
 
 ### Reconnection
 
