@@ -242,15 +242,31 @@ gw.agentsForService(Services.SHELL)     # a list, which may be empty
 
 Invalid arguments raise `ValueError`, for example a `request()` without a recipient.
 
-`send()` returns `True` if the message was sent or queued, and `False` if the gateway is closed or the message has no recipient. `True` does not guarantee delivery. `send()` may block while the container is not reading. If nothing can be written for 10 seconds, the connection is considered lost. `close()` discards messages that are queued until the gateway reconnects. `subscribe()` and `unsubscribe()` return `False` if the gateway is closed, and `unsubscribe()` also if there was no such subscription.
+`subscribe()` and `unsubscribe()` return `False` if the gateway is closed or the outgoing queue is full, and `unsubscribe()` also if there was no such subscription.
 
 An `AgentID` created without a gateway cannot send messages. Its `send()` returns `False`, and its `request()`, `get()` and `set()` raise `ValueError`.
+
+### Sending
+
+`send()` does not block. It puts the message in a queue, which is written to the container in the background, and returns `True`. It returns `False` if the gateway is closed, the queue is full, or the message has no recipient. `True` does not guarantee delivery.
+
+The queue holds 512 messages. When it is full, `request()` returns `None`, and parameter and directory calls raise `FjageTimeoutError`, without waiting. A program that sends many messages in a loop should check the result of `send()`, and call `drain()` to make room.
+
+```python
+if not gw.send(msg):
+    gw.drain()                          # wait for up to 5 seconds
+    gw.send(msg)
+```
+
+`drain(timeout)` waits until the messages queued so far are written, including while the gateway reconnects. It returns `False` if the timeout expires or the gateway is closed. The messages stay queued after a timeout.
+
+`close()` waits for the queued messages to be written before it disconnects. It gives up if the connection is lost, or if the container does not read anything for 10 seconds. If the gateway is not connected, it discards them without waiting. Always call `close()` or `drain()` before a program exits, or messages that are still queued are lost.
 
 ### Reconnection
 
 If an established connection is lost, the gateway tries to reconnect every second, unless created with `reconnect=False`. While it is reconnecting:
 
-- Outgoing messages are queued, and sent in order once reconnected. The queue holds 512 messages. When it is full, the oldest is dropped and a warning is logged.
+- Outgoing messages stay queued, and are sent in order once reconnected.
 - Calls that are waiting keep waiting, until a response arrives or they time out.
 - Subscriptions are kept, and so are received messages that have not been read.
 
@@ -285,7 +301,7 @@ class MyCustomConnector(Connector):
 gw = Gateway(connector=MyCustomConnector('ws://localhost:8080/ws'))
 ```
 
-A connector defines its own constructor arguments; the Gateway simply uses the instance it is given. A connector that does not re-establish a lost connection by itself should override `reconnects()` to return `False`, so that the Gateway closes and pending calls fail when the connection is lost. Its `send()` should raise `ConnectionError` if the message cannot be written, and it should call `self._notify_connection(state)` when it connects or loses its connection, so that the Gateway knows when to queue messages and when to send them. The Gateway may call `disconnect()` from within the receive callback. `TCPConnector(hostname, port, reconnect_delay)` may also be constructed explicitly, which is the only way to set a custom `reconnect_delay`.
+A connector defines its own constructor arguments; the Gateway simply uses the instance it is given. A connector that does not re-establish a lost connection by itself should override `reconnects()` to return `False`, so that the Gateway closes and pending calls fail when the connection is lost. Its `send()` should raise `ConnectionError` if the message cannot be written, and not block forever, since `close()` waits for it. It should also call `self._notify_connection(state)` when it connects or loses its connection, so that the Gateway knows when to queue messages and when to send them. The Gateway may call `disconnect()` from within the receive callback. `TCPConnector(hostname, port, reconnect_delay)` may also be constructed explicitly, which is the only way to set a custom `reconnect_delay`.
 
 > **Note:** up to fjagepy 2.2.0, `connector` took a Connector *class* (`Gateway(connector=TCPConnector)`). It now takes an instance.
 

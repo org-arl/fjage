@@ -211,6 +211,7 @@ def test_calls_after_close(gw):
     assert gw.agent('a').send(Message()) is False
     assert gw.subscribe(topic) is False
     assert gw.unsubscribe(topic) is False
+    assert gw.drain() is False
     assert gw.agent('a').x is None
     gw.flush()
 
@@ -324,15 +325,57 @@ def test_messages_are_queued_while_reconnecting(gw, server):
     assert [line['message']['data']['n'] for line in lines[1:]] == [0, 1, 2]
 
 
-def test_full_outgoing_queue_drops_oldest(gw, server, monkeypatch, caplog):
+def test_full_outgoing_queue(gw, server, monkeypatch):
+    """With a full queue, calls should fail at once, and the messages already queued should be kept."""
     monkeypatch.setattr(sys.modules['fjagepy.Gateway'], 'MAX_OUTBOX_SIZE', 2)
+    old, new = gw.topic('old'), gw.topic('new')
+    gw.subscribe(old)
+    assert gw.drain() is True
     go_offline(gw, server)
-    for n in range(3):
-        assert gw.send(numbered(gw, n)) is True
-    assert 'dropping the oldest' in caplog.text
+    assert [gw.send(numbered(gw, n)) for n in range(3)] == [True, True, False]
+    t0 = time.monotonic()
+    assert gw.request(numbered(gw, 3), timeout=10000) is None
+    for fn in (lambda: gw.agents(timeout=10000), lambda: gw.agent('a').get('x', timeout=10000)):
+        with pytest.raises(FjageTimeoutError):
+            fn()
+    assert gw.subscribe(new) is False
+    assert gw.unsubscribe(old) is False
+    assert time.monotonic() - t0 < 1.0
     server.accept()
-    server.expect(watching(gw.aid.get_name()))
-    assert [json.loads(server.rx.readline())['message']['data']['n'] for _ in range(2)] == [1, 2]
+    assert set(json.loads(server.rx.readline())['agentIDs']) == {'#old', gw.aid.get_name()}
+    assert [json.loads(server.rx.readline())['message']['data']['n'] for _ in range(2)] == [0, 1]
+    assert gw.drain() is True
+    assert gw.send(numbered(gw, 4)) is True
+
+
+def test_drain(gw, server):
+    """drain() should wait for the queued messages, across a reconnection, and keep them on a timeout."""
+    assert gw.drain(timeout=0) is True
+    go_offline(gw, server)
+    gw.send(numbered(gw, 1))
+    assert gw.drain(timeout=0) is False
+    assert gw.drain(timeout=20) is False
+    accepting = threading.Thread(target=server.accept, daemon=True)
+    accepting.start()
+    assert gw.drain() is True
+    accepting.join(TIMEOUT)
+    assert json.loads(server.expect(action('send')))['message']['data']['n'] == 1
+
+
+def test_close_wakes_drain(gw, server, monkeypatch):
+    monkeypatch.setattr(gw.connector, 'reconnect_delay', 10)
+    go_offline(gw, server)
+    gw.send(numbered(gw, 1))
+    results = []
+    call = threading.Thread(target=lambda: results.append(gw.drain(timeout=Gateway.BLOCKING)), daemon=True)
+    call.start()
+    time.sleep(0.1)
+    assert call.is_alive()
+    t0 = time.monotonic()
+    gw.close()
+    assert time.monotonic() - t0 < 1.0
+    call.join(TIMEOUT)
+    assert results == [False]
 
 
 def test_directory_call_while_reconnecting(gw, server):
@@ -344,38 +387,91 @@ def test_directory_call_while_reconnecting(gw, server):
     assert [aid.get_name() for aid in call.join()] == ['a']
 
 
-def test_large_send_to_slow_reader(gw, server):
-    """A send that has to wait for the reader should not break the connection."""
+def large(gw, size=20_000_000):
     msg = request_msg(gw)
-    msg.text = 'x' * 20_000_000
-    sender = threading.Thread(target=lambda: gw.send(msg), daemon=True)
-    sender.start()
-    time.sleep(0.5)
+    msg.text = 'x' * size
+    return msg
+
+
+def test_large_send_to_slow_reader(gw, server):
+    """A message that has to wait for the reader should not break the connection."""
+    gw.send(large(gw))
+    assert gw.drain(timeout=500) is False
     server.conn.settimeout(20)
     line = server.expect(action('send'))
     assert len(line) > 20_000_000
-    sender.join(TIMEOUT)
+    assert gw.drain() is True
     assert gw.is_connected()
 
 
-def test_close_ends_blocked_send(gw):
-    """close() should not wait for a send() on another thread that the container does not read."""
-    msg = request_msg(gw)
-    msg.text = 'x' * 20_000_000
-    sent = []
-    sender = threading.Thread(target=lambda: sent.extend(gw.send(msg) for _ in range(5)), daemon=True)
-    sender.start()
-    time.sleep(0.5)
-    assert sender.is_alive()
+def test_stuck_write_blocks_nothing_else(gw, server):
+    """While the container is not reading, send() should return at once and messages should still be received."""
+    gw.send(large(gw))
+    time.sleep(0.2)
+    t0 = time.monotonic()
+    assert gw.send(request_msg(gw)) is True
+    assert gw.request(request_msg(gw), timeout=50) is None
+    assert time.monotonic() - t0 < 1.0
+    server.send('{"alive": true}')
+    server.send(JSONMessage.createSend(msg=Message(recipient=gw.aid), relay=True).to_json())
+    assert gw.receive(timeout=1000) is not None
+    server.conn.settimeout(20)
+    server.expect(action('send'))
+    assert server.rx.readline().strip() == '{"alive": true}'  # ahead of the queued messages
+
+
+def test_close_gives_up_on_stuck_write(gw, monkeypatch):
+    monkeypatch.setattr(sys.modules['fjagepy.TCPConnector'], 'SEND_TIMEOUT', 0.3)
+    gw.send(large(gw))
     t0 = time.monotonic()
     gw.close()
     assert time.monotonic() - t0 < 2.0
-    sender.join(TIMEOUT)
-    assert sent[-1] is False
+    assert not gw.is_connected()
+
+
+def test_close_waits_for_slow_reader(gw, server, monkeypatch):
+    """close() should not give up while the container is reading, however slowly."""
+    monkeypatch.setattr(sys.modules['fjagepy.TCPConnector'], 'SEND_TIMEOUT', 0.5)
+    gw.send(large(gw))
+    received = bytearray()
+
+    def read_slowly():
+        for _ in range(10):
+            time.sleep(0.15)
+            for _ in range(20):
+                received.extend(server.conn.recv(65536))
+        while data := server.conn.recv(1 << 20):
+            received.extend(data)
+
+    reader = threading.Thread(target=read_slowly, daemon=True)
+    reader.start()
+    t0 = time.monotonic()
+    gw.close()
+    assert time.monotonic() - t0 > 1.0
+    reader.join(TIMEOUT)
+    assert received.endswith(b'}\n{"alive": false}\n')
+    assert len(received) > 20_000_000
+
+
+def test_failed_write_is_retried(gw, server, monkeypatch):
+    """A connector that fails to send without reporting a lost connection should be tried again."""
+    monkeypatch.setattr(sys.modules['fjagepy.Gateway'], 'RETRY_DELAY', 0.05)
+    assert gw.drain() is True
+    write, failures = gw.connector.send, [ConnectionError('busy'), ConnectionError('busy')]
+
+    def flaky(line):
+        if failures:
+            raise failures.pop()
+        write(line)
+
+    monkeypatch.setattr(gw.connector, 'send', flaky)
+    gw.send(numbered(gw, 1))
+    assert gw.drain() is True
+    assert json.loads(server.expect(action('send')))['message']['data']['n'] == 1
 
 
 def test_blocked_send_loses_connection(gw, server, monkeypatch):
-    """A send() that makes no progress should give up the connection, and send the message on the next one."""
+    """A write that makes no progress should give up the connection, and send the message on the next one."""
     monkeypatch.setattr(sys.modules['fjagepy.TCPConnector'], 'SEND_TIMEOUT', 0.3)
     msg = numbered(gw, 1)
     msg.text = 'x' * 50_000_000
@@ -411,11 +507,11 @@ def test_close_after_send(gw, server):
     lines = []
     reader = threading.Thread(target=lambda: lines.extend(json.loads(line) for line in server.rx), daemon=True)
     reader.start()
-    for i in range(2000):
+    for i in range(500):
         assert gw.send(numbered(gw, i)) is True
     gw.close()
     reader.join(TIMEOUT)
-    assert [line['message']['data']['n'] for line in lines if line.get('action') == 'send'] == list(range(2000))
+    assert [line['message']['data']['n'] for line in lines if line.get('action') == 'send'] == list(range(500))
     assert lines[-1] == {'alive': False}
 
 

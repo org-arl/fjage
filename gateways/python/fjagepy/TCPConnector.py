@@ -100,13 +100,6 @@ class TCPConnector(Connector):
                 self._cleanup_socket()
                 raise ConnectionError(f"Failed to send message: {e}")
 
-    def sign_off(self, msg: str) -> None:
-        """Send a last message just before disconnect(), without waiting for the other side to read."""
-        self._stop_event.set()  # ends a send() that is blocked, and lets others finish
-        with self._lock:
-            if self._connected and self._socket:
-                self._socket.send((msg + "\n").encode())  # fails if there is no space, as the socket is non-blocking
-
     def __details__(self):
         return f"host:{self.hostname}:{self.port}"
 

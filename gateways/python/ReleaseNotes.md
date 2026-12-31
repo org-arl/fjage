@@ -10,7 +10,8 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 - Error types `FjageError`, `FjageTimeoutError`, `ParameterUnavailableError`, `GatewayClosedError`, `ConnectionFailedError`, `ConnectionLostError`, `ProtocolError` and `AuthFailureError`, as defined by the [gateway specification](../Gateways.md) ([#612](https://github.com/org-arl/fjage/issues/612)).
 - `Gateway.canLocateAgent()` and `can_locate_agent()`, which find agents in the master container and in any container or gateway connected to it ([#279](https://github.com/org-arl/fjage/issues/279)).
 - `AgentID.get(name, index, timeout)` and `AgentID.set(name, value, index, timeout)`, which raise an error if they fail.
-- Messages sent while the gateway is reconnecting are queued, up to 512 of them, and sent once it has reconnected.
+- `Gateway.drain(timeout)`, which waits until the queued messages are written, and returns whether they were.
+- Messages sent while the gateway is reconnecting are queued, and sent once it has reconnected.
 - Lists of complex numbers are sent like complex numpy arrays, so a received message that contains one can be forwarded. This, and sending numpy arrays, also works in each entry of a `ParameterReq` with several parameters.
 
 ### Changed
@@ -35,6 +36,8 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 - **Breaking:** The gateway closes when the master container sends `shutdown`, instead of reconnecting.
 - **Breaking:** Attributes of an `AgentID` that start with `_` raise `AttributeError` instead of being read or set as parameters, so that `hasattr()` and IPython display hooks work. Use `get()` and `set()` for parameters with such names.
 - **Breaking:** `send()` on an `AgentID` without a gateway returns `False` instead of raising `RuntimeError`, and `request()`, `get()` and `set()` raise `ValueError` instead.
+- **Breaking:** `send()` queues the message and returns, instead of writing it itself. The queue holds 512 messages. When it is full, `send()`, `subscribe()` and `unsubscribe()` return `False`, `request()` returns `None`, and parameter and directory calls raise `FjageTimeoutError`. Call `close()` or `drain()` before a program exits, or messages that are still queued are lost.
+- `Gateway.close()` waits for the queued messages to be written, unless the connection is lost or the container does not read anything for 10 seconds.
 - `Gateway.send()` and `AgentID.send()` return `True` or `False` instead of `None`.
 - `TCPConnector` and `SerialConnector` wait 1 second before reconnecting by default instead of 5, like the Java gateway.
 - **Breaking:** The built-in message classes (`ParameterReq`, `ParameterRsp`, `PutFileReq`, `GetFileReq`, `GetFileRsp`, `DeleteFileReq`, `ShellExecReq`) no longer define their own constructors and take fields as keyword arguments only, e.g. `GetFileReq(filename='a.txt')` instead of `GetFileReq('a.txt')`. Their first two positional arguments are now `in_reply_to_msg` and `perf`, as for `Message`, and passing anything other than a `Message` and a `Performative` there raises `TypeError`.
@@ -54,7 +57,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 
 - `Gateway.close()` wakes every pending `receive()`, `request()` and directory query on other threads, and a `receive()` called after `close()` fails instead of blocking. Previously a `receive(timeout=Gateway.BLOCKING)` stayed blocked forever, and timed calls waited out their full timeout ([#578](https://github.com/org-arl/fjage/issues/578)).
 - With reconnection disabled, losing the connection closes the gateway, which wakes pending calls the same way, since no reply can arrive.
-- A large message to a slow container no longer fails and drops the connection after 0.1 seconds. `send()` waits while the container is not reading, and considers the connection lost if nothing can be written for 10 seconds. `close()` on another thread ends the wait.
+- A large message to a slow container no longer fails and drops the connection after 0.1 seconds. The connection is considered lost if nothing can be written for 10 seconds.
 - `request()` always gets the response to its message. Previously, a `receive()` waiting on another thread could take it.
 - `receive()` and `request()` no longer miss a message that arrives just as they start to wait.
 - A non-ASCII character split between two reads no longer drops a TCP connection, or gets garbled over a serial port.

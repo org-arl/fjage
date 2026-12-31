@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 SEND_TIMEOUT = 10  # seconds without progress before a send() fails
-CLOSE_TIMEOUT = 1  # seconds for a send() in progress, or for signing off, on closing
+CLOSE_TIMEOUT = 1  # seconds for a send() in progress to finish on disconnecting
 SEND_SIZE = 256    # bytes to write at a time, small enough to take less than that at a low baud rate
 
 
@@ -109,14 +109,6 @@ class SerialConnector(Connector):
                 self._connected = False
                 self._cleanup_port()
                 raise ConnectionError(f"Failed to send message: {e}")
-
-    def sign_off(self, msg: str) -> None:
-        """Send a last message just before disconnect(), giving up after CLOSE_TIMEOUT."""
-        self._end_send()
-        with self._lock:
-            if self._connected and self._port:
-                self._set_write_timeout(self._port, CLOSE_TIMEOUT)
-                self._port.write((msg + "\n").encode())
 
     def __details__(self):
         return f"dev:{self.devname}@{self.baud}"
