@@ -125,6 +125,8 @@ let gw = Gateway::with_options("localhost", 5081, options)?;
 
 Parameter access and the lookup calls take no timeout argument. They use the gateway's request timeout and directory timeout.
 
+A timeout does not cancel a request. A request that was already sent, or is still waiting to be sent, may be carried out after the call has timed out. The same holds for a parameter that is being set.
+
 ## Agent IDs
 
 An `AgentID` names an agent or a topic.
