@@ -648,12 +648,9 @@ describe('Gateway lifecycle', function () {
   it('should not send anything from an AgentID without an owner', async function () {
     const aid = new AgentID('a');
     expect(aid.send(new Message())).toBeFalse();
-    spyOn(console, 'warn');
-    expect(await aid.request(new Message())).toBeNull();
-    expect(console.warn).toHaveBeenCalledOnceWith(jasmine.stringMatching(/no owner/));
-    await expectAsync(aid.get('x')).toBeRejectedWithError(Error, /Unowned/);
-    await expectAsync(aid.get()).toBeRejectedWithError(Error, /Unowned/);
-    await expectAsync(aid.set('x', 1)).toBeRejectedWithError(Error, /Unowned/);
+    for (const call of [aid.request(new Message()), aid.get('x'), aid.get(), aid.set('x', 1)]) {
+      await expectAsync(call).toBeRejectedWithError(TypeError, /no owner/);
+    }
   });
 
   it('should only send messages', async function () {

@@ -85,13 +85,10 @@ export class AgentID {
   *
   * @param {Message} msg - request to send
   * @param {number} [timeout=owner.timeout] - timeout in milliseconds
-  * @returns {Promise<Message|null>} - response, null on timeout or if this AgentID has no owner
+  * @returns {Promise<Message|null>} - response, null on timeout. It rejects with TypeError if this AgentID has no owner
   */
   async request(msg, timeout=this._timeout) {
-    if (!this.owner) {
-      console.warn(`Request to ${this.name} not sent: AgentID has no owner`);
-      return null;
-    }
+    if (!this.owner) throw new TypeError(`Request to ${this.name} not sent: AgentID has no owner`);
     msg.recipient = this;
     return this.owner.request(msg, timeout);
   }
@@ -142,7 +139,7 @@ export class AgentID {
   * @param {number} [timeout=owner.timeout] - timeout for the response
   * @returns {Promise<(Object|Object[])>} - a promise which returns the new value(s) of the parameters, as reported
   * by the agent. It rejects with FjageTimeoutError if there is no response, ParameterUnavailableError if the response
-  * does not contain the parameter, and ProtocolError if the response is not a ParameterRsp. It also rejects if this AgentID has no owner. For an array of parameters,
+  * does not contain the parameter, and ProtocolError if the response is not a ParameterRsp. It rejects with TypeError if this AgentID has no owner. For an array of parameters,
   * the ones that are not available are undefined, and the promise rejects only if none of them are available.
   * A timeout does not cancel the request, so the agent may still set the parameter later.
   */
@@ -211,7 +208,6 @@ export class AgentID {
   async _requestParams(msg, params, index, timeout, failure) {
     msg.index = index ?? -1;
     if (!Number.isInteger(msg.index)) throw new TypeError(`Parameter index must be an integer, not ${index}`);
-    if (!this.owner) throw new Error('Unowned AgentID cannot access parameters');
     const rsp = await this.request(msg, timeout);
     if (!rsp) throw new FjageTimeoutError(`${failure}: no response within ${timeout} ms`);
     if (!(rsp instanceof ParameterRsp)) throw new ProtocolError(`${failure}: response is ${rsp}, not a ParameterRsp`);
