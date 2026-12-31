@@ -218,7 +218,11 @@ public class Message implements Serializable {
    * Gets the Cached JSON String (if any)
    *
    * @return Cached JSON String representation of the message
+   * @deprecated The cache is not used by fjåge and will be removed in a future
+   * release. A cached string goes stale when the message changes, so encode the
+   * message when it is needed instead.
    */
+  @Deprecated
   public String getJsonCache() {
     return _jsoncache;
   }
@@ -227,7 +231,11 @@ public class Message implements Serializable {
    * Sets the Cached JSON String
    *
    * @param _jsoncache JSON String representation of the message
+   * @deprecated The cache is not used by fjåge and will be removed in a future
+   * release. A cached string goes stale when the message changes, so encode the
+   * message when it is needed instead.
    */
+  @Deprecated
   public void setJsonCache(String _jsoncache) {
     this._jsoncache = _jsoncache;
   }
