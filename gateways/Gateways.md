@@ -52,7 +52,7 @@ stateDiagram-v2
 
 - The gateway makes a single attempt to connect to the master container. The attempt succeeds when the transport is open, for example when a TCP connection is established or a serial port is opened. If it fails, the gateway closes. A target that does not exist is not retried.
 - Automatic reconnection, if supported, applies only after the first connection has succeeded.
-- `send()` always queues outgoing messages. While connecting or reconnecting, they stay in the queue until the gateway is connected. The queue may be bounded. When a bounded queue is full, the oldest message is dropped and a warning is logged. Any messages still in the queue when the gateway closes are discarded.
+- `send()` puts outgoing messages in a queue instead of writing them to the transport itself. While connecting or reconnecting, they stay in the queue until the gateway is connected. The queue may be bounded. When a bounded queue is full, `send()` returns `false` and does not queue the message. Messages already in the queue are kept. Any messages still in the queue when the gateway closes are discarded.
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
 - When the master sends `action: shutdown`, the gateway closes and does not reconnect. Pending operations fail with `ConnectionLostError`.
@@ -134,7 +134,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Sends a _Message_ to the recipient indicated in the message.
 - Must not **block**. Must queue the message and return, without waiting for it to be sent, delivered or answered.
 - Must return `true` if the message was queued.
-- Must return `false` if the gateway is closed, or if the message has no recipient and so cannot be delivered.
+- Must return `false` if the gateway is closed, if the outgoing queue is full, or if the message has no recipient and so cannot be delivered.
 - `true` does not guarantee delivery.
 
 ### `receive()` :: (Object filter), (Int timeout) -> Message
