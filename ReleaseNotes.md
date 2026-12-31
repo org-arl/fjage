@@ -7,6 +7,7 @@
 * Bugfix: `SlaveContainer.canLocateAgent()` now finds agents in other slave containers and gateway agents, so a slave container no longer accepts an agent name that is in use elsewhere
 * Fix `WebServer` uploads to save files under their submitted names instead of URL-encoded names; names that are not plain file names (absolute paths, path components, `.` or `..`) are rejected with HTTP 400
 * Bugfix: `TcpHubConnector` no longer discards incoming zero bytes when Telnet mode is disabled
+* Bugfix: JSON messages now keep null fields that follow a nested message, and requests and responses without a message no longer send `"message":null`
 * Bugfix: `TcpHubConnector` in Telnet mode now decodes an escaped `0xFF` byte (`IAC IAC`) as data instead of discarding it and the byte that follows
 * Change `Platform.nanoTime()` to be a monotonic clock for measuring elapsed time, and fix `DiscreteEventSimulator.nanoTime()` to return nanoseconds (it returned microseconds)
 * Bugfix: Measure delays, timeouts and timed behaviors as elapsed time, so system clock changes no longer make them fire early or late; this covers `Agent.delay()`, `receive()`, `request()`, fluent request timeouts, `WakerBehavior`, `TickerBehavior`, `BackoffBehavior`, `PoissonBehavior`, `Gateway.receive()`, `ConnectionHandler` dead-peer detection and `Observer` rate limiting
