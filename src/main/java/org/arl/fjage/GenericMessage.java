@@ -14,6 +14,10 @@ import java.util.*;
 
 /**
  * A message class that can convey generic messages represented by key-value pairs.
+ * <p>
+ * The keys {@code msgID}, {@code inReplyTo}, {@code perf}, {@code recipient},
+ * {@code sender} and {@code sentAt} are reserved for message headers. A message
+ * that uses one of them as a key cannot be sent to a remote container.
  *
  * @author  Mandar Chitre
  */
@@ -133,6 +137,7 @@ public class GenericMessage extends Message implements Map<Object,Object> {
     if (key.equals("sender")) return getSender();
     if (key.equals("messageID")) return getMessageID();
     if (key.equals("inReplyTo")) return getInReplyTo();
+    if (key.equals("sentAt")) return getSentAt();
     if (value instanceof GenericValue) return map.put(key, (GenericValue)value);
     return map.put(key, new GenericValue(value));
   }
@@ -144,6 +149,7 @@ public class GenericMessage extends Message implements Map<Object,Object> {
     if (key.equals("sender")) return getSender();
     if (key.equals("messageID")) return getMessageID();
     if (key.equals("inReplyTo")) return getInReplyTo();
+    if (key.equals("sentAt")) return getSentAt();
     GenericValue v = map.get(key);
     if (v == null) return null;
     return v.getValue();

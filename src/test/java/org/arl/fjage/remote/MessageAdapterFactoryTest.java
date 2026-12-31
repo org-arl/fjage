@@ -17,8 +17,11 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
+import groovy.lang.Binding;
+import groovy.lang.GroovyShell;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import org.arl.fjage.GenericMessage;
@@ -139,6 +142,43 @@ public class MessageAdapterFactoryTest {
   @Test
   public void genericMessageWithNonIntegerSentAtFails() {
     assertThrows(JsonSyntaxException.class, () -> generic(GenericMessage.class.getName(), "{\"sentAt\":1.5}"));
+  }
+
+  @Test
+  public void genericMessageSentAtRoundTrips() {
+    GenericMessage msg = new GenericMessage();
+    msg.setSentAt(1234);
+    JsonMessage env = new JsonMessage();
+    env.message = msg;
+    String json = env.toJson();
+    assertTrue(json, json.contains("\"sender\":null,\"sentAt\":1234}"));
+    GenericMessage back = (GenericMessage)JsonMessage.fromJson(json).message;
+    assertEquals(Long.valueOf(1234), back.getSentAt());
+    assertTrue(back.isEmpty());
+  }
+
+  @Test
+  public void genericMessageSentAtIsAHeaderInGroovy() {
+    GenericMessage msg = new GenericMessage();
+    msg.setSentAt(1234);
+    Binding binding = new Binding();
+    binding.setVariable("msg", msg);
+    assertEquals(1234L, new GroovyShell(binding).evaluate("msg.sentAt"));
+    msg.put("sentAt", 5);
+    assertEquals(Long.valueOf(1234), msg.getSentAt());
+    assertTrue(msg.isEmpty());
+  }
+
+  @Test
+  public void genericMessageReservedKeysFailTheEncode() {
+    for (String key : Arrays.asList("msgID", "inReplyTo", "perf", "recipient", "sender", "sentAt")) {
+      GenericMessage msg = new GenericMessage();
+      msg.putAll(Collections.singletonMap(key, 1));
+      JsonMessage env = new JsonMessage();
+      env.message = msg;
+      IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, env::toJson);
+      assertTrue(ex.getMessage(), ex.getMessage().contains("'" + key + "'"));
+    }
   }
 
   @Test
