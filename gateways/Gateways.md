@@ -26,7 +26,7 @@ Invalid arguments, such as a `null` parameter name in `set()`, are not reported 
 
 ### Timeouts
 
-- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. A timeout of 0 is only useful for `receive()`. Operations that send a request still send it when the timeout is 0, but do not wait for the response. The timeout limits the wait for a response, and does not include time spent sending the request.
+- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. A timeout of 0 is only useful for `receive()` and `flush()`. Operations that send a request still send it when the timeout is 0, but do not wait for the response.
 - Default timeouts may be configured at the gateway level. The _AgentID_ convenience methods (`request()`, `<<`, `get()`, `set()`) use the gateway's default request timeout when no timeout is given.
 - A timeout does not cancel the request. A request that was already sent, or is still queued, may be carried out after the operation has timed out.
 
@@ -52,11 +52,11 @@ stateDiagram-v2
 
 - The gateway makes a single attempt to connect to the master container. The attempt succeeds when the transport is open, for example when a TCP connection is established or a serial port is opened. If it fails, the gateway closes. A target that does not exist is not retried.
 - Automatic reconnection, if supported, applies only after the first connection has succeeded.
-- While connecting or reconnecting, `send()` queues outgoing messages. The queue may be bounded. When a bounded queue is full, the oldest message is dropped and a warning is logged. The queue is discarded when the gateway closes.
+- `send()` always queues outgoing messages. While connecting or reconnecting, they stay in the queue until the gateway is connected. The queue may be bounded. When a bounded queue is full, the oldest message is dropped and a warning is logged. Any messages still in the queue when the gateway closes are discarded.
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
 - When the master sends `action: shutdown`, the gateway closes and does not reconnect. Pending operations fail with `ConnectionLostError`.
-- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. After that, `send()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `flush()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
+- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. The exception is a pending `flush()`, which returns `false`. After that, `send()`, `flush()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `clear()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
 
 ### Conformance
 
@@ -66,11 +66,11 @@ This error handling contract is new. Gateways adopt it in their next major relea
 |---|---|
 | JavaScript | Pending, next major release. |
 | Python | Pending, next major release. |
-| Java | Pending. Requires changes to `AgentID.request()`/`get()`/`set()` and the `SlaveContainer` directory queries, which agents also use, so it needs a fjåge major release. Also, while a `receive()` is waiting on one thread, a `request()` on another is not sent until it returns, so it can block for longer than its timeout. |
+| Java | Pending. Requires changes to `AgentID.request()`/`get()`/`set()` and the `SlaveContainer` directory queries, which agents also use, so it needs a fjåge major release. Also, while a `receive()` is waiting on one thread, a `request()` on another is not sent until it returns, so it can block for longer than its timeout. `close()` discards queued messages without trying to send them. |
 | C | Pending. |
 | Julia | Pending. |
 
-Until a gateway conforms, it may return `null` or an empty value on timeout, or for an unavailable parameter, instead of throwing.
+Until a gateway conforms, it may return `null` or an empty value on timeout, or for an unavailable parameter, instead of throwing. Its `flush()` may also still discard the incoming queue, which is now done by `clear()`.
 
 ## Gateway class
 
@@ -124,16 +124,16 @@ If a gateway's agent name collides with an existing agent known to the master, t
 ### `close()` :: Void -> Void
 
 - Closes the _Gateway_.
-- Must send a `{"alive": false}` message to the master container before closing, if connected.
-- Must wake every pending operation, which then fails with `GatewayClosedError`.
-- Must discard any queued outgoing messages.
-- After closing, `send()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` must return `false`, `close()` and `flush()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`.
+- If connected, must make a best effort to send the queued outgoing messages, and then send a `{"alive": false}` message to the master container, before closing the connection. May block while doing so.
+- If not connected, must discard the queued outgoing messages without waiting for a connection. Code that needs them to be sent should call `flush()` first.
+- Must wake every pending operation, which then fails with `GatewayClosedError`. A pending `flush()` returns `false` instead.
+- After closing, `send()`, `flush()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` must return `false`, `close()` and `clear()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`.
 
 ### `send()` :: Message -> Boolean
 
 - Sends a _Message_ to the recipient indicated in the message.
-- Must not wait for the message to be delivered or answered. May block while the transport is not accepting data.
-- Must return `true` if the message was accepted for transmission: written to the transport, buffered by it, or queued while connecting or reconnecting.
+- Must not **block**. Must queue the message and return, without waiting for it to be sent, delivered or answered.
+- Must return `true` if the message was queued.
 - Must return `false` if the gateway is closed, or if the message has no recipient and so cannot be delivered.
 - `true` does not guarantee delivery.
 
@@ -235,9 +235,19 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
 - Must throw `AuthFailureError` if the master container denies the query.
 
-### `flush()` :: Void -> Void
+### `flush()` :: (Int timeout) -> Boolean
 
-- Flushes the gateway's incoming queue.
+- Waits for the messages queued by earlier calls to `send()` to be written to the transport.
+- Must **block** until they are all written, or until the timeout expires.
+- Must default timeout to 5000 milliseconds if not specified.
+- While connecting or reconnecting, must wait for the connection, up to the timeout.
+- Must return `true` if the messages were all written, and `false` if the timeout expires first or the gateway is closed.
+- `true` does not guarantee delivery.
+- Must not discard messages when the timeout expires. They stay in the queue.
+
+### `clear()` :: Void -> Void
+
+- Discards the messages in the gateway's incoming queue.
 - Must do nothing if the gateway is closed.
 
 ### `registerMessage()` :: String className, Class messageClass -> Class
