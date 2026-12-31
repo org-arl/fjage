@@ -16,7 +16,7 @@ Gateways report failures with the following error types. Languages with exceptio
 | `ConnectionFailedError` | The first connection attempt to the master container fails. |
 | `ConnectionLostError` | An established connection fails and the operation cannot complete, either because the gateway will not reconnect or because fail-fast on disconnect is enabled. |
 | `ProtocolError` | A response arrives but is not of the expected type, for example a `ParameterReq` answered by something other than a `ParameterRsp`. |
-| `AuthFailureError` | The master container denies a `request()`, parameter or directory operation, by responding with `auth: false`. |
+| `AuthFailureError` | The master container denies a message, parameter or directory operation, by responding with `auth: false`. |
 
 A timeout in `receive()` or `request()` is not an error. These methods return `null`, or the language's equivalent, when no message arrives in time.
 
@@ -26,7 +26,7 @@ Invalid arguments, such as a `null` parameter name in `set()`, are not reported 
 
 ### Timeouts
 
-- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. Operations that send a request send it even when the timeout is 0. The timeout limits the wait for a response, and does not include time spent sending the request.
+- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. A timeout of 0 is only useful for `receive()`. Operations that send a request still send it when the timeout is 0, but do not wait for the response. The timeout limits the wait for a response, and does not include time spent sending the request.
 - Default timeouts may be configured at the gateway level. The _AgentID_ convenience methods (`request()`, `<<`, `get()`, `set()`) use the gateway's default request timeout when no timeout is given.
 - A timeout does not cancel the request. A request that was already sent, or is still queued, may be carried out after the operation has timed out.
 
@@ -66,7 +66,7 @@ This error handling contract is new. Gateways adopt it in their next major relea
 |---|---|
 | JavaScript | Pending, next major release. |
 | Python | Pending, next major release. |
-| Java | Pending. Requires changes to `AgentID.get()`/`set()` and the `SlaveContainer` directory queries, which agents also use, so it needs a fjåge major release. |
+| Java | Pending. Requires changes to `AgentID.request()`/`get()`/`set()` and the `SlaveContainer` directory queries, which agents also use, so it needs a fjåge major release. Also, while a `receive()` is waiting on one thread, a `request()` on another is not sent until it returns, so it can block for longer than its timeout. |
 | C | Pending. |
 | Julia | Pending. |
 
@@ -149,18 +149,19 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must **block** for timeout milliseconds otherwise.
 - Must default timeout to 0 milliseconds if not specified.
 - Must return `null` if no message arrives within the timeout.
+- Must throw `AuthFailureError` if the filter is a message that the master container denied.
 - Must throw `GatewayClosedError` if the gateway is closed. If the gateway closes while waiting, must throw the error for the cause of the close, as described in [Connection state](#connection-state).
 
 ### `request()` :: Message, (Int timeout) -> Message
 
 - Sends a request and waits for a response.
-- Must not **block** if timeout is 0.
 - Must **block** indefinitely if timeout is -1.
 - Must **block** for timeout milliseconds otherwise.
 - Must default timeout to 1000 milliseconds if not specified.
 - The default timeout may be configurable at the gateway level.
 - Must return `null` if no response arrives within the timeout.
 - Must get the response to its message, even if a pending `receive()` also matches it.
+- Must throw `AuthFailureError` if the master container denies the request.
 - Must throw the language's invalid-argument error, without sending a request, if the message has no recipient.
 - Must throw `GatewayClosedError` if the gateway is closed. If the gateway closes while waiting, must throw the error for the cause of the close, as described in [Connection state](#connection-state).
 - May throw `ConnectionLostError` if the connection is lost while waiting and fail-fast on disconnect is enabled.
@@ -171,6 +172,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must default timeout to 6000 milliseconds if not specified.
 - Returns an array/list.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
+- Must throw `AuthFailureError` if the master container denies the query.
 
 ### `canLocateAgent()` :: AgentID, (Int timeout) -> Boolean
 
@@ -179,6 +181,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must default timeout to 6000 milliseconds if not specified.
 - Must return `false` if the agent is not visible.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
+- Must throw `AuthFailureError` if the master container denies the query.
 - May keep an existing `containsAgent()` method as a deprecated alias for `canLocateAgent()`.
 
 ### `services()` :: (Int timeout) -> [String]
@@ -187,6 +190,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must default timeout to 6000 milliseconds if not specified.
 - Returns an array/list.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
+- Must throw `AuthFailureError` if the master container denies the query.
 
 ### `topic()` :: (AgentID/String topic), (String topic2) -> AgentID
 
@@ -220,6 +224,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must default timeout to 6000 milliseconds if not specified.
 - Must return `null` if no agent provides the service.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
+- Must throw `AuthFailureError` if the master container denies the query.
 
 ### `agentsForService()` :: String service, (Int timeout) -> [AgentID]
 
@@ -228,6 +233,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Returns an array/list.
 - Must return an empty array/list if no agent provides the service.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
+- Must throw `AuthFailureError` if the master container denies the query.
 
 ### `flush()` :: Void -> Void
 
@@ -305,6 +311,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must not return `null` to report an error.
 - Must throw `FjageTimeoutError` if no response arrives within the timeout. This includes agents that do not respond to `ParameterReq` at all.
 - Must throw `ProtocolError` if the response is not a `ParameterRsp`.
+- Must throw `AuthFailureError` if the master container denies the request.
 
 ### `set()` :: String name, Object value, (Int index), (Int timeout) -> Object
 
@@ -328,8 +335,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 An AgentID created directly, rather than by a gateway, may have no gateway to use. No request is sent in this case.
 
 - `send()` must return `false`.
-- `request()` and `<<` must return `null`.
-- `get()` and `set()` must throw one of the language's own errors, since `null` is a valid parameter value. Property access may return `null` instead.
+- `request()`, `<<`, `get()` and `set()` must throw the language's invalid-argument error. Property access may return `null` instead.
 
 ### Notes
 
