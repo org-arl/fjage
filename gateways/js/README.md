@@ -82,9 +82,26 @@ try {
 
 Using `ready` is optional. Messages sent before the connection opens are queued. If the first connection fails, the gateway closes and does not retry.
 
-After the first connection, the gateway reconnects whenever the connection is lost, unless `keepAlive` is `false`. It tries once a second. Messages sent in the meantime are queued, and pending operations keep waiting until their timeout. The queue holds 128 messages. When it is full, the oldest is dropped with a warning. Set `cancelPendingOnDisconnect` to `true` to make pending `request()`, parameter and directory calls reject as soon as the connection is lost.
+After the first connection, the gateway reconnects whenever the connection is lost, unless `keepAlive` is `false`. It tries once a second. Messages sent in the meantime are queued, and pending operations keep waiting until their timeout. Set `cancelPendingOnDisconnect` to `true` to make pending `request()`, parameter and directory calls reject as soon as the connection is lost.
 
-The gateway closes for good when you call `close()`, when the master container asks it to shut down, or when a connection that will not be re-established is lost. Everything that is pending then rejects. After that, `send()`, `subscribe()` and `unsubscribe()` return `false`, and all other calls that need the connection or the incoming queue reject with `GatewayClosedError`.
+The gateway closes for good when you call `close()`, when the master container asks it to shut down, or when a connection that will not be re-established is lost. Everything that is pending then rejects, except `drain()`, which resolves to `false`. After that, `send()`, `drain()`, `subscribe()` and `unsubscribe()` return `false`, and all other calls that need the connection or the incoming queue reject with `GatewayClosedError`.
+
+### Sending and closing
+
+`send()` queues the message and returns `true`, without waiting for it to be sent. The queue holds 128 messages while there is no connection, and 16 MiB while the master container is connected but not reading. When it is full:
+
+- `send()`, `subscribe()` and `unsubscribe()` return `false` and change nothing.
+- `request()` resolves to `null`, and parameter and directory calls reject with `FjageTimeoutError`, as on a timeout but right away.
+
+`close()` sends what is queued before it closes the connection, as far as possible. If there is no connection, it discards the queue. Use `drain()` first to make sure that everything is sent:
+
+```js
+gw.send(msg);
+await gw.drain();       // true once all messages are written, false after 5 seconds or if the gateway closes
+gw.close();
+```
+
+`flush()` is different. It discards received messages that were not consumed yet.
 
 ### Finding agents and services
 
@@ -103,7 +120,7 @@ await gw.agentForService('org.arl.fjage.shell.Services.SHELL');     // null if t
 
 | Error | Reason |
 |---|---|
-| `FjageTimeoutError` | A parameter or directory call got no response within its timeout. |
+| `FjageTimeoutError` | A parameter or directory call got no response within its timeout, or could not be sent because the queue is full. |
 | `ParameterUnavailableError` | The agent's response does not contain the parameter. |
 | `ProtocolError` | The response is not of the expected type. |
 | `AuthFailureError` | The master container denied the request, or the message whose response `receive()` waits for, as the connection is not allowed to send it. |

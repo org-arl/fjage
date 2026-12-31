@@ -9,6 +9,7 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - `Gateway.registerMessage(className, cls)` registers a `Message` subclass under its fully qualified Java class name. Registered classes get that name as their JSON `clazz`, are created when matching messages arrive, and can be used as `receive()` filters.
 - `DeleteFileReq` message class.
 - `Gateway.ready`, a promise that resolves once the first connection succeeds, and rejects if it fails or the gateway is closed first.
+- `Gateway.drain()` waits until all queued messages are written to the transport, for up to 5 seconds by default. It resolves to `false` if they are not.
 - `Gateway.canLocateAgent()` checks whether an agent is visible in the master container or in any container connected to it.
 - Error types `FjageTimeoutError`, `ParameterUnavailableError`, `GatewayClosedError`, `ConnectionFailedError`, `ConnectionLostError`, `ProtocolError` and `AuthFailureError`, which extend `FjageError`. They replace the plain `Error` used before.
 - Built-in message classes (`ParameterReq`, `ParameterRsp`, `PutFileReq`, `GetFileReq`, `GetFileRsp`, `ShellExecReq`) are now real `Message` subclasses with their fields declared and given defaults.
@@ -28,7 +29,9 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - **Breaking:** `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if the index is not an integer. Before, they ignored it and used the parameter without an index.
 - `send()` throws a `TypeError`, not a plain `Error`, if its argument is not a `Message`.
 - **Breaking:** byte arrays are decoded as signed values, from -128 to 127. Use `Uint8Array.from(array)` to get values from 0 to 255.
-- Messages and requests sent while the gateway is reconnecting are queued instead of dropped. The queue holds up to 128 messages, also before the first connection. When it is full, the oldest is dropped with a warning.
+- Messages and requests sent while the gateway is reconnecting are queued instead of dropped. The queue holds up to 128 messages, also before the first connection.
+- **Breaking:** when the outgoing queue is full, or the master container has not read the last 16 MiB, `send()`, `subscribe()` and `unsubscribe()` return `false`, `request()` resolves to `null`, and parameter and directory calls reject with `FjageTimeoutError`.
+- `close()` gives the master container up to 5 seconds to read messages that are not sent yet over TCP, instead of 0.5 seconds.
 - The gateway waits 1 second before each attempt to reconnect, instead of 5 seconds.
 - Received messages that were not consumed yet are kept when the gateway reconnects.
 - A response goes to the `request()` waiting for it before any pending `receive()` that also matches it.

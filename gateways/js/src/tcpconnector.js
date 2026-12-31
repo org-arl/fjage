@@ -1,9 +1,10 @@
-import { _queueWrite } from './utils.js';
+import { MAX_QUEUED_WRITES, MAX_BUFFERED } from './utils.js';
 
 const SOCKET_OPEN = 'open';
 const SOCKET_OPENING = 'opening';
 const DEFAULT_RECONNECT_TIME = 1000;       // ms, delay between retries to connect to the server.
 const CLOSE_TIMEOUT = 500;                 // ms, time for the server to close its side after we sign off.
+const CLOSE_BACKLOG_TIMEOUT = 5000;        // ms, same, if the server has not read everything yet.
 
 var createConnection;
 
@@ -136,15 +137,34 @@ class TCPConnector {
   * Write a string to the connector, or queue it until the connection opens
   * @param {string} s - string to be written out of the connector to the master
   * @param {boolean} [queue=true] - queue the string if there is no connection, instead of dropping it
-  * @return {boolean} - true if the string was written or queued
+  * @return {boolean} - true if the string was written or queued, false if the queue is full
   */
   write(s, queue=true){
-    if (this._closed) return false;
-    const open = this.sock && this.sock.readyState == SOCKET_OPEN;
-    if (open && !this._holdWrites) this.sock.send(s+'\n');
-    else if (open || queue) _queueWrite(this.pendingOnOpen, s);
+    if (this._closed || this.full) return false;
+    if (this.open && !this._holdWrites) this.sock.send(s+'\n');
+    else if (this.open || queue) this.pendingOnOpen.push(s);
     else return false;
     return true;
+  }
+
+  /** @returns {boolean} - true if the connection is open */
+  get open() {
+    return !!this.sock && this.sock.readyState == SOCKET_OPEN;
+  }
+
+  /** @returns {number} - amount of data that the open connection has not sent yet */
+  get buffered() {
+    return this.open && this.sock.writableLength || 0;
+  }
+
+  /** @returns {boolean} - true if no more messages can be written or queued */
+  get full() {
+    return this.open && !this._holdWrites ? this.buffered >= MAX_BUFFERED : this.pendingOnOpen.length >= MAX_QUEUED_WRITES;
+  }
+
+  /** @returns {boolean} - true if there is nothing left to send */
+  get drained() {
+    return !this.pendingOnOpen.length && !this.buffered;
   }
 
   /**
@@ -193,20 +213,21 @@ class TCPConnector {
   }
 
   /**
-  * Close the connector
+  * Close the connector, after sending what is queued if the connection is open
   */
   close(){
     if (this._closed) return;
     this._closed = true;
     clearTimeout(this._reconnectTimer);
     this._reconnectTimer = null;
-    this.pendingOnOpen.length = 0;
+    const queued = this.pendingOnOpen.splice(0);
+    if (this.open) queued.forEach(s => this.sock.send(s+'\n'));
     if (this.sock) {
       this.sock.removeAllListeners('connect');
       this.sock.removeAllListeners('close');
       this.sock.removeAllListeners('data');
       // Keep the error listener to handle errors from an aborted connection.
-      if (this.sock.readyState == SOCKET_OPEN) {
+      if (this.open) {
         const sock = this.sock;
         // Drain incoming data so the socket sees the server's FIN and closes gracefully.
         // Destroying it with unread data sends an RST, and on Windows the server then
@@ -214,7 +235,7 @@ class TCPConnector {
         sock.resume();
         sock.end('{"alive": false}\n');
         // Force the close if the server keeps its side open.
-        const timer = setTimeout(() => sock.destroy(), CLOSE_TIMEOUT);
+        const timer = setTimeout(() => sock.destroy(), sock.writableLength ? CLOSE_BACKLOG_TIMEOUT : CLOSE_TIMEOUT);
         if (timer.unref) timer.unref();
         sock.once('close', () => clearTimeout(timer));
       } else this.sock.destroy();

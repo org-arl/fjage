@@ -130,6 +130,7 @@ describe('Gateway lifecycle', function () {
   const opening = isBrowser ? 0 : 'opening';
   const open = isBrowser ? 1 : 'open';
   const closed = isBrowser ? 3 : 'closed';
+  const buffered = isBrowser ? 'bufferedAmount' : 'writableLength';
   let Connector, gw, socket;
 
   beforeAll(async function () {
@@ -486,15 +487,84 @@ describe('Gateway lifecycle', function () {
     expect(sentMessages().map(m => m.message.data.recipient)).toEqual(['a', 'b', 'c', 'd']);
   });
 
-  it('should drop the oldest message when the outgoing queue is full', function () {
+  // every operation that sends something is refused, and nothing changes
+  async function expectQueueFull() {
+    expect(gw.send(messageTo('extra'))).toBeFalse();
+    expect(await gw.request(messageTo('extra'), -1)).toBeNull();
+    for (const p of [gw.agent('a').get('x', -1, -1), gw.agent('a').set('x', 1, -1, -1), gw.agents(-1), gw.agentForService('s', -1)]) {
+      await expectAsync(p).toBeRejectedWithError(FjageTimeoutError);
+    }
+    expect(gw._pending_actions).toEqual({});
+    const subscriptions = { ...gw._subscriptions };
+    expect(gw.subscribe(gw.topic('new'))).toBeFalse();
+    expect(gw.unsubscribe(gw.topic('old'))).toBeFalse();
+    expect(gw._subscriptions).toEqual(subscriptions);
+  }
+
+  it('should refuse to send when the queue is full while disconnected', async function () {
     createGateway();
-    spyOn(console, 'warn');
-    for (let i = 0; i < 130; i++) gw.send(messageTo('a' + i));
+    expect(gw.subscribe(gw.topic('old'))).toBeTrue();
+    for (let i = 0; i < 128; i++) expect(gw.send(messageTo('a' + i))).toBeTrue();
+    await expectQueueFull();
     openConnection();
-    const recipients = sentMessages().map(m => m.message.data.recipient);
-    expect(recipients.length).toBe(128);
-    expect(recipients[0]).toBe('a2');
-    expect(console.warn).toHaveBeenCalledTimes(2);
+    expect(sentMessages().map(m => m.message.data.recipient)).toEqual(Array.from({ length: 128 }, (_, i) => 'a' + i));
+    expect(gw.send(messageTo('b'))).toBeTrue();
+  });
+
+  it('should refuse to send when the master container does not read', async function () {
+    createGateway();
+    openConnection();
+    expect(gw.subscribe(gw.topic('old'))).toBeTrue();
+    socket[buffered] = 16*1024*1024;
+    socket.send.calls.reset();
+    await expectQueueFull();
+    expect(socket.send).not.toHaveBeenCalled();
+    socket[buffered] = 0;
+    expect(gw.send(messageTo('b'))).toBeTrue();
+  });
+
+  it('should wait in drain() until everything is written', async function () {
+    createGateway();
+    expect(await gw.drain()).toBeTrue();
+    gw.send(messageTo('a'));
+    expect(await gw.drain(0)).toBeFalse();
+    const drained = gw.drain(-1);
+    jasmine.clock().tick(10000);
+    await expectAsync(drained).toBePending();
+    socket[buffered] = 10;
+    openConnection();
+    jasmine.clock().tick(100);
+    await expectAsync(drained).toBePending();
+    socket[buffered] = 0;
+    jasmine.clock().tick(100);
+    expect(await drained).toBeTrue();
+  });
+
+  it('should keep queued messages when drain() times out', async function () {
+    createGateway();
+    gw.send(messageTo('a'));
+    const drained = gw.drain();
+    jasmine.clock().tick(4999);
+    await expectAsync(drained).toBePending();
+    jasmine.clock().tick(1);
+    expect(await drained).toBeFalse();
+    openConnection();
+    expect(sentMessages().length).toBe(1);
+  });
+
+  it('should resolve drain() to false when the gateway closes or messages are lost', async function () {
+    createGateway();
+    openConnection();
+    socket[buffered] = 10;
+    const lost = gw.drain(-1);
+    disconnect();
+    jasmine.clock().tick(10);
+    expect(await lost).toBeFalse();
+    gw.send(messageTo('a'));
+    const closing = gw.drain(-1);
+    gw.close();
+    expect(await closing).toBeFalse();
+    expect(await gw.drain()).toBeFalse();
   });
 
   it('should send only the latest watch list when it connects', function () {
@@ -705,19 +775,21 @@ describe('Gateway lifecycle', function () {
     expect(Connector.prototype[setup]).toHaveBeenCalledTimes(1);
   });
 
-  it('should allow a connection listener to close before queued writes run', function () {
+  it('should send queued messages before the goodbye when a connection listener closes the gateway', function () {
     const connector = createGateway();
     connector.write('queued');
     gw.addConnListener(connected => { if (connected) gw.close(); });
     openConnection();
     const goodbye = isBrowser ? socket.send : socket.end;
+    expect(socket.send.calls.allArgs().map(args => args[0]).filter(s => !s.includes('wantsMessagesFor'))[0]).toBe('queued\n');
     expect(gw.connected).toBeFalse();
     expect(goodbye.calls.allArgs().filter(args => args[0] === '{"alive": false}\n').length).toBe(1);
-    expect(socket.send).not.toHaveBeenCalledWith('queued\n');
     if (isBrowser) {
+      expect(socket.send.calls.mostRecent().args[0]).toBe('{"alive": false}\n');
       expect(socket.onclose).toBeNull();
       expect(socket.onmessage).toBeNull();
     } else {
+      expect(socket.send).toHaveBeenCalledBefore(socket.end);
       expect(socket.removeAllListeners).toHaveBeenCalledWith('close');
       expect(socket.removeAllListeners).toHaveBeenCalledWith('data');
     }
@@ -796,6 +868,46 @@ if (isNode) {
       expect(gw.connector.sock.destroyed).toBeTrue();
     } finally {
       clearTimeout(timer);
+      if (gw) gw.close();
+      if (peer) peer.destroy();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  it('should bound what it holds for a master container that does not read, and send it before closing', async function () {
+    const { createServer } = await import('net');
+    let peer, gw;
+    let received = '';
+    const server = createServer(socket => {
+      peer = socket;
+      socket.setEncoding('utf8');
+      socket.pause();
+      socket.on('data', data => { received += data; });
+      socket.on('end', () => socket.end());
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      gw = new Gateway({ hostname: '127.0.0.1', port: server.address().port });
+      await gw.ready;
+      let accepted = 0;
+      for (; accepted < 100; accepted++) {
+        const msg = new TestMessage();
+        msg.recipient = gw.agent('a');
+        msg.data = 'x'.repeat(1024*1024);
+        if (!gw.send(msg)) break;
+      }
+      expect(accepted).toBeGreaterThan(15);
+      expect(accepted).toBeLessThan(40);
+      expect(await gw.drain(50)).toBeFalse();
+      gw.close();
+      await delay(700);    // longer than the wait for a server that has read everything
+      const ended = new Promise(resolve => peer.once('end', resolve));
+      peer.resume();
+      await ended;
+      const lines = received.trim().split('\n');
+      expect(lines.filter(l => l.includes('TestMessage')).length).toBe(accepted);
+      expect(lines.pop()).toBe('{"alive": false}');
+    } finally {
       if (gw) gw.close();
       if (peer) peer.destroy();
       await new Promise(resolve => server.close(resolve));

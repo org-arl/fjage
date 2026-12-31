@@ -12,6 +12,8 @@ const MAX_DENIED = 256;                      // max number of ids of denied mess
 const DEFAULT_QUEUE_SIZE = 128;              // max number of old unreceived messages to store
 const DEFAULT_REQUEST_TIMEOUT = 1000;        // default timeout for request() in milliseconds
 const DEFAULT_DIRECTORY_TIMEOUT = 6000;      // default timeout for directory queries in milliseconds
+const DEFAULT_DRAIN_TIMEOUT = 5000;          // default timeout for drain() in milliseconds
+const DRAIN_POLL_INTERVAL = 10;              // WebSockets have no event for this, so check every few milliseconds
 
 const GATEWAY_DEFAULTS = {
   'timeout': DEFAULT_REQUEST_TIMEOUT,
@@ -65,8 +67,8 @@ export function init(){
 *
 * The gateway makes a single attempt to connect to the master container, and closes if it fails.
 * After the first connection, it reconnects whenever the connection is lost, unless `keepAlive` is false.
-* Messages sent while there is no connection are queued. If more than 128 are waiting, the oldest is dropped.
-* When the gateway closes for any reason, all pending operations reject.
+* Messages sent while there is no connection are queued. At most 128 can wait, and more are refused.
+* When the gateway closes for any reason, all pending operations reject, except drain() which resolves to false.
 *
 * @class
 * @property {AgentID} aid - agent id of the gateway
@@ -118,6 +120,7 @@ export class Gateway {
     this._pending_actions = {};            // msgid to pending response mapping for requests to the master
     this._subscriptions = {};              // map for all topics that are subscribed
     this._pending_receives = {};           // uuid to pending message mapping for receive() and request()
+    this._pending_drains = {};             // uuid to pending drain() mapping
     this._eventListeners = {};             // external listeners wanting to listen internal events
     this._queue = [];                      // incoming message _queue
     this._denied = new Set();              // ids of messages denied by the master container
@@ -224,6 +227,7 @@ export class Gateway {
     this._rejectReady(error);
     this._rejectRequests(error);
     Object.values(this._pending_receives).forEach(op => op.reject(error));
+    Object.values(this._pending_drains).forEach(op => op.resolve(false));
     this.connector.close();
   }
 
@@ -321,9 +325,10 @@ export class Gateway {
   * @private
   * @param {JSONMessage} msg - JSONMessage to be sent to the master container
   * @param {boolean} [queue=true] - queue the message if there is no connection, instead of dropping it
-  * @returns {boolean} - true if the message was written or queued
+  * @returns {boolean} - true if the message was written or queued, false if the queue is full
   */
   _msgTx(msg, queue=true) {
+    if (this.connector.full) return false;
     const s = msg.toJSON();
     if(this.debug) console.log('> '+s);
     this._sendEvent('tx', s);
@@ -345,7 +350,7 @@ export class Gateway {
       if (this.debug) console.log('Receive Timeout : ' + JSON.stringify(rq));
       op.reject(new FjageTimeoutError(`No response to ${rq.action} within ${timeout} ms`));
     });
-    this._msgTx(rq);
+    if (!this._msgTx(rq)) this._pending_actions[rq.id]?.reject(new FjageTimeoutError(`${rq.action} not sent: outgoing queue is full`));
     const rsp = await pending;
     if (rsp.auth === false) throw new AuthFailureError(`Master container denied the request for ${rq.action}`);
     return rsp;
@@ -571,10 +576,10 @@ export class Gateway {
   * Subscribes the gateway to receive all messages sent to the given topic.
   *
   * @param {AgentID} topic - the topic to subscribe to
-  * @returns {boolean} - false if the gateway is closed, true otherwise
+  * @returns {boolean} - true if subscribed, false if the gateway is closed or the outgoing queue is full
   */
   subscribe(topic) {
-    if (this._closed) return false;
+    if (this._closed || this.connector.full) return false;
     if (!topic.isTopic()) topic = new AgentID(topic.getName() + '__ntf', true, this);
     this._subscriptions[topic.toJSON()] = true;
     this._update_watch();
@@ -585,10 +590,11 @@ export class Gateway {
   * Unsubscribes the gateway from a given topic.
   *
   * @param {AgentID} topic - the topic to unsubscribe
-  * @returns {boolean} - true if unsubscribed, false if there was no subscription or the gateway is closed
+  * @returns {boolean} - true if unsubscribed, false if there was no subscription, the gateway is closed
+  * or the outgoing queue is full
   */
   unsubscribe(topic) {
-    if (this._closed) return false;
+    if (this._closed || this.connector.full) return false;
     if (!topic.isTopic()) topic = new AgentID(topic.getName() + '__ntf', true, this);
     if (!this._subscriptions[topic.toJSON()]) return false;
     delete this._subscriptions[topic.toJSON()];
@@ -680,16 +686,16 @@ export class Gateway {
 
   /**
   * Sends a message to the recipient indicated in the message. The recipient
-  * may be an agent or a topic. The message is queued if there is no connection at the moment.
+  * may be an agent or a topic. The message is queued, and this method does not wait for it to be sent. Use drain() for that.
   *
   * @param {Message} msg - message to be sent
-  * @returns {boolean} - true if the message was accepted for transmission, false if the gateway is closed
-  * or the message has no recipient
+  * @returns {boolean} - true if the message was queued, false if the gateway is closed, the outgoing
+  * queue is full or the message has no recipient
   */
   send(msg) {
     if (this._closed) return false;
     if (!(msg instanceof Message)) throw new TypeError('Only a Message can be sent');
-    if (!msg.recipient) return false;
+    if (!msg.recipient || this.connector.full) return false;
     msg.sender = this.aid;
     this._denied.delete(msg.msgID);   // it may be allowed this time
     this._sendEvent('txmsg', msg);
@@ -698,7 +704,30 @@ export class Gateway {
   }
 
   /**
-  * Flush the Gateway _queue for all pending messages. This drops all the pending messages.
+  * Waits for the messages that are queued to be written to the transport. If there is no connection, this includes
+  * waiting for it. Messages that are not written in time stay in the queue.
+  *
+  * @param {number} [timeout=5000] - timeout in milliseconds
+  * @returns {Promise<boolean>} - a promise which resolves to true if all messages were written, and false on timeout,
+  * if the gateway is closed, or if messages were lost with the connection
+  */
+  async drain(timeout=DEFAULT_DRAIN_TIMEOUT) {
+    if (this._closed) return false;
+    if (this.connector.drained) return true;
+    if (timeout == 0) return false;
+    const id = UUID7.generate().toString();
+    const pending = this._addPending(this._pending_drains, id, timeout, op => op.resolve(false));
+    let buffered = this.connector.buffered;
+    const poll = setInterval(() => {
+      const lost = buffered && !this.connector.open;
+      buffered = this.connector.buffered;
+      if (lost || this.connector.drained) this._pending_drains[id]?.resolve(!lost);
+    }, DRAIN_POLL_INTERVAL);
+    return pending.finally(() => clearInterval(poll));
+  }
+
+  /**
+  * Discards all received messages that were not consumed yet.
   * @returns {void}
   *
   */
@@ -714,11 +743,15 @@ export class Gateway {
   * @param {Message} msg - message to send
   * @param {number} [timeout=opts.timeout] - timeout in milliseconds
   * @returns {Promise<Message|null>} - a promise which resolves with the received response message, null on timeout
+  * or if the outgoing queue is full
   */
   async request(msg, timeout=this._timeout) {
     this._checkOpen();
     if (!msg.recipient) throw new TypeError('Message has no recipient');
-    this.send(msg);
+    if (!this.send(msg)) {
+      this._checkOpen();    // a listener may have closed the gateway
+      return null;
+    }
     return this._receive(msg, timeout, true);
   }
 
@@ -757,8 +790,9 @@ export class Gateway {
   }
 
   /**
-  * Closes the gateway and stops reconnection. Queued messages are discarded, and
-  * pending operations reject with GatewayClosedError. The gateway may no longer be used after this call.
+  * Closes the gateway and stops reconnection. If the gateway is connected, messages that are queued are sent first, as
+  * far as possible. Otherwise they are discarded. Use drain() before this to make sure that they are sent. Pending
+  * operations reject with GatewayClosedError, except drain() which resolves to false. The gateway may no longer be used after this call.
   * @returns {void}
   */
   close() {
