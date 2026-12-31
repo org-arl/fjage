@@ -214,11 +214,13 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Subscribes the gateway to receive all messages sent to the given topic.
 - Must return `false` if the gateway is closed.
+- Must return `false`, without adding the subscription, if the outgoing queue is full.
 
 ### `unsubscribe()` :: AgentID -> Boolean
 
 - Unsubscribes the gateway from a given topic.
 - Must return `true` if a subscription was removed, and `false` if there was none or the gateway is closed.
+- Must return `false`, without removing the subscription, if the outgoing queue is full.
 
 ### `agentForService()` :: String service, (Int timeout) -> AgentID
 
