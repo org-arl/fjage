@@ -26,7 +26,7 @@ Invalid arguments, such as a `null` parameter name in `set()`, are not reported 
 
 ### Timeouts
 
-- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. A timeout of 0 is only useful for `receive()` and `drain()`. Operations that send a request still send it when the timeout is 0, but do not wait for the response.
+- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. A timeout of 0 is only useful for `receive()` and `drain()`.
 - Default timeouts may be configured at the gateway level. The _AgentID_ convenience methods (`request()`, `<<`, `get()`, `set()`) use the gateway's default request timeout when no timeout is given.
 - A timeout does not cancel the request. A request that was already sent, or is still queued, may be carried out after the operation has timed out.
 
