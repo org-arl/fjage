@@ -26,7 +26,7 @@ Invalid arguments, such as a `null` parameter name in `set()`, are not reported 
 
 ### Timeouts
 
-- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. A timeout of 0 is only useful for `receive()` and `flush()`. Operations that send a request still send it when the timeout is 0, but do not wait for the response.
+- Timeouts are in milliseconds. A timeout of 0 means do not block, and -1 means block indefinitely. A timeout of 0 is only useful for `receive()` and `drain()`. Operations that send a request still send it when the timeout is 0, but do not wait for the response.
 - Default timeouts may be configured at the gateway level. The _AgentID_ convenience methods (`request()`, `<<`, `get()`, `set()`) use the gateway's default request timeout when no timeout is given.
 - A timeout does not cancel the request. A request that was already sent, or is still queued, may be carried out after the operation has timed out.
 
@@ -56,7 +56,7 @@ stateDiagram-v2
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
 - When the master sends `action: shutdown`, the gateway closes and does not reconnect. Pending operations fail with `ConnectionLostError`.
-- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. The exception is a pending `flush()`, which returns `false`. After that, `send()`, `flush()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `clear()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
+- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. The exception is a pending `drain()`, which returns `false`. After that, `send()`, `drain()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `flush()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
 
 ### Conformance
 
@@ -70,7 +70,7 @@ This error handling contract is new. Gateways adopt it in their next major relea
 | C | Pending. |
 | Julia | Pending. |
 
-Until a gateway conforms, it may return `null` or an empty value on timeout, or for an unavailable parameter, instead of throwing. Its `flush()` may also still discard the incoming queue, which is now done by `clear()`.
+Until a gateway conforms, it may return `null` or an empty value on timeout, or for an unavailable parameter, instead of throwing.
 
 ## Gateway class
 
@@ -125,9 +125,9 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Closes the _Gateway_.
 - If connected, must make a best effort to send the queued outgoing messages, and then send a `{"alive": false}` message to the master container, before closing the connection. May block while doing so.
-- If not connected, must discard the queued outgoing messages without waiting for a connection. Code that needs them to be sent should call `flush()` first.
-- Must wake every pending operation, which then fails with `GatewayClosedError`. A pending `flush()` returns `false` instead.
-- After closing, `send()`, `flush()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` must return `false`, `close()` and `clear()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`.
+- If not connected, must discard the queued outgoing messages without waiting for a connection. Code that needs them to be sent should call `drain()` first.
+- Must wake every pending operation, which then fails with `GatewayClosedError`. A pending `drain()` returns `false` instead.
+- After closing, `send()`, `drain()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` must return `false`, `close()` and `flush()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`.
 
 ### `send()` :: Message -> Boolean
 
@@ -235,7 +235,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must throw `FjageTimeoutError` if no response arrives within the timeout.
 - Must throw `AuthFailureError` if the master container denies the query.
 
-### `flush()` :: (Int timeout) -> Boolean
+### `drain()` :: (Int timeout) -> Boolean
 
 - Waits for the messages queued by earlier calls to `send()` to be written to the transport.
 - Must **block** until they are all written, or until the timeout expires.
@@ -245,9 +245,9 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - `true` does not guarantee delivery.
 - Must not discard messages when the timeout expires. They stay in the queue.
 
-### `clear()` :: Void -> Void
+### `flush()` :: Void -> Void
 
-- Discards the messages in the gateway's incoming queue.
+- Flushes the gateway's incoming queue.
 - Must do nothing if the gateway is closed.
 
 ### `registerMessage()` :: String className, Class messageClass -> Class

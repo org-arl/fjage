@@ -48,6 +48,6 @@ This file is guidance for implementing [Gateways.md](Gateways.md) in each langua
 - The parameter getters do not accept a `NULL` parameter name, and report `FJAGE_ERR_INVALID_ARGUMENT`. To get all parameters, send a `ParameterReq`.
 - The typed parameter setters (`fjage_param_set_int()` and others) return `true` if the agent's response contains the parameter, and `false` with the error otherwise. They take a pointer, before `err`, through which they give the value the agent reports. A caller that does not need the value passes `NULL`.
 - `fjage_agents_for_service()` returns an array of agents that the library allocates, and gives the number of agents through a pointer. The caller frees each agent with `fjage_aid_destroy()` and the array with `free()`. If no agent provides the service, it returns `NULL` with `FJAGE_OK` and the number is 0. On failure it returns `NULL` with the error.
-- `send()`, `flush()`, `subscribe()` and `unsubscribe()` return a `bool` and take no error argument.
+- `send()`, `drain()`, `subscribe()` and `unsubscribe()` return a `bool` and take no error argument.
 - `fjage_close()` closes the gateway and wakes pending calls with `FJAGE_ERR_CLOSED`, but does not release it. A new `fjage_free()` releases the gateway and must be called only after no other thread is using it.
 - The open functions return `NULL` and set the error to `FJAGE_ERR_CONNECTION_FAILED` if the first connection attempt fails.
