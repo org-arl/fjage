@@ -357,7 +357,13 @@ impl Value {
             Value::Longs(v) => v.iter().map(|&x| x as f64).collect(),
             Value::Floats(v) => v.iter().map(|&x| f64::from(x)).collect(),
             Value::Doubles(v) => v.clone(),
-            Value::List(items) => items.iter().map(f64::from_value).collect::<Option<_>>()?,
+            Value::List(items) => items
+                .iter()
+                .map(|item| match item {
+                    Value::Null => Some(f64::NAN),
+                    _ => f64::from_value(item),
+                })
+                .collect::<Option<_>>()?,
             _ => return None,
         })
     }
@@ -740,6 +746,20 @@ mod tests {
         assert_eq!(text, "[Infinity,-Infinity,1.5]");
         assert_eq!(Value::from_json(parse_line(&text).unwrap()), v);
         assert_eq!(with_bare_infinity("[1]".into()), "[1]");
+    }
+
+    #[test]
+    fn reads_null_in_a_list_as_nan_only_for_floating_point() {
+        let list = Value::List(vec![Value::Float(1.5), Value::Null, Value::Int(2)]);
+        let doubles = Vec::<f64>::from_value(&list).unwrap();
+        assert!(doubles.len() == 3 && doubles[1].is_nan());
+        assert_eq!((doubles[0], doubles[2]), (1.5, 2.0));
+        let floats = Vec::<f32>::from_value(&list).unwrap();
+        assert!(floats.len() == 3 && floats[1].is_nan());
+
+        let whole = Value::List(vec![Value::Int(1), Value::Null]);
+        assert_eq!(Vec::<i32>::from_value(&whole), None);
+        assert_eq!(Vec::<i64>::from_value(&whole), None);
     }
 
     #[test]

@@ -339,6 +339,22 @@ fn lists_reach_java_fields_that_are_not_primitive_arrays() {
     assert_eq!(rsp.gains, req.gains);
     assert_eq!(rsp.location, req.location);
 
+    let unknown = ListsMsg {
+        gains: Some(vec![f32::NAN, 1.5]),
+        location: Some(vec![1.25, f64::NAN, -2.5]),
+        ..Default::default()
+    };
+    let rsp: ListsMsg = gw.agent("lists").request(&unknown, 5000).unwrap().unwrap();
+    assert_eq!(
+        rsp.summary.as_deref(),
+        Some("null null [null, 1.5] [1.25, null, -2.5]")
+    );
+    let gains = rsp.gains.unwrap();
+    assert!(gains.len() == 2 && gains[0].is_nan() && gains[1] == 1.5);
+    let location = rsp.location.unwrap();
+    assert!(location.len() == 3 && location[1].is_nan());
+    assert_eq!((location[0], location[2]), (1.25, -2.5));
+
     let empty = ListsMsg {
         hops: Some(Vec::new()),
         ..Default::default()

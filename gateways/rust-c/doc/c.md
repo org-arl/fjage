@@ -364,7 +364,7 @@ The last line is optional. It gives the Groovy-like `new_WeatherForecastReq(...)
     F(array(float), samples, NULL)
   ```
 
-  An `array(T)` of numbers is sent in a packed form that only a Java array of primitives such as `int[]` can read, so Java drops the whole message if the field is a list. `list(T)` makes the same struct member as `array(T)`, and is used in the same way, but is always sent as a plain list. A list whose `data` is not `NULL` and whose `length` is 0 is sent as an empty list. A `NaN` in the list is sent as `null`. A list cannot be complex. The word changes only how the field is sent: either form is read on receipt.
+  An `array(T)` of numbers is sent in a packed form that only a Java array of primitives such as `int[]` can read, so Java drops the whole message if the field is a list. `list(T)` makes the same struct member as `array(T)`, and is used in the same way, but is always sent as a plain list. A list whose `data` is not `NULL` and whose `length` is 0 is sent as an empty list. A `NaN` in the list is sent as `null`, and a `null` in a received list of `float` or `double` is read as `NaN`. A list cannot be complex. The word changes only how the field is sent: either form is read on receipt.
 - **Complex arrays.** A `FloatArray` or `DoubleArray` may hold complex numbers, and has a third member, `isComplex`, that says so. `data` then holds the real and imaginary part of each number in turn, and `length` counts the complex numbers, so `data` has twice as many entries. The pointer can be cast to a pointer to complex numbers:
 
   ```c

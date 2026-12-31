@@ -701,6 +701,17 @@ static void testLists(Gateway &gw) {
   CHECK(rsp->gain == req.gain);
   CHECK(rsp->location == req.location);
 
+  ListsMsg unknown;
+  unknown.gain = {std::nanf(""), 1.5f};
+  unknown.location = std::vector<double>{1.25, std::nan(""), -2.5};
+  rsp = lists.request<ListsMsg>(unknown, 5000);
+  REQUIRE(rsp);
+  CHECK(rsp->summary == "[] null [null, 1.5] [1.25, null, -2.5]");
+  CHECK(rsp->gain.size() == 2 && std::isnan(rsp->gain[0]) && rsp->gain[1] == 1.5f);
+  REQUIRE(rsp->location && rsp->location->size() == 3);
+  CHECK(std::isnan((*rsp->location)[1]));
+  CHECK((*rsp->location)[0] == 1.25 && (*rsp->location)[2] == -2.5);
+
   rsp = lists.request<ListsMsg>(ListsMsg(), 5000);
   REQUIRE(rsp);
   CHECK(rsp->summary == "[] null [] null");

@@ -832,6 +832,19 @@ static void test_lists(Gateway *gw) {
   CHECK(by_name != NULL && count == 3 && by_name[0] == 1);
   fjage_free(rsp);
 
+  float unknown_gain[] = {(float)NAN, 1.5f};
+  double unknown_location[] = {1.25, NAN, -2.5};
+  rsp = AgentID_request(
+      lists, ListsMsg,
+      new_ListsMsg(.gain = {unknown_gain, 2, false}, .location = {unknown_location, 3, false}),
+      5000, &err);
+  REQUIRE(rsp != NULL);
+  CHECK(strcmp(rsp->summary, "null null [null, 1.5] [1.25, null, -2.5]") == 0);
+  CHECK(rsp->gain.length == 2 && isnan(rsp->gain.data[0]) && rsp->gain.data[1] == 1.5f);
+  CHECK(rsp->location.length == 3 && isnan(rsp->location.data[1]));
+  CHECK(rsp->location.data[0] == 1.25 && rsp->location.data[2] == -2.5);
+  fjage_free(rsp);
+
   rsp = AgentID_request(lists, ListsMsg, new_ListsMsg(.hops = {hops, 0}), 5000, &err);
   REQUIRE(rsp != NULL);
   CHECK(strcmp(rsp->summary, "[] null null null") == 0);
