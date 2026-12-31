@@ -52,8 +52,9 @@ stateDiagram-v2
 
 - The gateway makes a single attempt to connect to the master container. The attempt succeeds when the transport is open, for example when a TCP connection is established or a serial port is opened. If it fails, the gateway closes. A target that does not exist is not retried.
 - Automatic reconnection, if supported, applies only after the first connection has succeeded.
-- `send()` puts outgoing messages in a queue instead of writing them to the transport itself. While connecting or reconnecting, they stay in the queue until the gateway is connected. The queue may be bounded. When a bounded queue is full, `send()` returns `false` and does not queue the message. Messages already in the queue are kept. Any messages still in the queue when the gateway closes are discarded.
+- `send()` puts outgoing messages in a queue instead of writing them to the transport itself. While connecting or reconnecting, they stay in the queue until the gateway is connected. The queue must be bounded, and each gateway chooses its size. When the queue is full, `send()` returns `false` and does not queue the message. Messages already in the queue are kept. Any messages still in the queue when the gateway closes are discarded.
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
+- If the queue is full, `request()`, parameter and directory operations give the same result as when no response arrives: `request()` returns `null`, and the others throw `FjageTimeoutError`. They may do so immediately, without waiting for the timeout.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
 - When the master sends `action: shutdown`, the gateway closes and does not reconnect. Pending operations fail with `ConnectionLostError`.
 - When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. The exception is a pending `drain()`, which returns `false`. After that, `send()`, `drain()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `flush()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
@@ -160,6 +161,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must default timeout to 1000 milliseconds if not specified.
 - The default timeout may be configurable at the gateway level.
 - Must return `null` if no response arrives within the timeout.
+- Must return `null` if the outgoing queue is full. May return immediately, without waiting for the timeout.
 - Must get the response to its message, even if a pending `receive()` also matches it.
 - Must throw `AuthFailureError` if the master container denies the request.
 - Must throw the language's invalid-argument error, without sending a request, if the message has no recipient.
