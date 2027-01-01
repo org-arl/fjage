@@ -24,7 +24,7 @@ A timeout in `receive()` or `request()` is not an error. These methods return `n
 
 Languages without exceptions must report these errors through their native mechanism, such as status codes or result types. [LanguageMappings.md](LanguageMappings.md) gives guidance on how each language may represent the error types, `null` and the other details of this contract.
 
-Invalid arguments, such as a `null` parameter name in `set()`, are not reported with these types. Gateways must reject them with the language's own invalid-argument error, without sending a request. The exception is `send()`, which returns `false` if the message has no recipient or the `AgentID` has no owner. [LanguageMappings.md](LanguageMappings.md) suggests that error for each language.
+Invalid arguments, such as a `null` parameter name or value in `set()`, are not reported with these types. Gateways must reject them with the language's own invalid-argument error, without sending a request. The exception is `send()`, which returns `false` if the message has no recipient or the `AgentID` has no owner. [LanguageMappings.md](LanguageMappings.md) suggests that error for each language.
 
 ### Timeouts
 
@@ -58,8 +58,9 @@ stateDiagram-v2
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - If the queue is full, `request()`, parameter and directory operations give the same result as when no response arrives: `request()` returns `null`, and the others throw `FjageTimeoutError`. They may do so immediately, without waiting for the timeout, and must do so if the timeout is -1.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
+- Subscriptions are kept when the connection is lost. The gateway must send its current subscriptions to the master container each time it connects, before any queued messages.
 - When the master sends `action: shutdown`, the gateway closes and does not reconnect. Pending operations fail with `ConnectionLostError`.
-- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. The exception is a pending `drain()`, which returns `false`. After that, `send()`, `drain()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `flush()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
+- When the gateway closes for any reason, every pending operation fails, with `ConnectionFailedError`, `ConnectionLostError` or `GatewayClosedError` depending on the cause. The exception is a pending `drain()`, which returns `true` if its messages were all written before the connection closed, and `false` otherwise. After that, `send()`, `drain()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` return `false`, `close()` and `flush()` do nothing, and every other operation that uses the connection or the incoming queue throws `GatewayClosedError`.
 
 ### Conformance
 
@@ -127,10 +128,10 @@ If a gateway's agent name collides with an existing agent known to the master, t
 ### `close()` :: Void -> Void
 
 - Closes the _Gateway_.
+- From the moment `close()` is called, `send()`, `drain()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` must return `false`, `close()` and `flush()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`. This includes calls made while `close()` is still sending queued messages.
+- Must immediately wake every pending operation, which then fails with `GatewayClosedError`. The exception is a pending `drain()`, which keeps waiting until its messages are written or discarded, or its timeout expires.
 - If connected, must make a best effort to send the queued outgoing messages, and then send a `{"alive": false}` message to the master container, before closing the connection. May block while doing so.
 - If not connected, must discard the queued outgoing messages without waiting for a connection. Code that needs them to be sent should call `drain()` first.
-- Must wake every pending operation, which then fails with `GatewayClosedError`. A pending `drain()` returns `false` instead.
-- After closing, `send()`, `drain()`, `subscribe()`, `unsubscribe()` and `AgentID.send()` must return `false`, `close()` and `flush()` must do nothing, and every other operation that uses the connection or the incoming queue must throw `GatewayClosedError`.
 
 ### `send()` :: Message -> Boolean
 
@@ -248,7 +249,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must **block** until they are all written, or until the timeout expires.
 - Must default timeout to 5000 milliseconds if not specified.
 - While connecting or reconnecting, must wait for the connection, up to the timeout.
-- Must return `true` if the messages were all written, and `false` if the timeout expires first or the gateway is closed.
+- Must return `true` if the messages were all written, and `false` if the timeout expires first or the gateway is closed. If `close()` is called while waiting, must return `true` if `close()` writes the messages before the timeout expires, and `false` otherwise.
 - `true` does not guarantee delivery.
 - Must not discard messages when the timeout expires. They stay in the queue.
 
@@ -334,8 +335,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - Must be provided as a method. Gateways may also offer property assignment as a shorthand. See [Dynamic parameter access](#dynamic-parameter-access).
 - Must return the value reported by the agent in its response. This may differ from the requested value, for example when the agent adjusts the value. Callers that care must compare the two.
 - A read-only parameter may be reported with its current value, or left out of the response, depending on how the agent defines it. In the second case `set()` throws `ParameterUnavailableError`.
-- Must throw the language's invalid-argument error if `name` is `null`, without sending a request.
-- Callers must not pass `null` as the value. A `ParameterReq` entry with a `null` value is a get request, so the agent returns the current value without changing it. See [#144](https://github.com/org-arl/fjage/issues/144).
+- Must throw the language's invalid-argument error if `name` or `value` is `null`, without sending a request. A `ParameterReq` entry with a `null` value is a get request, so the agent would return the current value without changing it. See [#144](https://github.com/org-arl/fjage/issues/144).
 - Index, timeout and error behavior, and when `null` is returned, are the same as for `get()` with a named parameter.
 
 ### Dynamic parameter access
