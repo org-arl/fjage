@@ -896,7 +896,15 @@ static void test_close(void) {
   REQUIRE(thread_start(&waiter));
   sleep_ms(200);
   fjage_setLogLevel(FJAGE_LOG_ERROR);
+  int refused = 0;
+  CHECK(!AgentID_setString(shell, "x", NULL, &refused) && refused == FJAGE_ERR_INVALID_ARGUMENT);
+  CHECK(Gateway_drain(gw, Gateway_NON_BLOCKING));
+  CHECK(Gateway_send(gw, fjage_new(Message, .recipient = topic)));
+  CHECK(Gateway_drain(gw, DEFAULT_TIMEOUT));
+  CHECK(!Gateway_drain(gw, -7));
   Gateway_close(gw);
+  CHECK(!Gateway_drain(gw, 1000));
+  CHECK(!Gateway_drain(NULL, 0));
   REQUIRE(thread_join(&waiter));
   CHECK(blocked_msg == NULL && blocked_err == FJAGE_ERR_CLOSED);
 

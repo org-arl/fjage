@@ -1017,7 +1017,7 @@ inline bool AgentID::send(const Message &msg) const {
 
 template <class T> std::optional<T> AgentID::request(const Message &msg, int32_t timeout) const {
   if (!handle_)
-    return std::nullopt;
+    throw std::invalid_argument("agent ID " + name_ + ": not from a gateway");
   detail::Outgoing out(msg, nullptr, handle_.get());
   int err = FJAGE_OK;
   void *rsp = fjage_AgentID_request_(handle_.get(), T::fjageType(), out.get(), timeout, &err);
@@ -1190,6 +1190,9 @@ public:
 
   /* Discards the messages waiting to be received. */
   void flush() { fjage_Gateway_flush(gw_); }
+
+  /* Waits until the messages handed to the gateway so far are written to the connection. */
+  bool drain(int32_t timeout = 5000) { return fjage_Gateway_drain(gw_, timeout); }
 
   /* Sends the message to its recipient. Returns false if the gateway is closed or the message has
    * no recipient. */

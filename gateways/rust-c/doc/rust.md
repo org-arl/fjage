@@ -58,7 +58,7 @@ A call that can fail returns `fjage::Result<T>`, which is `Result<T, FjageError>
 
 A call that may have nothing to return gives an `Option` inside the result. `request()` returns `Ok(None)` if no reply came in time, and `agent_for_service()` returns `Ok(None)` if no agent provides the service. Neither is an error.
 
-`send()`, `subscribe()` and `unsubscribe()` return a `bool` and never fail with an error.
+`send()`, `drain()`, `subscribe()` and `unsubscribe()` return a `bool` and never fail with an error.
 
 Text is UTF-8, as every Rust `String` is. A received message that is not valid UTF-8 is dropped, and a warning is logged.
 
@@ -76,6 +76,7 @@ gw.close()
 gw.agent_id() -> &AgentID
 gw.set_timeout(timeout: Duration)
 gw.set_directory_timeout(timeout: Duration)
+gw.drain(timeout: impl Into<Timeout>) -> bool
 gw.flush()
 ```
 
@@ -84,6 +85,7 @@ gw.flush()
 - `set_timeout()` sets the default wait for `request()` and the wait for parameter access. `set_directory_timeout()` sets the wait for the lookup calls. `Duration::MAX` means no limit.
 - If `Options::credentials` are given and the master container refuses them, the call fails with `FjageError::ConnectionFailed`. If it refuses them when the gateway connects again after a lost connection, the gateway closes, and the calls that are waiting and every later call fail with `FjageError::AuthFailure`.
 - A lookup or request that the master container refuses for lack of authentication fails with `FjageError::AuthFailure`.
+- `drain()` waits until the messages handed to the gateway so far are written to the connection, including those of requests and other calls. It returns `true` once they are, and `false` if the time runs out first or the gateway closes before they are written. While the gateway is reconnecting it waits for the connection. After a timeout the messages stay queued. `Timeout::Default` is 5 seconds here. `true` means the messages were written, not that an agent received them.
 - `flush()` discards the messages that are waiting to be received.
 
 A `Gateway` can be shared between threads, for example in an `Arc`. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. An `AgentID` can be shared or sent between threads too.
@@ -103,7 +105,7 @@ let gw = Gateway::with_options("localhost", 5081, options)?;
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `queue_size` | `usize` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
-| `send_queue_size` | `usize` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. The limit does not apply while the gateway is connected. |
+| `send_queue_size` | `usize` | 256 | Messages kept for sending while the connection is down. When full, a new message is refused. The limit does not apply while the gateway is connected. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
 | `reconnect_delay` | `Duration` | 1 s | Wait between attempts to connect again. Must be more than zero. |
 | `connect_timeout` | `Duration` | 10 s | Longest wait for one connection attempt. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
@@ -146,7 +148,7 @@ aid.is_topic() -> bool
 
 An agent ID that comes from a gateway, or from a message that the gateway received, remembers the gateway. It can send, make requests and reach parameters by itself, as shown in the sections below.
 
-`AgentID::new(name)` and `AgentID::new_topic(name)` build an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, its `request()` returns `Ok(None)`, and its parameter calls fail with `FjageError::InvalidArgument`. For an agent ID whose gateway has been dropped, `send()` returns `false` and the other calls fail with `FjageError::GatewayClosed`.
+`AgentID::new(name)` and `AgentID::new_topic(name)` build an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, and its `request()` and parameter calls fail with `FjageError::InvalidArgument`. For an agent ID whose gateway has been dropped, `send()` returns `false` and the other calls fail with `FjageError::GatewayClosed`.
 
 ## Lookup
 
@@ -158,7 +160,7 @@ gw.services() -> Result<Vec<String>>
 gw.can_locate_agent(agent: &AgentID) -> Result<bool>
 ```
 
-Each asks the master container and waits up to the directory timeout. With no answer in time, the call fails with `FjageError::Timeout`.
+Each asks the master container and waits up to the directory timeout. With no answer in time, the call fails with `FjageError::Timeout`. It fails the same way, at once, if the connection is down and the send queue is full.
 
 `can_locate_agent()` tells whether the agent is in the master container, or in any container or gateway connected to it.
 
@@ -328,7 +330,7 @@ aid.send(msg: &impl Message) -> bool
 
 `gw.send()` sends the message to the recipient named in it. `aid.send()` sends it to that agent or topic, whatever the message names.
 
-Both return at once, and the crate sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, or the agent ID has no gateway. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the crate sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, the agent ID has no gateway, or the connection is down and the send queue is full. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 ## Requests
 
@@ -340,9 +342,9 @@ aid.request<T: Message>(msg: &impl Message, timeout: impl Into<Timeout>) -> Resu
 A request sends the message and waits for the reply to it. `T` is the class of reply the caller expects, and `GenericMessage` accepts any class.
 
 - `Ok(Some(reply))` is the reply.
-- `Ok(None)` means no reply came in time, or the agent ID has no gateway.
+- `Ok(None)` means no reply came in time. It is also the result, at once, if the connection is down and the send queue is full.
 - `Err(FjageError::Protocol)` means a reply came, but of another class than `T`.
-- `Err(FjageError::InvalidArgument)` means the message has no recipient. Nothing is sent.
+- `Err(FjageError::InvalidArgument)` means the message has no recipient, or the agent ID has no gateway. Nothing is sent.
 - `Err(FjageError::AuthFailure)` means the master container refused the request for lack of authentication.
 
 The reply goes to the request that is waiting for it, even if another thread is waiting in a receive call that would accept it.
@@ -403,7 +405,7 @@ let gain: Option<f64> = amplifier.get("gain")?;
 
 A parameter that has no value reads as `None` when an `Option` is asked for, and as an error otherwise.
 
-`set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for. A number that is `NaN` or infinite cannot be set, and the call fails with `FjageError::InvalidArgument`.
+`set()` changes a parameter and returns the value that the agent reports afterwards, which may differ from the one asked for. A number that is `NaN` or infinite, or a `Value::Null`, cannot be set, and the call fails with `FjageError::InvalidArgument`.
 
 The `_indexed` forms reach a parameter with an index, such as `gain` of channel 1. `get_all()` reads every parameter of the agent into a `Parameters`, which works as a `BTreeMap<String, Value>`. The keys are the names that the agent reports, which are qualified, such as `org.example.AmplifierParam.gain`. Its `get()`, `get_as()` and `contains_key()` also accept the short name, `gain`. The exact name is tried first, and the short name is found only if exactly one qualified name ends in it. `key()` gives the full name for a short one, and `into_map()` gives the plain map.
 
@@ -417,9 +419,9 @@ let gain: Option<f64> = all.get_as("gain");
 | Error | Meaning |
 |---|---|
 | `FjageError::ParameterUnavailable` | The agent's answer does not contain the parameter. |
-| `FjageError::Timeout` | The agent did not answer in time. |
+| `FjageError::Timeout` | The agent did not answer in time, or the connection is down and the send queue is full. |
 | `FjageError::Protocol` | The value is not of the type asked for, or the answer is not a parameter response. |
-| `FjageError::InvalidArgument` | The agent ID has no gateway, or the value is a number that is `NaN` or infinite. |
+| `FjageError::InvalidArgument` | The agent ID has no gateway, or the value is `Value::Null` or a number that is `NaN` or infinite. |
 
 ## Errors
 

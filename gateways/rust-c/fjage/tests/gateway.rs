@@ -627,30 +627,100 @@ fn reconnects_and_sends_what_was_queued() {
 }
 
 #[test]
-fn outgoing_queue_drops_the_oldest() {
+fn a_full_outgoing_queue_refuses_new_messages() {
     let master = Master::new();
     let options = Options {
         send_queue_size: 2,
-        ..quick()
+        reconnect_delay: Duration::from_millis(500),
+        ..Default::default()
     };
     let (gw, peer, _) = master.connect(options);
     drop(peer);
-    // the first write after the loss may still be accepted by the operating system
+    std::thread::sleep(Duration::from_millis(100));
     let shell = gw.agent("shell");
-    let mut sent = 0;
-    while sent < 50 {
+    let numbered = |n: i32| {
         let mut msg = GenericMessage::default();
-        msg.set("n", sent);
-        assert!(shell.send(&msg));
-        sent += 1;
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        msg.set("n", n);
+        msg
+    };
+    assert!(shell.send(&numbered(0)));
+    assert!(shell.send(&numbered(1)));
+    assert!(!shell.send(&numbered(2)));
+    assert!(matches!(
+        shell.request::<GenericMessage>(&numbered(3), Timeout::Blocking),
+        Ok(None)
+    ));
+    assert!(matches!(shell.get::<i32>("x"), Err(FjageError::Timeout)));
+    gw.set_directory_timeout(Duration::MAX);
+    assert!(matches!(gw.agents(), Err(FjageError::Timeout)));
+    assert!(gw.subscribe(&gw.topic("news")));
+
+    let mut peer = master.accept();
+    let name = peer.sign_on();
+    assert_eq!(peer.read()["message"]["data"]["n"], 0);
+    assert_eq!(peer.read()["message"]["data"]["n"], 1);
+    assert!(gw.drain(1000));
+    assert!(shell.send(&numbered(4)));
+    assert_eq!(peer.read()["message"]["data"]["n"], 4);
+    assert!(name.starts_with("gateway-"));
+}
+
+#[test]
+fn drain_waits_for_queued_messages_to_be_written() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(Options {
+        reconnect_delay: Duration::from_millis(500),
+        ..Default::default()
+    });
+    let gw = Arc::new(gw);
+    assert!(gw.drain(0));
+    let shell = gw.agent("shell");
+    assert!(shell.send(&GenericMessage::default()));
+    assert!(gw.drain(Timeout::Default));
+    assert_eq!(peer.read()["action"], "send");
+
+    drop(peer);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(shell.send(&GenericMessage::default()));
+    assert!(!gw.drain(0));
+    let started = Instant::now();
+    assert!(!gw.drain(100));
+    assert!(started.elapsed() >= Duration::from_millis(100));
+    let waiter = {
+        let gw = gw.clone();
+        std::thread::spawn(move || gw.drain(5000))
+    };
     let mut peer = master.accept();
     peer.sign_on();
-    let first = peer.read()["message"]["data"]["n"].as_i64().unwrap();
-    let second = peer.read()["message"]["data"]["n"].as_i64().unwrap();
-    assert_eq!(second, first + 1);
-    assert!(first > 0);
+    assert_eq!(peer.read()["action"], "send");
+    assert!(waiter.join().unwrap());
+
+    drop(peer);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(shell.send(&GenericMessage::default()));
+    let waiter = {
+        let gw = gw.clone();
+        std::thread::spawn(move || gw.drain(Timeout::Blocking))
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    gw.close();
+    assert!(!waiter.join().unwrap());
+    assert!(!gw.drain(0));
+}
+
+#[test]
+fn close_writes_queued_messages_before_signing_off() {
+    let master = Master::new();
+    let (gw, mut peer, _) = master.connect(quick());
+    let shell = gw.agent("shell");
+    for _ in 0..100 {
+        assert!(shell.send(&GenericMessage::default()));
+    }
+    gw.close();
+    for _ in 0..100 {
+        assert_eq!(peer.read()["action"], "send");
+    }
+    assert_eq!(peer.read()["alive"], false);
 }
 
 #[test]
@@ -1074,7 +1144,7 @@ fn an_agent_id_that_is_not_from_a_gateway_cannot_reach_an_agent() {
     assert!(!nobody.send(&GenericMessage::default()));
     assert!(matches!(
         nobody.request::<GenericMessage>(&GenericMessage::default(), 100),
-        Ok(None)
+        Err(FjageError::InvalidArgument(_))
     ));
     assert!(matches!(
         nobody.get::<i32>("x"),
@@ -1106,6 +1176,10 @@ fn a_parameter_cannot_be_set_to_a_number_that_is_not_finite() {
             Err(FjageError::InvalidArgument(_))
         ));
     }
+    assert!(matches!(
+        agent.set("gain", fjage::Value::Null),
+        Err(FjageError::InvalidArgument(_))
+    ));
 }
 
 #[test]

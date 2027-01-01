@@ -416,6 +416,20 @@ pub unsafe extern "C" fn fjage_Gateway_canLocateAgent(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn fjage_Gateway_drain(gw: *mut CGateway, timeout_ms: i32) -> bool {
+    guarded!(false, {
+        match (unsafe { gw.as_ref() }, timeout(timeout_ms)) {
+            (Some(g), Ok(timeout)) => g.gw.drain(timeout),
+            (_, Err(e)) => {
+                log::warn!("drain: {e}");
+                false
+            }
+            _ => false,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn fjage_Gateway_flush(gw: *mut CGateway) {
     guarded!((), {
         if let Some(g) = unsafe { gw.as_ref() } {

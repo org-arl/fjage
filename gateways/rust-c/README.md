@@ -228,7 +228,9 @@ An array of numbers is sent in a packed form that Java reads only into an array 
 
 ### Sending
 
-`send()` hands a message to the gateway and returns at once. It returns false if the message cannot be delivered for certain: the gateway is closed, or the message has no recipient. True means the message was accepted, not that the agent received it.
+`send()` hands a message to the gateway and returns at once. It returns false if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, or the connection is down and the send queue is full. True means the message was accepted, not that the agent received it.
+
+`drain()` waits until the messages handed to the gateway so far are written to the connection, and tells whether they were. A program that must know its messages went out calls it before `close()`.
 
 `request()` sends a message and waits for the reply to it. The caller names the class of reply it expects. If no reply arrives in time, the result is empty; this is not an error.
 
@@ -297,7 +299,7 @@ A gateway takes an optional set of options when it is created: `Gateway::with_op
 | Option | Default | Meaning |
 |---|---|---|
 | Queue size | 256 | Received messages kept until a caller takes them |
-| Send queue size | 256 | Messages kept for sending while the connection is down |
+| Send queue size | 256 | Messages kept for sending while the connection is down; when full, a new message is refused |
 | Reconnect | on | Connect again when the connection is lost |
 | Reconnect delay | 1 s | Wait between attempts to connect again |
 | Connect timeout | 10 s | Longest wait for one connection attempt, and for the master container to take what is sent |

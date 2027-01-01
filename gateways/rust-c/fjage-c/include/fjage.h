@@ -179,6 +179,10 @@ char **fjage_Gateway_services(fjage_Gateway *gw, size_t *count, int *err);
 bool fjage_Gateway_canLocateAgent(fjage_Gateway *gw, const fjage_AgentID *agent, int *err);
 
 void fjage_Gateway_flush(fjage_Gateway *gw);
+/* Waits until the messages handed to the gateway so far are written to the connection. Returns
+ * false if the time runs out first, or if the gateway closes before they are written.
+ * fjage_DEFAULT_TIMEOUT is 5000 ms here. */
+bool fjage_Gateway_drain(fjage_Gateway *gw, int32_t timeout);
 
 /* ---- AgentID ----------------------------------------------------------- */
 
@@ -1030,6 +1034,7 @@ typedef fjage_Message Message;
 #define Gateway_services fjage_Gateway_services
 #define Gateway_canLocateAgent fjage_Gateway_canLocateAgent
 #define Gateway_flush fjage_Gateway_flush
+#define Gateway_drain fjage_Gateway_drain
 #define Gateway_send fjage_Gateway_send
 #define Gateway_request fjage_Gateway_request
 #define Gateway_receive fjage_Gateway_receive

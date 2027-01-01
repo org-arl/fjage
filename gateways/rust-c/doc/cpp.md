@@ -81,7 +81,7 @@ A call that fails throws an exception. The exception classes are listed under Er
 
 A call that may have nothing to return gives a `std::optional`. `request()` returns an empty optional if no reply came in time, and `agentForService()` returns an empty optional if no agent provides the service. Neither throws.
 
-`send()`, `subscribe()` and `unsubscribe()` return a `bool` and do not throw for a closed gateway.
+`send()`, `drain()`, `subscribe()` and `unsubscribe()` return a `bool` and do not throw for a closed gateway.
 
 Memory is managed by the classes. Nothing is released by hand.
 
@@ -96,6 +96,7 @@ void close();
 AgentID getAgentID() const;
 void setTimeout(int32_t millis);
 void setDirectoryTimeout(int32_t millis);
+bool drain(int32_t timeout = 5000);
 void flush();
 ```
 
@@ -106,6 +107,7 @@ void flush();
 - `setTimeout()` sets the default wait for `request()` and the wait for parameter access. `setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit; any other negative value throws `std::invalid_argument`.
 - If `credentials` are given and the master container refuses them, the constructor throws `ConnectionFailedError`. If it refuses them when the gateway connects again after a lost connection, the gateway closes, and the calls that are waiting and every later call throw `AuthFailureError`.
 - A lookup or request that the master container refuses for lack of authentication throws `AuthFailureError`.
+- `drain()` waits until the messages handed to the gateway so far are written to the connection, including those of requests and other calls. It returns `true` once they are, and `false` if the time runs out first or the gateway closes before they are written. While the gateway is reconnecting it waits for the connection. After a timeout the messages stay queued. `true` means the messages were written, not that an agent received them.
 - `flush()` discards the messages that are waiting to be received.
 
 A `Gateway` can be moved but not copied. One that has been moved from behaves as a closed gateway.
@@ -126,7 +128,7 @@ A new `Options` holds the defaults. `timeout` and `directoryTimeout` may be -1 f
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `queueSize` | `size_t` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
-| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. The limit does not apply while the gateway is connected. |
+| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, a new message is refused. The limit does not apply while the gateway is connected. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
 | `reconnectDelay` | `int32_t` | 1000 | Wait between attempts to connect again, in milliseconds. |
 | `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
@@ -177,7 +179,7 @@ An agent ID that comes from a gateway, or from a message that the gateway receiv
 explicit AgentID(std::string name, bool topic = false);
 ```
 
-This constructor builds an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, its `request()` returns an empty optional, and its `get()`, `set()` and `getAll()` throw `std::invalid_argument`.
+This constructor builds an agent ID with no gateway. Such an ID can only name a recipient or a topic. Its own `send()` returns `false`, and its `request()`, `get()`, `set()` and `getAll()` throw `std::invalid_argument`.
 
 ## Lookup
 
@@ -189,7 +191,7 @@ std::vector<std::string> gw.services() const;
 bool gw.canLocateAgent(const AgentID &agent) const;
 ```
 
-Each asks the master container and waits up to the directory timeout. With no answer in time, the call throws `FjageTimeoutError`.
+Each asks the master container and waits up to the directory timeout. With no answer in time, the call throws `FjageTimeoutError`. It throws the same way, at once, if the connection is down and the send queue is full.
 
 `canLocateAgent()` tells whether the agent is in the master container, or in any container or gateway connected to it.
 
@@ -354,7 +356,7 @@ bool aid.send(const Message &msg) const;
 
 `gw.send()` sends the message to the recipient named in it. `aid.send()` sends it to that agent or topic, whatever the message names.
 
-Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, the message holds text that is not UTF-8, or the agent ID has no gateway. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, the message holds text that is not UTF-8, the agent ID has no gateway, or the connection is down and the send queue is full. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 ## Requests
 
@@ -371,9 +373,9 @@ std::optional<GenericMessage> aid.operator<<(const Message &msg) const;
 A request sends the message and waits for the reply to it. `T` is the class of reply the caller expects. Left out, it is `GenericMessage`, which accepts any class.
 
 - A filled optional is the reply.
-- An empty optional means no reply came in time, or the agent ID has no gateway.
+- An empty optional means no reply came in time. It is also the result, at once, if the connection is down and the send queue is full.
 - `ProtocolError` means a reply came, but of another class than `T`.
-- `std::invalid_argument` means the message has no recipient, or holds text that is not UTF-8. Nothing is sent.
+- `std::invalid_argument` means the message has no recipient or holds text that is not UTF-8, or the agent ID has no gateway. Nothing is sent.
 - `AuthFailureError` means the master container refused the request for lack of authentication.
 
 The reply goes to the request that is waiting for it, even if another thread is waiting in a receive call that would accept it.
@@ -462,7 +464,7 @@ auto gain = amplifier.set("gain", 2.5, 1);
 | Exception | Meaning |
 |---|---|
 | `ParameterUnavailableError` | The agent's answer does not contain the parameter. |
-| `FjageTimeoutError` | The agent did not answer in time. |
+| `FjageTimeoutError` | The agent did not answer in time, or the connection is down and the send queue is full. |
 | `ProtocolError` | The value is not of the type asked for, or the answer is not a parameter response. |
 
 ## Errors

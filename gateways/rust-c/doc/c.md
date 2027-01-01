@@ -152,6 +152,7 @@ void Gateway_close(Gateway *gw);
 const AgentID *Gateway_getAgentID(const Gateway *gw);
 void Gateway_setTimeout(Gateway *gw, int32_t millis);
 void Gateway_setDirectoryTimeout(Gateway *gw, int32_t millis);
+bool Gateway_drain(Gateway *gw, int32_t timeout);
 void Gateway_flush(Gateway *gw);
 ```
 
@@ -162,6 +163,7 @@ void Gateway_flush(Gateway *gw);
 - `Gateway_setTimeout()` sets the default wait for a request and the wait for parameter access. `Gateway_setDirectoryTimeout()` sets the wait for the lookup calls. Both take milliseconds, or -1 for no limit; any other negative value is logged and ignored.
 - If `credentials` are given and the master container refuses them, `new_Gateway()` returns `NULL` with `FJAGE_ERR_CONNECTION_FAILED`. If it refuses them when the gateway connects again after a lost connection, the gateway closes, and the calls that are waiting and every later call fail with `FJAGE_ERR_AUTH_FAILURE`.
 - A lookup or request that the master container refuses for lack of authentication fails with `FJAGE_ERR_AUTH_FAILURE`.
+- `Gateway_drain()` waits until the messages handed to the gateway so far are written to the connection, including those of requests and other calls. It returns `true` once they are, and `false` if the time runs out first or the gateway closes before they are written. While the gateway is reconnecting it waits for the connection. After a timeout the messages stay queued. `DEFAULT_TIMEOUT` is 5000 ms here. `true` means the messages were written, not that an agent received them.
 - `Gateway_flush()` discards the messages that are waiting to be received.
 
 A gateway may be shared between threads. Any thread may send, receive or make requests at the same time, and each received message is given to exactly one caller. An agent ID may be shared between threads too. A message or a map may be handed to another thread, but not used from two threads at once.
@@ -181,7 +183,7 @@ Gateway *gw = new_Gateway("localhost", 5081, &options, NULL);
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `queueSize` | `size_t` | 256 | Received messages kept until a caller takes them. When full, the oldest is dropped. |
-| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, the oldest is dropped. The limit does not apply while the gateway is connected. |
+| `sendQueueSize` | `size_t` | 256 | Messages kept for sending while the connection is down. When full, a new message is refused. The limit does not apply while the gateway is connected. |
 | `reconnect` | `bool` | `true` | Connect again when the connection is lost. If off, a lost connection closes the gateway. |
 | `reconnectDelay` | `int32_t` | 1000 | Wait between attempts to connect again, in milliseconds. |
 | `connectTimeout` | `int32_t` | 10000 | Longest wait for one connection attempt, in milliseconds. Also the longest wait for the master container to take what is sent, after which the connection counts as lost. |
@@ -241,7 +243,7 @@ char **Gateway_services(Gateway *gw, size_t *count, int *err);
 bool Gateway_canLocateAgent(Gateway *gw, const AgentID *agent, int *err);
 ```
 
-Each asks the master container and waits up to the directory timeout. With no answer in time, the call fails with `FJAGE_ERR_TIMEOUT`.
+Each asks the master container and waits up to the directory timeout. With no answer in time, the call fails with `FJAGE_ERR_TIMEOUT`. It fails the same way, at once, if the connection is down and the send queue is full.
 
 - `Gateway_agentForService()` returns `NULL` with `FJAGE_OK` if no agent provides the service.
 - The three list functions return an array and store its length in `*count`. They return `NULL` on failure. One call to `fjage_free()` releases the array and its items.
@@ -489,7 +491,7 @@ bool AgentID_send(aid, msg);
 
 `Gateway_send()` sends the message to the recipient named in it. `AgentID_send()` sends it to that agent or topic, whatever the message names. `msg` is a pointer to a message of any type.
 
-Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, or the message holds text that is not UTF-8. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
+Both return at once, and the library sends the message in the background. They return `false` if the message cannot be delivered for certain: the gateway is closed, the message has no recipient, the message holds text that is not UTF-8, or the connection is down and the send queue is full. `true` means the message was accepted, not that the agent received it. While the gateway is reconnecting, accepted messages are kept and sent once the connection is back.
 
 A message with a `NULL` `messageID` is given an ID when it is sent.
 
@@ -505,7 +507,7 @@ A request sends the message and waits for the reply to it. `T` is the type of re
 | Result | Code | Meaning |
 |---|---|---|
 | A reply | `FJAGE_OK` | The reply. |
-| `NULL` | `FJAGE_OK` | No reply came in time. |
+| `NULL` | `FJAGE_OK` | No reply came in time. Also the result, at once, if the connection is down and the send queue is full. |
 | `NULL` | `FJAGE_ERR_PROTOCOL` | A reply came, but of another class than `T`. |
 | `NULL` | `FJAGE_ERR_INVALID_ARGUMENT` | The message has no recipient, or holds text that is not UTF-8. Nothing is sent. |
 | `NULL` | `FJAGE_ERR_AUTH_FAILURE` | The master container refused the request for lack of authentication. |
@@ -592,7 +594,7 @@ A scalar getter returns `true` and stores the value in `*value`. When it returns
 | `true`, or a value | `FJAGE_OK` | The value of the parameter. |
 | `false`, or `NULL` | `FJAGE_OK` | The parameter has no value. |
 | `false`, or `NULL` | `FJAGE_ERR_PARAM_UNAVAILABLE` | The agent does not have the parameter. |
-| `false`, or `NULL` | `FJAGE_ERR_TIMEOUT` | The agent did not answer in time. |
+| `false`, or `NULL` | `FJAGE_ERR_TIMEOUT` | The agent did not answer in time, or the connection is down and the send queue is full. |
 
 A value of another type than the one asked for gives `FJAGE_ERR_PROTOCOL`.
 
@@ -624,7 +626,7 @@ bool AgentID_setIndexedDouble(const AgentID *aid, const char *param, int32_t ind
 
 The array setters are `AgentID_setBytes`, `_setInts`, `_setLongs`, `_setFloats`, `_setDoubles` and `_setStrings`, each taking an array and its length.
 
-A setter returns `true` if the agent's answer contains the parameter. The value that the agent reports afterwards may differ from the one asked for. A scalar setter stores the reported value in `*actual`, if `actual` is not `NULL`. A number that is `NaN` or infinite cannot be set, and the call fails with `FJAGE_ERR_INVALID_ARGUMENT`.
+A setter returns `true` if the agent's answer contains the parameter. The value that the agent reports afterwards may differ from the one asked for. A scalar setter stores the reported value in `*actual`, if `actual` is not `NULL`. A number that is `NaN` or infinite, or text or an array that is `NULL`, cannot be set, and the call fails with `FJAGE_ERR_INVALID_ARGUMENT`.
 
 ```c
 double actual = 0;

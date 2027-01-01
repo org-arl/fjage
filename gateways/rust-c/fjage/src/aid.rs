@@ -88,6 +88,12 @@ impl AgentID {
             .ok_or(FjageError::GatewayClosed)
     }
 
+    fn owning_gateway(&self) -> Result<Arc<Inner>> {
+        self.gateway()?.ok_or_else(|| {
+            FjageError::InvalidArgument(format!("agent ID {self} is not from a gateway"))
+        })
+    }
+
     /// Sends a message to this agent or topic. Returns false if the gateway
     /// is closed, or if this agent ID is not from a gateway.
     pub fn send(&self, msg: &impl Message) -> bool {
@@ -97,16 +103,13 @@ impl AgentID {
     }
 
     /// Sends a request to this agent and waits for the reply. Returns
-    /// `Ok(None)` if no reply arrives in time, or if this agent ID is not
-    /// from a gateway.
+    /// `Ok(None)` if no reply arrives in time.
     pub fn request<T: Message>(
         &self,
         msg: &impl Message,
         timeout: impl Into<Timeout>,
     ) -> Result<Option<T>> {
-        let Some(gateway) = self.gateway()? else {
-            return Ok(None);
-        };
+        let gateway = self.owning_gateway()?;
         let mut msg = msg.encode();
         msg.recipient = Some(self.clone());
         gateway.request(msg, timeout.into())
@@ -154,6 +157,11 @@ impl AgentID {
         req.set("index", index);
         req.set("param", param);
         if let Some(value) = value {
+            if value == Value::Null {
+                return Err(FjageError::InvalidArgument(format!(
+                    "parameter {param} cannot be set to no value"
+                )));
+            }
             if matches!(value, Value::Float(f) if !f.is_finite()) {
                 return Err(FjageError::InvalidArgument(format!(
                     "parameter {param} cannot be set to a number that is not finite"
@@ -167,9 +175,7 @@ impl AgentID {
     }
 
     fn parameter_rsp(&self, mut req: GenericMessage) -> Result<GenericMessage> {
-        let gateway = self.gateway()?.ok_or_else(|| {
-            FjageError::InvalidArgument(format!("agent ID {self} is not from a gateway"))
-        })?;
+        let gateway = self.owning_gateway()?;
         req.recipient = Some(self.clone());
         let rsp: GenericMessage = gateway
             .request(req, Timeout::Default)?

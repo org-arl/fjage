@@ -204,9 +204,13 @@ static void testOptions() {
   THROWS(GatewayClosedError, gw.agents());
   gw.close();
   gw.flush();
+  CHECK(!gw.drain(0));
 
   AgentID shell = moved.agent("shell");
+  CHECK(moved.send(Message(moved.topic("t"), Performative::INFORM)));
+  CHECK(moved.drain());
   moved.close();
+  CHECK(!moved.drain());
   moved.close();
   CHECK(moved.getAgentID().getName().size() == 40);
   THROWS(GatewayClosedError, moved.receive(100));
@@ -411,7 +415,7 @@ static void testParameters(Gateway &gw) {
   THROWS(ProtocolError, server.get<std::vector<int32_t>>("s"));
   THROWS(std::invalid_argument, AgentID("S").get<int32_t>("x"));
   THROWS(std::invalid_argument, AgentID("S").set("a", 1));
-  CHECK(!AgentID("S").request(Message(Performative::REQUEST)));
+  THROWS(std::invalid_argument, AgentID("S").request(Message(Performative::REQUEST)));
   CHECK(!AgentID("S").send(Message(Performative::REQUEST)));
   THROWS(std::invalid_argument, gw.setTimeout(-5));
   THROWS(std::invalid_argument, gw.setDirectoryTimeout(-5));

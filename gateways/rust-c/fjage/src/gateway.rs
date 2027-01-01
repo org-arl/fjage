@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const ALIVE: &str = r#"{"alive": true}"#;
 const SIGN_OFF: &str = r#"{"alive": false}"#;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const AGENT_TYPE: &str = "org.arl.fjage.remote.Gateway";
 
 /// Settings for a gateway. Each has a default, so only the ones that differ
@@ -23,7 +24,7 @@ const AGENT_TYPE: &str = "org.arl.fjage.remote.Gateway";
 pub struct Options {
     /// The number of received messages kept for callers. When full, the oldest is dropped.
     pub queue_size: usize,
-    /// The number of messages kept for sending while reconnecting. When full, the oldest is dropped.
+    /// The number of messages kept for sending while reconnecting. When full, a new message is refused.
     pub send_queue_size: usize,
     /// Whether to connect again when the connection is lost. If not, a lost connection closes the gateway.
     pub reconnect: bool,
@@ -115,6 +116,10 @@ struct Outbox {
     // topics in their JSON form
     subscriptions: BTreeSet<String>,
     writer_running: bool,
+    /// How many entries `outgoing` has ever been given, and how many of
+    /// those are no longer waiting to be written.
+    queued: u64,
+    settled: u64,
 }
 
 /// What a waiting request got.
@@ -216,6 +221,8 @@ impl Gateway {
                 outgoing: VecDeque::new(),
                 subscriptions: BTreeSet::new(),
                 writer_running: true,
+                queued: 0,
+                settled: 0,
             }),
             outgoing_changed: Condvar::new(),
             state: Mutex::new(State {
@@ -368,6 +375,14 @@ impl Gateway {
     }
 
     /// Discards all received messages that no caller has taken.
+    /// Waits until the messages handed to the gateway so far are written to
+    /// the connection. Returns false if the time runs out first, or if the
+    /// gateway closes before they are written. The messages stay queued
+    /// after a timeout. [`Timeout::Default`] is 5 seconds here.
+    pub fn drain(&self, timeout: impl Into<Timeout>) -> bool {
+        self.inner.drain(timeout.into())
+    }
+
     pub fn flush(&self) {
         self.inner.lock_state().queue.clear();
     }
@@ -511,11 +526,9 @@ impl Outbox {
         self.sign_on.clear();
     }
 
-    fn trim(&mut self, limit: usize) {
-        while self.outgoing.len() > limit {
-            self.outgoing.pop_front();
-            log::warn!("outgoing queue is full, dropped the oldest message");
-        }
+    fn queue(&mut self, outgoing: Outgoing) {
+        self.outgoing.push_back(outgoing);
+        self.queued += 1;
     }
 }
 
@@ -612,9 +625,6 @@ impl Inner {
         }
         outbox.stream = Some(Arc::new(stream));
         outbox.sign_on = VecDeque::from([Outgoing::Line(auth.to_string()), Outgoing::Watch]);
-        outbox
-            .outgoing
-            .retain(|outgoing| matches!(outgoing, Outgoing::Line(_)));
         self.outgoing_changed.notify_all();
         sign_on.is_some()
     }
@@ -656,18 +666,47 @@ impl Inner {
     }
 
     /// Hands a line to the writer thread. While the connection is down, the
-    /// line is kept for when it is back.
-    fn write_or_queue(&self, line: String) -> Result<()> {
+    /// line is kept for when it is back. Returns false if the line was not
+    /// taken because too many are already waiting for the connection.
+    fn write_or_queue(&self, line: String) -> Result<bool> {
         let mut outbox = self.lock_outbox();
         if self.is_closed() {
             return Err(self.ended(FjageError::GatewayClosed));
         }
-        outbox.outgoing.push_back(Outgoing::Line(line));
-        if outbox.stream.is_none() {
-            outbox.trim(self.options.send_queue_size);
+        if outbox.stream.is_none() && outbox.outgoing.len() >= self.options.send_queue_size {
+            return Ok(false);
         }
+        outbox.queue(Outgoing::Line(line));
         self.outgoing_changed.notify_all();
-        Ok(())
+        Ok(true)
+    }
+
+    fn drain(&self, timeout: Timeout) -> bool {
+        let deadline = match timeout {
+            Timeout::Default => Self::after(DRAIN_TIMEOUT),
+            timeout => self.deadline(timeout),
+        };
+        let mut outbox = self.lock_outbox();
+        if self.is_closed() {
+            return false;
+        }
+        let target = outbox.queued;
+        while outbox.settled < target && outbox.writer_running {
+            let remaining = match deadline {
+                Deadline::Now => Duration::ZERO,
+                Deadline::Never => Duration::MAX,
+                Deadline::At(at) => at.saturating_duration_since(Instant::now()),
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            outbox = self
+                .outgoing_changed
+                .wait_timeout(outbox, remaining)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        outbox.settled >= target
     }
 
     /// Changes the watch list. Returns whether it changed, or `None` if the gateway is closed.
@@ -679,7 +718,7 @@ impl Inner {
         let changed = change(&mut outbox.subscriptions);
         // while the connection is down, signing on again sends the list
         if changed && outbox.stream.is_some() {
-            outbox.outgoing.push_back(Outgoing::Watch);
+            outbox.queue(Outgoing::Watch);
             self.outgoing_changed.notify_all();
         }
         Some(changed)
@@ -709,6 +748,10 @@ impl Inner {
             let written = write_line(&stream, &line);
             outbox = self.lock_outbox();
             if written {
+                if !sign_on {
+                    outbox.settled += 1;
+                    self.outgoing_changed.notify_all();
+                }
                 continue;
             }
             if outbox
@@ -720,7 +763,6 @@ impl Inner {
             }
             if !sign_on {
                 outbox.outgoing.push_front(outgoing);
-                outbox.trim(self.options.send_queue_size);
             }
         }
         let stream = outbox.stream.clone();
@@ -731,12 +773,16 @@ impl Inner {
             .map(|outgoing| outbox.text(outgoing, &self.name))
             .collect();
         drop(outbox);
+        let mut all_written = false;
         if let Some(stream) = stream {
-            let _ =
-                lines.iter().all(|line| write_line(&stream, line)) && write_line(&stream, SIGN_OFF);
+            all_written = lines.iter().all(|line| write_line(&stream, line));
+            let _ = all_written && write_line(&stream, SIGN_OFF);
             let _ = stream.shutdown(Shutdown::Both);
         }
         let mut outbox = self.lock_outbox();
+        if all_written {
+            outbox.settled = outbox.queued;
+        }
         outbox.stream = None;
         outbox.writer_running = false;
         drop(outbox);
@@ -788,7 +834,8 @@ impl Inner {
         }
     }
 
-    pub(crate) fn send(self: &Arc<Self>, mut msg: GenericMessage) -> Result<()> {
+    /// Returns false if the message was not taken because the outgoing queue is full.
+    pub(crate) fn send(self: &Arc<Self>, mut msg: GenericMessage) -> Result<bool> {
         if msg.recipient.is_none() {
             return Err(FjageError::InvalidArgument(format!(
                 "message {} has no recipient",
@@ -805,7 +852,11 @@ impl Inner {
 
     pub(crate) fn send_or_log(self: &Arc<Self>, msg: GenericMessage) -> bool {
         match self.send(msg) {
-            Ok(()) => true,
+            Ok(true) => true,
+            Ok(false) => {
+                log::warn!("message not sent: the outgoing queue is full");
+                false
+            }
             Err(FjageError::GatewayClosed | FjageError::AuthFailure(_)) => false,
             Err(e) => {
                 log::warn!("message not sent: {e}");
@@ -829,8 +880,10 @@ impl Inner {
         let sent = self.send(msg);
         let mut state = self.lock_state();
         let answer = loop {
-            if let Err(e) = sent {
-                break Err(e);
+            match sent {
+                Err(e) => break Err(e),
+                Ok(false) => break Ok(None),
+                Ok(true) => {}
             }
             if let Some(answer) = state.replies.get_mut(&id).and_then(Option::take) {
                 break Ok(Some(answer));
@@ -937,8 +990,10 @@ impl Inner {
         let written = self.write_or_queue(request.to_string());
         let mut state = self.lock_state();
         let result = loop {
-            if let Err(e) = written {
-                break Err(e);
+            match written {
+                Err(e) => break Err(e),
+                Ok(false) => break Err(FjageError::Timeout),
+                Ok(true) => {}
             }
             if let Some(answer) = state.answers.get_mut(&id).and_then(Option::take) {
                 break if answer.get("inResponseTo").and_then(Json::as_str) != Some(action) {
