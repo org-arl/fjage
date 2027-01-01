@@ -78,7 +78,10 @@ class Connector {
         resolve(written);
       }};
       this._drains.add(drain);
-      if (timeout > 0) timer = setTimeout(() => drain.settle(false), timeout);
+      if (timeout > 0) timer = setTimeout(() => {
+        this._flush();
+        drain.settle(false);
+      }, timeout);
     });
   }
 
@@ -89,13 +92,18 @@ class Connector {
   }
 
   /** @protected */
-  _handOver() {
-    const { s, keep, seq } = this._queue.shift();
-    this._queuedSize -= s.length;
+  _sockSend(s) {
     const before = this.buffered;
     this.sock.send(s+'\n');
     this._handedOver += this.buffered - before;
-    this._unwritten.push({ keep, seq, end: this._handedOver });
+  }
+
+  /** @protected */
+  _handOver() {
+    const { s, seq } = this._queue.shift();
+    this._queuedSize -= s.length;
+    this._sockSend(s);
+    this._unwritten.push({ seq, end: this._handedOver });
   }
 
   /**
@@ -120,10 +128,20 @@ class Connector {
   * @protected
   */
   _dropUnwritten() {
-    const lost = this._unwritten.find(m => m.keep);
+    const lost = this._unwritten;
     this._unwritten = [];
     this._handedOver = 0;
-    if (lost) this._drains.forEach(d => { if (d.last >= lost.seq) d.settle(false); });
+    this._failDrains(lost);
+  }
+
+  /**
+  * Fail the drain() calls that wait for any of these messages. Those written first are not counted, as they are sent
+  * again on every connection.
+  * @protected
+  */
+  _failDrains(lost) {
+    const first = lost.find(m => m.seq);
+    if (first) this._drains.forEach(d => { if (d.last >= first.seq) d.settle(false); });
   }
 
   /**
@@ -133,6 +151,7 @@ class Connector {
   _onDisconnect() {
     this._flush();
     this._dropUnwritten();
+    this._failDrains(this._queue.filter(m => !m.keep));
     this._queue = this._queue.filter(m => m.keep);
     this._queuedSize = this._queue.reduce((size, m) => size + m.s.length, 0);
     this._flush();

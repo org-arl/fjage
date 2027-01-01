@@ -178,7 +178,7 @@ class WSConnector extends Connector {
       this.sock.onerror = null;
       this.sock.onclose = null;
       this.sock.onmessage = null;
-      if (this.open) this.sock.send('{"alive": false}\n');
+      if (this.open) this._sockSend('{"alive": false}');
       this.sock.close();
     }
     this._flush();

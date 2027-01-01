@@ -90,7 +90,7 @@ The gateway closes for good when you call `close()`, when the master container a
 
 `send()` queues the message and returns `true`, without waiting for it to be sent. The queue holds 128 messages while there is no connection, and 16 MiB while the master container is connected but not reading. Messages in the queue are kept if the connection is lost, and sent after the gateway reconnects. Only those already handed to the socket can be lost. When it is full:
 
-- `send()`, `subscribe()` and `unsubscribe()` return `false` and change nothing.
+- `send()`, `subscribe()` and `unsubscribe()` return `false` and change nothing. `subscribe()` still returns `true` for a topic that is already subscribed.
 - `request()` resolves to `null`, and parameter and directory calls reject with `FjageTimeoutError`, as on a timeout but right away.
 
 `close()` sends what is queued before it closes the connection, as far as possible. If there is no connection, it discards the queue. Use `drain()` first to make sure that everything is sent:

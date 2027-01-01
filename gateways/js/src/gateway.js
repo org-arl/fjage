@@ -563,11 +563,14 @@ export class Gateway {
   * Subscribes the gateway to receive all messages sent to the given topic.
   *
   * @param {AgentID} topic - the topic to subscribe to
-  * @returns {boolean} - true if subscribed, false if the gateway is closed or the outgoing queue is full
+  * @returns {boolean} - true if subscribed, including if it already was, false if the gateway is closed
+  * or the outgoing queue is full
   */
   subscribe(topic) {
-    if (this._closed || this.connector.full) return false;
+    if (this._closed) return false;
     if (!topic.isTopic()) topic = new AgentID(topic.getName() + '__ntf', true, this);
+    if (this._subscriptions[topic.toJSON()]) return true;
+    if (this.connector.full) return false;
     this._subscriptions[topic.toJSON()] = true;
     this._update_watch();
     return true;
