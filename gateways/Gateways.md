@@ -54,7 +54,7 @@ stateDiagram-v2
 
 - The gateway makes a single attempt to connect to the master container. The attempt succeeds when the transport is open, for example when a TCP connection is established or a serial port is opened. If it fails, the gateway closes. A target that does not exist is not retried.
 - Automatic reconnection, if supported, applies only after the first connection has succeeded.
-- `send()` puts outgoing messages in a queue instead of writing them to the transport itself. While connecting or reconnecting, they stay in the queue until the gateway is connected. The queue may be bounded, and each gateway chooses its size. When a bounded queue is full, `send()` returns `false` and does not queue the message. Messages already in the queue are kept. Any messages still in the queue when the gateway closes are discarded.
+- `send()` may write an outgoing message to the transport itself, or put it in a queue to be written later. While connecting or reconnecting, it must queue the message until the gateway is connected. The queue may be bounded, and each gateway chooses its size. When a bounded queue is full, `send()` returns `false` and does not queue the message. Messages already in the queue are kept. Any messages still in the queue when the gateway closes are discarded.
 - `request()`, parameter and directory operations started while connecting or reconnecting queue their outgoing message in the same way, and wait for a response until their normal timeout.
 - If the queue is full, `request()`, parameter and directory operations give the same result as when no response arrives: `request()` returns `null`, and the others throw `FjageTimeoutError`. They may do so immediately, without waiting for the timeout, and must do so if the timeout is -1.
 - When the connection is lost and the gateway reconnects, pending operations keep waiting by default, until a response arrives or their timeout expires. A gateway may offer an option to fail pending `request()`, parameter and directory operations immediately with `ConnectionLostError`. Pending `receive()` calls are not affected, since they only read the gateway's local queue.
@@ -136,8 +136,9 @@ If a gateway's agent name collides with an existing agent known to the master, t
 ### `send()` :: Message -> Boolean
 
 - Sends a _Message_ to the recipient indicated in the message.
-- Must not **block**. Must queue the message and return, without waiting for it to be sent, delivered or answered.
-- Must return `true` if the message was queued.
+- Must not **block** waiting for the message to be delivered or answered. May write the message to the transport itself, or queue it to be written later.
+- If it writes to the transport itself, must give up after a limited time if the transport does not accept the message. `request()` must still return within its timeout.
+- Must return `true` if the message was written to the transport or queued.
 - Must return `false` if the gateway is closed, if the outgoing queue is full, or if the message has no recipient and so cannot be delivered.
 - `true` does not guarantee delivery.
 - Should not set the message's `sentAt` field. If it is not set, the container sets it when it receives the message.
