@@ -1,3 +1,5 @@
+import os
+import sys
 import threading
 import time
 
@@ -130,3 +132,37 @@ def test_serialconnector_disconnect_ends_stuck_send(connector, monkeypatch):
     connector.disconnect()
     assert time.monotonic() - t0 < 5.0
     assert not connector.is_connected()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='needs a pseudo-terminal')
+def test_serialconnector_line_after_stalled_send(monkeypatch):
+    """A line sent after reconnecting should not be joined to one that was cut short."""
+    monkeypatch.setattr(sys.modules['fjagepy.SerialConnector'], 'SEND_TIMEOUT', 0.3)
+    try:
+        peer, device = os.openpty()
+    except (AttributeError, OSError):
+        pytest.skip('no pseudo-terminals')
+    conn = SerialConnector(os.ttyname(device), reconnect_delay=0.1)
+    conn.set_receive_callback(lambda lines: None)
+    connected = threading.Event()
+    try:
+        conn.connect()
+        conn.add_connection_listener(lambda up: up and connected.set())
+        with pytest.raises(ConnectionError):
+            conn.send('x' * 1_000_000)
+        received = bytearray()
+
+        def read():
+            while not received.endswith(b'hello\n'):
+                received.extend(os.read(peer, 65536))
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        assert connected.wait(2)
+        conn.send('hello')
+        reader.join(2)
+        assert received.split(b'\n')[-2:] == [b'hello', b'']
+    finally:
+        conn.disconnect()
+        os.close(device)
+        os.close(peer)

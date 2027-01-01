@@ -61,6 +61,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 - A large message to a slow container no longer fails and drops the connection after 0.1 seconds. The connection is considered lost if nothing can be written for 10 seconds.
 - `request()` always gets the response to its message. Previously, a `receive()` waiting on another thread could take it.
 - `receive()` and `request()` no longer miss a message that arrives just as they start to wait.
+- A message that is cut short when a serial port stalls no longer corrupts the first line sent after reconnecting.
 - A non-ASCII character split between two reads no longer drops a TCP connection, or gets garbled over a serial port.
 - `unsubscribe()` stops messages from the topic right away, and returns `False` if called again. Previously the gateway kept accepting messages that still arrived for the topic.
 - A null `agentID` in a response is accepted, instead of being ignored until the call times out.

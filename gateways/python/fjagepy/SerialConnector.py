@@ -52,6 +52,7 @@ class SerialConnector(Connector):
         # Port and connection state
         self._port: Optional[Any] = None
         self._connected = False
+        self._new_port = False  # nothing sent on it yet
         self._callback: Optional[Callable[[List[str]], None]] = None
 
         # Threading for receive loop
@@ -103,6 +104,9 @@ class SerialConnector(Connector):
                 raise ConnectionError("Not connected")
             try:
                 data = (msg + "\n").encode()
+                if self._new_port:
+                    data = b"\n" + data  # ends a line that was cut short before the port was opened
+                    self._new_port = False
                 for i in range(0, len(data), SEND_SIZE):
                     self._port.write(data[i:i+SEND_SIZE])
             except Exception as e:
@@ -158,6 +162,7 @@ class SerialConnector(Connector):
                 port.close()
                 return
             self._port = port
+            self._new_port = True
             self._connected = True
             logger.debug(f"Connected to {self.devname}@{self.baud}")
 
@@ -195,7 +200,7 @@ class SerialConnector(Connector):
                     buffer += data
                     *complete, buffer = buffer.split(b"\n")  # Keep incomplete line
                     # decoded by line, since a character may be split between reads
-                    lines = [line.decode(errors="replace") for line in complete]
+                    lines = [line.decode(errors="replace") for line in complete if line]
 
                     if lines and self._callback:
                         try:

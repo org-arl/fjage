@@ -351,8 +351,11 @@ def test_full_outgoing_queue(gw, server, monkeypatch):
 
 def test_drain(gw, server):
     """drain() should wait for the queued messages, across a reconnection, and keep them on a timeout."""
+    assert gw.drain() is True
     assert gw.drain(timeout=0) is True
     go_offline(gw, server)
+    gw.subscribe(gw.topic('test-topic'))
+    assert gw.drain(timeout=0) is False
     gw.send(numbered(gw, 1))
     assert gw.drain(timeout=0) is False
     assert gw.drain(timeout=20) is False

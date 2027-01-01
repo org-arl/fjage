@@ -258,7 +258,7 @@ if not gw.send(msg):
     gw.send(msg)
 ```
 
-`drain(timeout)` waits until the messages queued so far are written, including while the gateway reconnects. It returns `False` if the timeout expires or the gateway is closed. The messages stay queued after a timeout. If another thread calls `close()` in the meantime, `drain()` keeps waiting, and returns `True` if `close()` writes the messages in time.
+`drain(timeout)` waits until the messages queued so far are written. If the gateway is reconnecting, it waits for that too, even if no messages are queued. It returns `False` if the timeout expires or the gateway is closed. The messages stay queued after a timeout. If another thread calls `close()` in the meantime, `drain()` keeps waiting, and returns `True` if `close()` writes the messages in time.
 
 `close()` waits for the queued messages to be written before it disconnects. It gives up if the connection is lost, or if the container does not read anything for 10 seconds. If the gateway is not connected, it discards them without waiting. Other calls fail as soon as `close()` is called, even while it is still writing. Always call `close()` or `drain()` before a program exits, or messages that are still queued are lost.
 

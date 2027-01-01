@@ -106,6 +106,7 @@ class Gateway:
         self._outbox: deque[str] = deque()  # messages to write, removed once written
         self._urgent: deque[str] = deque()  # the same, but written first and only for this connection
         self._queued = self._written = 0    # number of messages ever put in and written from the outbox
+        self._syncs = 0                     # number of times the watch list was written on connecting
         self._online = False                # connected, as far as we know
         self._discarded = False             # closed, and nothing more will be written from the outbox
         self._tx = threading.Condition()    # guards the above, and is never held while writing
@@ -372,7 +373,7 @@ class Gateway:
         return agentIDs
 
     def drain(self, timeout: int = DEFAULT_DRAIN_TIMEOUT) -> bool:
-        """Waits until the messages queued so far are written, including while the gateway reconnects.
+        """Waits until the messages queued so far are written. If the gateway is reconnecting, waits for that too.
 
         Args:
             timeout : timeout in milliseconds, or BLOCKING. Defaults to 5000. Messages stay queued after a timeout.
@@ -387,9 +388,15 @@ class Gateway:
             if self._closed.is_set():
                 return False
             last = self._queued
-            self._tx.wait_for(lambda: self._discarded or self._written >= last,
+            # while reconnecting, subscriptions are not in the outbox, but sent on connecting
+            syncs = self._syncs + (not self._online or WATCH_LIST in self._urgent)
+
+            def written():
+                return self._written >= last and self._syncs >= syncs
+
+            self._tx.wait_for(lambda: self._discarded or written(),
                               None if timeout == self.BLOCKING else timeout / 1000)
-            return self._written >= last
+            return written()
 
     def flush(self):
         """Clears the internal message queue."""
@@ -515,10 +522,13 @@ class Gateway:
             receiver.denied = True
             receiver.cancel()
 
-    def _send_receivers(self, msg: Message) -> bool:
+    def _deliver(self, msg: Message) -> None:
         # a request() gets its response, even if a receive() has been waiting for longer and also matches it
-        return any(self._pending_requests.pop_first(lambda _, r: r.is_request is is_request and r.tryput(msg))
-                   for is_request in (True, False))
+        if self._pending_requests.pop_first(lambda _, r: r.is_request and r.tryput(msg)):
+            return
+        with self._rx_lock:
+            if not self._pending_requests.pop_first(lambda _, r: r.tryput(msg)):
+                self._queue.append(msg)  # deque will automatically discard oldest if full
 
     def _msg_rx(self, strings: list) -> None:
         for string in strings:
@@ -538,10 +548,7 @@ class Gateway:
                 elif (json_msg.action == Actions.SEND.value and hasattr(json_msg, 'message') and isinstance(json_msg.message, Message)):
                     msg = json_msg.message
                     if msg.recipient == self.aid or msg.recipient in self._subscriptions:
-                        # if not consumed by any of the receivers, then queue it
-                        with self._rx_lock:
-                            if not self._send_receivers(msg):
-                                self._queue.append(msg) # deque will automatically discard oldest if full
+                        self._deliver(msg)
                 elif json_msg.action == Actions.SHUTDOWN.value:
                     logger.warning("Closing, as asked by the master container")
                     self._close(ConnectionLostError)
@@ -624,6 +631,8 @@ class Gateway:
                         queue.popleft()
                         if queue is self._outbox:
                             self._written += 1
+                        elif line is WATCH_LIST:
+                            self._syncs += 1
                     elif self._closed.is_set() or not self.connector.reconnects():
                         self._online = False  # give up
                     self._tx.notify_all()
