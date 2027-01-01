@@ -2,6 +2,7 @@
 
 ### Not released
 
+* Bugfix: An agent stopped before its thread starts now terminates, so shutting down a container right after adding an agent to it no longer hangs
 * Add `Gateway.agents()`, `Gateway.services()` and `Gateway.canLocateAgent()` to list the agents and services visible through a Java gateway, and to check if an agent is visible
 * Bugfix: Starting a platform that holds a master container and its slave containers no longer takes 15 seconds
 * Bugfix: `SlaveContainer.canLocateAgent()` now finds agents in other slave containers and gateway agents, so a slave container no longer accepts an agent name that is in use elsewhere
