@@ -28,7 +28,7 @@ def _reported_params(rsp: ParameterRsp) -> dict[str, Any]:
     return params
 
 #   - Accessing unknown attributes performs a remote parameter GET; returns `None` on any failure.
-#   - Assigning unknown attributes performs a remote parameter SET, ignoring any failure.
+#   - Assigning unknown attributes performs a remote parameter SET, ignoring any failure. None raises ValueError.
 #   - Names starting with `_` are never parameters, so Python and IPython can probe for their hooks.
 #   - Using `aid[index]` selects indexed parameters.
 class AgentID:
@@ -140,7 +140,7 @@ class AgentID:
 
         Args:
             name : name of the parameter, with or without its qualifier
-            value : value to set. None does not change the parameter, as the agent takes it as a request to get it.
+            value : value to set, which cannot be None
             index : index for indexed parameters. Defaults to the index of this AgentID, which is -1 (no index)
                 unless selected with `aid[index]`.
             timeout : timeout in milliseconds. Defaults to owner's timeout.
@@ -149,13 +149,16 @@ class AgentID:
             value reported by the agent, which may differ from the value requested
 
         Raises:
-            ValueError: if name is not a non-empty string, index is not an integer, or this AgentID has no owner
+            ValueError: if name is not a non-empty string, value is None, index is not an integer, or this
+                AgentID has no owner
             ParameterUnavailableError: if the response does not contain the parameter
             FjageTimeoutError: if the agent does not respond in time
             ProtocolError: if the response is not a ParameterRsp
             AuthFailureError: if the master container denies the request
         """
         self._check_name(name)
+        if value is None:
+            raise ValueError("parameter value must not be None")  # the agent would take it as a get request
         return self._reported_value(name, self._request_params(self._parameter_req(index).set(name, value), timeout))
 
     @staticmethod

@@ -33,6 +33,7 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
     | `request()` without a recipient | Sent, then timed out | `ValueError` |
 
 - **Breaking:** The first argument of `AgentID.get()` is the parameter name. Use `aid.get(index=1)` instead of `aid.get(1)`. The index defaults to the one selected with `aid[index]`, which `aid[index].get()` used to ignore.
+- **Breaking:** `aid.set(name, None)` and `aid.x = None` raise `ValueError`. They never changed the parameter, since the agent takes a request without a value as one to get it.
 - **Breaking:** The gateway closes when the master container sends `shutdown`, instead of reconnecting.
 - **Breaking:** Attributes of an `AgentID` that start with `_` raise `AttributeError` instead of being read or set as parameters, so that `hasattr()` and IPython display hooks work. Use `get()` and `set()` for parameters with such names.
 - **Breaking:** `send()` on an `AgentID` without a gateway returns `False` instead of raising `RuntimeError`, and `request()`, `get()` and `set()` raise `ValueError` instead.

@@ -214,7 +214,7 @@ agent.set('x', 42)                      # returns the value reported by the agen
 
 Attribute access is a shorthand: `agent.x`, `agent.x = 42` and `agent[1].x`. It gives `None` if the parameter cannot be read, and ignores failures to set it. Use `get()` and `set()` when failures matter. Names that start with `_` are never treated as parameters by the shorthand, and raise `AttributeError` without sending a request.
 
-`set()` with a value of `None` does not change the parameter, because the agent takes it as a request to get the value.
+A parameter cannot be set to `None`. `set()` and `agent.x = None` raise `ValueError` without sending a request.
 
 ### Finding Agents and Services
 
@@ -238,7 +238,7 @@ gw.agentsForService(Services.SHELL)     # a list, which may be empty
 | `ConnectionFailedError` | `ConnectionError` | The `Gateway` constructor cannot connect. It tries only once. |
 | `ConnectionLostError` | `ConnectionError` | The connection is lost for good while the call is waiting, or the master container asks the gateway to shut down |
 | `ProtocolError` | | A response is not of the expected type |
-| `AuthFailureError` | | The master container denies a message, parameter or directory call, because the connection is not authorized to make it. |
+| `AuthFailureError` | | The master container denies a `request()`, parameter or directory call, because the connection is not authorized to make it |
 
 Invalid arguments raise `ValueError`, for example a `request()` without a recipient.
 
@@ -258,9 +258,9 @@ if not gw.send(msg):
     gw.send(msg)
 ```
 
-`drain(timeout)` waits until the messages queued so far are written, including while the gateway reconnects. It returns `False` if the timeout expires or the gateway is closed. The messages stay queued after a timeout.
+`drain(timeout)` waits until the messages queued so far are written, including while the gateway reconnects. It returns `False` if the timeout expires or the gateway is closed. The messages stay queued after a timeout. If another thread calls `close()` in the meantime, `drain()` keeps waiting, and returns `True` if `close()` writes the messages in time.
 
-`close()` waits for the queued messages to be written before it disconnects. It gives up if the connection is lost, or if the container does not read anything for 10 seconds. If the gateway is not connected, it discards them without waiting. Always call `close()` or `drain()` before a program exits, or messages that are still queued are lost.
+`close()` waits for the queued messages to be written before it disconnects. It gives up if the connection is lost, or if the container does not read anything for 10 seconds. If the gateway is not connected, it discards them without waiting. Other calls fail as soon as `close()` is called, even while it is still writing. Always call `close()` or `drain()` before a program exits, or messages that are still queued are lost.
 
 ### Reconnection
 

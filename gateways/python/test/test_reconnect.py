@@ -339,6 +339,7 @@ def test_full_outgoing_queue(gw, server, monkeypatch):
         with pytest.raises(FjageTimeoutError):
             fn()
     assert gw.subscribe(new) is False
+    assert gw.subscribe(old) is True
     assert gw.unsubscribe(old) is False
     assert time.monotonic() - t0 < 1.0
     server.accept()
@@ -360,6 +361,33 @@ def test_drain(gw, server):
     assert gw.drain() is True
     accepting.join(TIMEOUT)
     assert json.loads(server.expect(action('send')))['message']['data']['n'] == 1
+
+
+@pytest.mark.parametrize('read', [True, False])
+def test_calls_during_close(gw, server, monkeypatch, read):
+    """While close() is writing, other calls should fail, but a pending drain() should wait for its messages."""
+    monkeypatch.setattr(sys.modules['fjagepy.TCPConnector'], 'SEND_TIMEOUT', 1)
+    gw.send(large(gw))
+    results = []
+    drain = threading.Thread(target=lambda: results.append(gw.drain(timeout=Gateway.BLOCKING)), daemon=True)
+    drain.start()
+    receive = Call(gw, lambda: gw.receive(timeout=Gateway.BLOCKING))
+    close = threading.Thread(target=gw.close, daemon=True)
+    close.start()
+    with pytest.raises(GatewayClosedError):
+        receive.join()
+    assert gw.send(numbered(gw, 1)) is False
+    assert gw.drain() is False
+    assert gw.subscribe(gw.topic('x')) is False
+    with pytest.raises(GatewayClosedError):
+        gw.request(request_msg(gw))
+    gw.close()
+    assert close.is_alive() and drain.is_alive()
+    if read:
+        threading.Thread(target=server.rx.read, daemon=True).start()
+    drain.join(TIMEOUT)
+    close.join(TIMEOUT)
+    assert results == [read]
 
 
 def test_close_wakes_drain(gw, server, monkeypatch):
@@ -613,18 +641,17 @@ def test_denied_request(gw, server):
     with pytest.raises(AuthFailureError):
         gw.request(msg, timeout=int(TIMEOUT * 1000))
     assert time.monotonic() - t0 < 1.0
-    with pytest.raises(AuthFailureError):
-        gw.receive(msg)
 
 
-def test_denial_wakes_every_call_waiting_for_the_reply(gw, server):
+def test_denial_does_not_affect_receive(gw, server):
+    """Only request() reports a denial. A receive() for the reply should just time out."""
     msg = request_msg(gw)
-    calls = [Call(gw, lambda: gw.receive(msg, timeout=gw.BLOCKING))]
-    calls.append(Call(gw, lambda: gw.request(msg, timeout=gw.BLOCKING)))
+    call = Call(gw, lambda: gw.receive(msg, timeout=500))
     answer(server, 'send', auth=False)
-    for call in calls:
-        with pytest.raises(AuthFailureError):
-            call.join()
+    with pytest.raises(AuthFailureError):
+        gw.request(msg, timeout=gw.BLOCKING)
+    assert call.join() is None
+    assert gw.receive(msg) is None
 
 
 def test_denied_request_sent_again(gw, server):

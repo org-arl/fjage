@@ -102,9 +102,10 @@ def test_errors(rsp, error):
     aid.x = 1
 
 
-def test_invalid_names():
+def test_invalid_arguments():
     aid = agent(response())
-    for fn in (lambda: aid.get(1), lambda: aid.get(''), lambda: aid.set(None, 1)):
+    for fn in (lambda: aid.get(1), lambda: aid.get(''), lambda: aid.set(None, 1),
+               lambda: aid.set('x', None), lambda: setattr(aid, 'x', None)):
         with pytest.raises(ValueError):
             fn()
     assert aid.owner.requests == []

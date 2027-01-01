@@ -21,7 +21,6 @@ from .Utils import UUID7
 
 DEFAULT_MAX_QUEUE_SIZE = 512
 MAX_OUTBOX_SIZE = 512
-MAX_DENIED_SIZE = 256
 RECONNECT_DELAY = 1
 RETRY_DELAY = 1
 ALIVE = '{"alive": true}'
@@ -104,11 +103,11 @@ class Gateway:
         self._pending_requests = ThreadSafeDict()
         self._queue = ThreadSafeDeque(maxlen=DEFAULT_MAX_QUEUE_SIZE)
         self._subscriptions: set[AgentID] = set()
-        self._denied: deque[str] = deque(maxlen=MAX_DENIED_SIZE)  # ids of messages denied by the master
         self._outbox: deque[str] = deque()  # messages to write, removed once written
         self._urgent: deque[str] = deque()  # the same, but written first and only for this connection
         self._queued = self._written = 0    # number of messages ever put in and written from the outbox
         self._online = False                # connected, as far as we know
+        self._discarded = False             # closed, and nothing more will be written from the outbox
         self._tx = threading.Condition()    # guards the above, and is never held while writing
         self._write_lock = threading.RLock()  # held while writing, and taken before _tx
         self._rx_lock = threading.RLock()   # makes looking in the queue and waiting for a message one step
@@ -149,8 +148,6 @@ class Gateway:
             return False
 
         msg.sender = self.aid
-        if msg.msgID in self._denied:
-            self._denied.remove(msg.msgID)  # it may be allowed this time
         return self._msg_tx(JSONMessage.createSend(msg=msg, relay=True))
 
     def receive(self, msg_filter: Union[Callable, Type[Message], Message, None]=None, timeout: int = NON_BLOCKING, **kwargs) -> Any:
@@ -166,7 +163,6 @@ class Gateway:
         Raises:
             GatewayClosedError: if the gateway is closed, or is closed while waiting
             ConnectionLostError: if the connection is lost for good while waiting
-            AuthFailureError: if msg_filter is a message that the master container denied
         """
 
         if timeout is None:
@@ -253,10 +249,13 @@ class Gateway:
         """Subscribes to the given topic.
 
         Returns:
-            bool: True if subscribed, or False if the gateway is closed or the outgoing queue is full
+            bool: True if subscribed, including if it already was. False if the gateway is closed or the
+            outgoing queue is full.
         """
         topic = self._as_topic(topic)
         with self._tx:
+            if topic in self._subscriptions and not self._closed.is_set():
+                return True
             if not self._can_queue():
                 return False
             self._subscriptions.add(topic)
@@ -379,16 +378,18 @@ class Gateway:
             timeout : timeout in milliseconds, or BLOCKING. Defaults to 5000. Messages stay queued after a timeout.
 
         Returns:
-            bool: True if the messages were all written, or False on timeout or if the gateway is or gets
-            closed. True does not guarantee delivery.
+            bool: True if the messages were all written, including by a close() on another thread. False on
+            timeout, or if the gateway is closed. True does not guarantee delivery.
         """
         if not isinstance(timeout, int):
             raise ValueError("timeout must be an integer")
         with self._tx:
+            if self._closed.is_set():
+                return False
             last = self._queued
-            self._tx.wait_for(lambda: self._closed.is_set() or self._written >= last,
+            self._tx.wait_for(lambda: self._discarded or self._written >= last,
                               None if timeout == self.BLOCKING else timeout / 1000)
-            return not self._closed.is_set() and self._written >= last
+            return self._written >= last
 
     def flush(self):
         """Clears the internal message queue."""
@@ -398,8 +399,9 @@ class Gateway:
         """Closes the gateway and disconnects from the fjage container.
 
         Pending receive(), request(), parameter and directory calls on other threads raise
-        GatewayClosedError right away, and so do later ones. A pending drain() returns False, and so do
-        later calls to send(), drain(), subscribe() and unsubscribe(). Calling close() again does nothing.
+        GatewayClosedError right away, and so do later ones. Later calls to send(), drain(), subscribe() and
+        unsubscribe() return False. A pending drain() keeps waiting until its messages are written or
+        discarded. Calling close() again does nothing.
 
         If connected, this first waits for the queued messages to be written. It gives up if the connection
         is lost, which includes the container not reading anything for 10 seconds. If not connected, queued
@@ -461,11 +463,12 @@ class Gateway:
             with self._tx:
                 self._tx.wait_for(lambda: not self._online or not self._outbox)
         finally:
-            self.connector.disconnect()  # also stops any pending reconnection
             with self._tx:
                 self._online = False
                 self._outbox = deque()
+                self._discarded = True
                 self._tx.notify_all()
+            self.connector.disconnect()  # also stops any pending reconnection
 
     def _cancel_pending(self) -> None:
         """Wakes every pending receive and directory call, which then raise _close_error()."""
@@ -492,7 +495,7 @@ class Gateway:
 
     def _wait(self, receiver: "ChannelFilter", timeout: int) -> Optional[Message]:
         """Waits for a message on a receiver that is in _pending_requests."""
-        # the gateway may have closed or the request been denied before it was put there
+        # the gateway may have closed before it was put there
         self._check_pending(receiver)
         msg = receiver.get(None if timeout == self.BLOCKING else timeout / 1000)
         if msg is None:
@@ -503,14 +506,12 @@ class Gateway:
     def _check_pending(self, receiver: "ChannelFilter") -> None:
         if self._closed.is_set():
             raise self._close_error()
-        if receiver.denied or any(receiver.awaits_reply_to(msg_id) for msg_id in list(self._denied)):
+        if receiver.denied:
             raise AuthFailureError(f"The master container denied {receiver.msg_filter}")
 
     def _msg_denied(self, msg_id: str) -> None:
-        """Notes that the master denied a message, and wakes the calls waiting for a reply to it."""
-        if msg_id not in self._denied:
-            self._denied.append(msg_id)
-        while receiver := self._pending_requests.pop_first(lambda _, r: r.awaits_reply_to(msg_id)):
+        """Fails the request() calls for a message that the master denied."""
+        while receiver := self._pending_requests.pop_first(lambda _, r: r.is_request and r.msg_filter.msgID == msg_id):
             receiver.denied = True
             receiver.cancel()
 
@@ -766,9 +767,6 @@ class ChannelFilter:
 
     def cancel(self) -> None:
         self.channel.put(None)
-
-    def awaits_reply_to(self, msg_id: str) -> bool:
-        return isinstance(self.msg_filter, Message) and self.msg_filter.msgID == msg_id
 
     def tryput(self, msg: Message) -> bool:
         if Gateway.match_filter(self.msg_filter, msg):
