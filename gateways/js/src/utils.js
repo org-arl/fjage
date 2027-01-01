@@ -12,9 +12,6 @@ export function _guid(len) {
 }
 
 
-export const MAX_QUEUED_WRITES = 128;             // messages held while there is no connection
-export const MAX_BUFFERED = 16*1024*1024;         // data held by an open socket that the master is not reading
-
 /**
  * A simple and lightweight implementation of UUIDv7.
  *

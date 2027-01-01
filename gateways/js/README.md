@@ -84,11 +84,11 @@ Using `ready` is optional. Messages sent before the connection opens are queued.
 
 After the first connection, the gateway reconnects whenever the connection is lost, unless `keepAlive` is `false`. It tries once a second. Messages sent in the meantime are queued, and pending operations keep waiting until their timeout. Set `cancelPendingOnDisconnect` to `true` to make pending `request()`, parameter and directory calls reject as soon as the connection is lost.
 
-The gateway closes for good when you call `close()`, when the master container asks it to shut down, or when a connection that will not be re-established is lost. Everything that is pending then rejects, except `drain()`, which resolves to `false`. After that, `send()`, `drain()`, `subscribe()` and `unsubscribe()` return `false`, and all other calls that need the connection or the incoming queue reject with `GatewayClosedError`.
+The gateway closes for good when you call `close()`, when the master container asks it to shut down, or when a connection that will not be re-established is lost. Everything that is pending then rejects, except `drain()`. After that, `send()`, `drain()`, `subscribe()` and `unsubscribe()` return `false`, and all other calls that need the connection or the incoming queue reject with `GatewayClosedError`.
 
 ### Sending and closing
 
-`send()` queues the message and returns `true`, without waiting for it to be sent. The queue holds 128 messages while there is no connection, and 16 MiB while the master container is connected but not reading. When it is full:
+`send()` queues the message and returns `true`, without waiting for it to be sent. The queue holds 128 messages while there is no connection, and 16 MiB while the master container is connected but not reading. Messages in the queue are kept if the connection is lost, and sent after the gateway reconnects. Only those already handed to the socket can be lost. When it is full:
 
 - `send()`, `subscribe()` and `unsubscribe()` return `false` and change nothing.
 - `request()` resolves to `null`, and parameter and directory calls reject with `FjageTimeoutError`, as on a timeout but right away.
@@ -97,9 +97,11 @@ The gateway closes for good when you call `close()`, when the master container a
 
 ```js
 gw.send(msg);
-await gw.drain();       // true once all messages are written, false after 5 seconds or if the gateway closes
+await gw.drain();       // true once all messages are written, false after 5 seconds or if they are lost
 gw.close();
 ```
+
+`drain()` waits only for messages that were queued before you call it. If `close()` is called meanwhile, it resolves to `true` if `close()` sends them in time.
 
 `flush()` is different. It discards received messages that were not consumed yet.
 
@@ -123,12 +125,12 @@ await gw.agentForService('org.arl.fjage.shell.Services.SHELL');     // null if t
 | `FjageTimeoutError` | A parameter or directory call got no response within its timeout, or could not be sent because the queue is full. |
 | `ParameterUnavailableError` | The agent's response does not contain the parameter. |
 | `ProtocolError` | The response is not of the expected type. |
-| `AuthFailureError` | The master container denied the request, or the message whose response `receive()` waits for, as the connection is not allowed to send it. |
+| `AuthFailureError` | The master container denied the request, as the connection is not allowed to send it. |
 | `GatewayClosedError` | The gateway is closed, or `close()` was called while the call was pending. |
 | `ConnectionFailedError` | The first connection to the master container failed. |
 | `ConnectionLostError` | The connection was lost while the call was pending, and the gateway will not reconnect or `cancelPendingOnDisconnect` is set. |
 
-Invalid arguments, such as a request without a recipient or on an `AgentID` that no gateway created, `set()` without a parameter name or an index that is not an integer, reject with a `TypeError` and send nothing.
+Invalid arguments, such as a request without a recipient or on an `AgentID` that no gateway created, `set()` without a parameter name or with a `null` value, or an index that is not an integer, reject with a `TypeError` and send nothing.
 
 A timeout does not cancel the request. The agent may still act on it later, for example when a `set()` that was queued while disconnected is sent after the gateway reconnects.
 

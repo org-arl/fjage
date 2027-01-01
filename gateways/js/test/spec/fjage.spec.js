@@ -130,7 +130,7 @@ describe('Gateway lifecycle', function () {
   const opening = isBrowser ? 0 : 'opening';
   const open = isBrowser ? 1 : 'open';
   const closed = isBrowser ? 3 : 'closed';
-  const buffered = isBrowser ? 'bufferedAmount' : 'writableLength';
+  const buffered = isBrowser ? 'bufferedAmount' : 'unwritten';
   let Connector, gw, socket;
 
   beforeAll(async function () {
@@ -284,7 +284,7 @@ describe('Gateway lifecycle', function () {
     expect(isBrowser ? socket.close : socket.destroy).toHaveBeenCalledTimes(1);
     expect(socket.send).not.toHaveBeenCalled();
     expect(socket.end).not.toHaveBeenCalled();
-    expect(connector.pendingOnOpen.length).toBe(0);
+    expect(connector._queue.length).toBe(0);
     expect(connector.write('after close')).toBeFalse();
     expect(gw.connected).toBeFalse();
     expect(listener.calls.allArgs()).toEqual([[false]]);
@@ -338,7 +338,7 @@ describe('Gateway lifecycle', function () {
     connector[onOpen]();
     jasmine.clock().tick(200);
     expect(isBrowser ? socket.close : socket.destroy).toHaveBeenCalledTimes(1);
-    expect(connector.pendingOnOpen.length).toBe(0);
+    expect(connector._queue.length).toBe(0);
     expect(gw.connected).toBeFalse();
   });
 
@@ -552,19 +552,58 @@ describe('Gateway lifecycle', function () {
     expect(sentMessages().length).toBe(1);
   });
 
-  it('should resolve drain() to false when the gateway closes or messages are lost', async function () {
+  it('should resolve drain() to false when messages are lost or discarded', async function () {
     createGateway();
     openConnection();
-    socket[buffered] = 10;
+    socket.send.and.callFake(data => { socket[buffered] = (socket[buffered] || 0) + data.length; });
+    gw.send(messageTo('a'));
     const lost = gw.drain(-1);
     disconnect();
-    jasmine.clock().tick(10);
     expect(await lost).toBeFalse();
-    gw.send(messageTo('a'));
-    const closing = gw.drain(-1);
+    gw.send(messageTo('b'));
+    const discarded = gw.drain(-1);
     gw.close();
-    expect(await closing).toBeFalse();
+    expect(await discarded).toBeFalse();
     expect(await gw.drain()).toBeFalse();
+  });
+
+  it('should not wait in drain() for messages that are queued later', async function () {
+    createGateway();
+    openConnection();
+    socket.send.and.callFake(data => { socket[buffered] = (socket[buffered] || 0) + data.length; });
+    gw.send(messageTo('a'));
+    const size = socket[buffered];
+    const drained = gw.drain(-1);
+    gw.send(messageTo('b'));
+    jasmine.clock().tick(10);
+    await expectAsync(drained).toBePending();
+    socket[buffered] -= size;
+    jasmine.clock().tick(10);
+    expect(await drained).toBeTrue();
+    expect(await gw.drain(0)).toBeFalse();
+  });
+
+  it('should keep waiting in drain() while close() sends the messages', async function () {
+    for (const written of [true, false]) {
+      createGateway();
+      openConnection();
+      socket[buffered] = 0;
+      socket.destroyed = false;
+      socket.close.and.stub();
+      socket.send.and.callFake(data => { socket[buffered] += data.length; });
+      gw.send(messageTo('a'));
+      const drained = gw.drain(-1);
+      const timedOut = gw.drain(50);
+      gw.close();
+      expect(await gw.drain()).toBeFalse();
+      jasmine.clock().tick(100);
+      await expectAsync(drained).toBePending();
+      expect(await timedOut).toBeFalse();
+      if (written) socket[buffered] = 0;
+      Object.assign(socket, { readyState: closed, destroyed: true });
+      jasmine.clock().tick(10);
+      expect(await drained).toBe(written);
+    }
   });
 
   it('should send only the latest watch list when it connects', function () {
@@ -688,18 +727,16 @@ describe('Gateway lifecycle', function () {
     others.forEach(other => other.catch(() => {}));   // rejects when the gateway closes
   });
 
-  it('should reject a receive for the response to a message that the master container denies', async function () {
+  it('should not reject a receive for the response to a message that the master container denies', async function () {
     createGateway();
     openConnection();
     const msg = messageTo('a');
-    const deny = () => gw._onMsgRx(JSON.stringify({ id: msg.msgID, inResponseTo: 'send', auth: false }));
     gw.send(msg);
-    const pending = [gw.receive(msg, -1), gw.receive(msg.msgID, -1)];
-    deny();
-    for (const p of [...pending, gw.receive(msg), gw.receive(msg, -1)]) await expectAsync(p).toBeRejectedWithError(AuthFailureError);
-    expect(await gw.receive()).toBeNull();
-    gw.send(msg);
-    expect(await gw.receive(msg)).toBeNull();
+    const pending = [gw.receive(msg, 1000), gw.receive(msg.msgID, 1000)];
+    gw._onMsgRx(JSON.stringify({ id: msg.msgID, inResponseTo: 'send', auth: false }));
+    for (const p of pending) await expectAsync(p).toBePending();
+    jasmine.clock().tick(1000);
+    for (const p of [...pending, gw.receive(msg)]) expect(await p).toBeNull();
   });
 
   it('should report whether a subscription was removed', function () {
@@ -793,7 +830,7 @@ describe('Gateway lifecycle', function () {
       expect(socket.removeAllListeners).toHaveBeenCalledWith('close');
       expect(socket.removeAllListeners).toHaveBeenCalledWith('data');
     }
-    expect(connector.pendingOnOpen.length).toBe(0);
+    expect(connector._queue.length).toBe(0);
   });
 
   it('should stop a connected event when a listener closes the gateway', function () {
@@ -829,7 +866,7 @@ describe('Connection failures', function () {
     await delay(100);
     const connector = isBrowser ? Object.create(Connector.prototype) : new Connector({ hostname: 'localhost', port: 99999 });
     if (isBrowser) {
-      Object.assign(connector, { connListeners: [], _firstConn: true });
+      Object.assign(connector, gw.connector, { sock: undefined, connListeners: [], _onConnection: undefined, _connectionState: undefined, _closed: false, _firstConn: true });
       connector._websockSetup('ftp://localhost/#x');
     }
     const states = [];
@@ -907,6 +944,48 @@ if (isNode) {
       const lines = received.trim().split('\n');
       expect(lines.filter(l => l.includes('TestMessage')).length).toBe(accepted);
       expect(lines.pop()).toBe('{"alive": false}');
+    } finally {
+      if (gw) gw.close();
+      if (peer) peer.destroy();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  it('should keep the messages that the socket does not have yet when the connection is lost', async function () {
+    const { createServer } = await import('net');
+    const { once } = await import('events');
+    let peer, gw;
+    let received = '';
+    const server = createServer(socket => {
+      const first = !peer;
+      peer = socket;
+      socket.setEncoding('utf8');
+      socket.on('error', () => {});
+      if (first) socket.pause();
+      else socket.on('data', data => { received += data; });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      gw = new Gateway({ hostname: '127.0.0.1', port: server.address().port });
+      gw.connector._reconnectTime = 50;
+      await gw.ready;
+      if (!peer) await once(server, 'connection');
+      for (let i = 0; i < 15; i++) {
+        const msg = new TestMessage();
+        msg.recipient = gw.agent('a' + i);
+        msg.data = 'x'.repeat(1024*1024);
+        expect(gw.send(msg)).toBeTrue();
+      }
+      const reconnected = once(server, 'connection');
+      peer.destroy();
+      await reconnected;
+      expect(await gw.drain()).toBeTrue();
+      await delay(100);
+      const lines = received.trim().split('\n').map(l => JSON.parse(l));
+      expect(lines[0].action).toBe('wantsMessagesFor');
+      const recipients = lines.filter(l => l.action == 'send').map(l => l.message.data.recipient);
+      expect(recipients.length).toBeGreaterThan(5);
+      expect(recipients).toEqual(Array.from({ length: 15 }, (_, i) => 'a' + i).slice(-recipients.length));
     } finally {
       if (gw) gw.close();
       if (peer) peer.destroy();
@@ -1356,6 +1435,10 @@ describe('An AgentID', function () {
     await expectAsync(gw.agent('S').set(null, 1)).toBeRejectedWithError(TypeError);
     await expectAsync(gw.agent('S').set(['a', 'b'], [1])).toBeRejectedWithError(TypeError);
     await expectAsync(gw.agent('S').set([null, 'b'], [1, 2])).toBeRejectedWithError(TypeError);
+    for (const value of [null, undefined]) {
+      await expectAsync(gw.agent('S').set('a', value)).toBeRejectedWithError(TypeError);
+      await expectAsync(gw.agent('S').set(['a', 'b'], [1, value])).toBeRejectedWithError(TypeError);
+    }
     await expectAsync(gw.agent('S').get(['a', ''])).toBeRejectedWithError(TypeError);
     await expectAsync(gw.agent('S').get('')).toBeRejectedWithError(TypeError);
     expect(gw.request).not.toHaveBeenCalled();

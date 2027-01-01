@@ -139,7 +139,8 @@ export class AgentID {
   * @param {number} [timeout=owner.timeout] - timeout for the response
   * @returns {Promise<(Object|Object[])>} - a promise which returns the new value(s) of the parameters, as reported
   * by the agent. It rejects with FjageTimeoutError if there is no response, ParameterUnavailableError if the response
-  * does not contain the parameter, and ProtocolError if the response is not a ParameterRsp. It rejects with TypeError if this AgentID has no owner. For an array of parameters,
+  * does not contain the parameter, and ProtocolError if the response is not a ParameterRsp. It rejects with TypeError if a value is null
+  * or this AgentID has no owner. For an array of parameters,
   * the ones that are not available are undefined, and the promise rejects only if none of them are available.
   * A timeout does not cancel the request, so the agent may still set the parameter later.
   */
@@ -148,6 +149,7 @@ export class AgentID {
     let msg = new ParameterReq();
     if (Array.isArray(params)){
       if (params.length != values.length) throw new TypeError(`Parameters and values arrays must have the same length: ${params.length} != ${values.length}`);
+      if (values.includes(null) || values.includes(undefined)) throw new TypeError('Parameter values must not be null');
       const clonedParams = params.slice(); // Clone the array to avoid side effects
       const clonedValues = values.slice(); // Clone the values array
       msg.param = clonedParams.shift();
@@ -161,6 +163,7 @@ export class AgentID {
         return entry;
       });
     } else {
+      if (values == null) throw new TypeError(`Value of ${params} must not be null`);
       msg.param = params;
       msg.value = values;
     }

@@ -26,10 +26,11 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - **Breaking:** `cancelPendingOnDisconnect` makes pending `request()`, parameter and directory calls reject with `ConnectionLostError`. Before, `request()` resolved to `null` and directory calls were not affected. It no longer affects `receive()`.
 - **Breaking:** `receive()` and `request()` resolve to `null` on a timeout, not `undefined`.
 - **Breaking:** `send()` returns `false` and `request()` rejects with a `TypeError` if the message has no recipient. `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if a parameter name is not a non-empty string, and so do `canLocateAgent()` and `containsAgent()` if they do not get an `AgentID`. Use `gw.agent(name)` instead of a name.
+- **Breaking:** `AgentID.set()` rejects with a `TypeError` if a value is `null` or `undefined`. Before, it sent a request that read the parameter and did not change it.
 - **Breaking:** `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if the index is not an integer. Before, they ignored it and used the parameter without an index.
 - `send()` throws a `TypeError`, not a plain `Error`, if its argument is not a `Message`.
 - **Breaking:** byte arrays are decoded as signed values, from -128 to 127. Use `Uint8Array.from(array)` to get values from 0 to 255.
-- Messages and requests sent while the gateway is reconnecting are queued instead of dropped. The queue holds up to 128 messages, also before the first connection.
+- Messages and requests sent while the gateway is reconnecting are queued instead of dropped, and messages that are still in the queue when the connection is lost are sent after it reconnects. The queue holds up to 128 messages, also before the first connection.
 - **Breaking:** when the outgoing queue is full, or the master container has not read the last 16 MiB, `send()`, `subscribe()` and `unsubscribe()` return `false`, `request()` resolves to `null`, and parameter and directory calls reject with `FjageTimeoutError`.
 - `close()` gives the master container up to 5 seconds to read messages that are not sent yet over TCP, instead of 0.5 seconds.
 - The gateway waits 1 second before each attempt to reconnect, instead of 5 seconds.
@@ -48,7 +49,6 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - A message that cannot be processed, such as one without a recipient, is logged and skipped. Before, it threw an uncaught error, and over TCP nothing after it was processed.
 - `request()`, parameter and directory calls reject with `AuthFailureError` if the master container denies them. Before, `request()` and parameter calls waited for their timeout, and `agentForService()` and `agentsForService()` looked as if no agent provided the service.
 - `containsAgent()` finds agents in other containers connected to the master container.
-- `receive()` rejects with `AuthFailureError` if it waits for the response to a message that the master container denied.
 
 ### Deprecated
 

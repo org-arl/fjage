@@ -1,12 +1,13 @@
-import { MAX_QUEUED_WRITES, MAX_BUFFERED } from './utils.js';
+import Connector from './connector.js';
 
 const DEFAULT_RECONNECT_TIME = 1000;       // ms, delay between retries to connect to the server.
+const MAX_BUFFERED = 64*1024;              // data to have in the socket before waiting for it to be written
 
 /**
 * @class
 * @ignore
 */
-class WSConnector {
+class WSConnector extends Connector {
 
   /**
   * Create an WSConnector to connect to a fjage master over WebSockets
@@ -19,6 +20,7 @@ class WSConnector {
   * @param {number} [opts.reconnectTime=1000] - time before reconnection is attempted after an error
   */
   constructor(opts = {}) {
+    super();
     let host = opts.hostname || 'localhost';
     let port = opts.port || 80;
     this.url = new URL('ws://localhost');
@@ -30,10 +32,7 @@ class WSConnector {
     this.debug = opts.debug || false;      // debug info to be logged to console?
     this._firstConn = true;               // if the Gateway has managed to connect to a server before
     this._connectionState = undefined;    // last reported connection state
-    this._closed = false;
-    this._holdWrites = false;
     this._reconnectTimer = null;
-    this.pendingOnOpen = [];              // messages to send as soon as the connection opens
     this.connListeners = [];              // external listeners wanting to listen connection events
     this._websockSetup(this.url);
   }
@@ -42,9 +41,9 @@ class WSConnector {
     if (val && this._closed) return;
     const changed = this._connectionState !== val;
     this._connectionState = val;
+    this._holdWrites = val;   // messages from listeners go after those already queued
     // Internal cleanup also runs when the public state has not changed.
     if (this._onConnection) this._onConnection(val);
-    this._holdWrites = val;   // messages from listeners go after those already queued
     if (!changed) return;
     this.connListeners.forEach(l => {
       if (this._connectionState !== val) return;
@@ -82,6 +81,7 @@ class WSConnector {
 
   _onWebsockClose() {
     if (this._closed) return;
+    this._onDisconnect();
     this._sendConnEvent(false);
     this._websockReconnect();
   }
@@ -93,7 +93,7 @@ class WSConnector {
     this._firstConn = false;
     this._sendConnEvent(true);
     this._holdWrites = false;
-    this.pendingOnOpen.splice(0).forEach(s => this.sock.send(s+'\n'));
+    this._flush();
   }
 
   toString(){
@@ -102,38 +102,20 @@ class WSConnector {
     return s;
   }
 
-  /**
-  * Write a string to the connector, or queue it until the connection opens
-  * @param {string} s - string to be written out of the connector to the master
-  * @param {boolean} [queue=true] - queue the string if there is no connection, instead of dropping it
-  * @return {boolean} - true if the string was written or queued, false if the queue is full
-  */
-  write(s, queue=true){
-    if (this._closed || this.full) return false;
-    if (this.open && !this._holdWrites) this.sock.send(s+'\n');
-    else if (this.open || queue) this.pendingOnOpen.push(s);
-    else return false;
-    return true;
-  }
-
-  /** @returns {boolean} - true if the connection is open */
   get open() {
     return !!this.sock && this.sock.readyState == this.sock.OPEN;
   }
 
-  /** @returns {number} - amount of data that the open connection has not sent yet */
+  get ended() {
+    return !this.sock || this.sock.readyState == this.sock.CLOSED;
+  }
+
   get buffered() {
-    return this.open && this.sock.bufferedAmount || 0;
+    return this.sock && this.sock.bufferedAmount || 0;
   }
 
-  /** @returns {boolean} - true if no more messages can be written or queued */
-  get full() {
-    return this.open && !this._holdWrites ? this.buffered >= MAX_BUFFERED : this.pendingOnOpen.length >= MAX_QUEUED_WRITES;
-  }
-
-  /** @returns {boolean} - true if there is nothing left to send */
-  get drained() {
-    return !this.pendingOnOpen.length && !this.buffered;
+  get busy() {
+    return this.buffered >= MAX_BUFFERED;
   }
 
   /**
@@ -190,8 +172,7 @@ class WSConnector {
     this._closed = true;
     clearTimeout(this._reconnectTimer);
     this._reconnectTimer = null;
-    const queued = this.pendingOnOpen.splice(0);
-    if (this.open) queued.forEach(s => this.sock.send(s+'\n'));
+    this._finish();
     if (this.sock) {
       this.sock.onopen = null;
       this.sock.onerror = null;
@@ -200,6 +181,7 @@ class WSConnector {
       if (this.open) this.sock.send('{"alive": false}\n');
       this.sock.close();
     }
+    this._flush();
     this._sendConnEvent(false);
   }
 }
