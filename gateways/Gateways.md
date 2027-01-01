@@ -312,6 +312,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 - A read-only parameter may be reported with its current value, or left out of the response, depending on how the agent defines it. In the second case `set()` throws `ParameterUnavailableError`.
 - Must throw the language's invalid-argument error if `name` is `null`, without sending a request.
 - Callers must not pass `null` as the value. A `ParameterReq` entry with a `null` value is a get request, so the agent returns the current value without changing it. See [#144](https://github.com/org-arl/fjage/issues/144).
+- Must throw the language's invalid-argument error, without sending a request, if the value is or contains a NaN or infinite number that JSON cannot represent. See [NaN and Infinity](#nan-and-infinity).
 - Index, timeout and error behavior, and when `null` is returned, are the same as for `get()` with a named parameter.
 
 ### Dynamic parameter access
@@ -380,6 +381,31 @@ The `clazz` field should identify the type of the encoded base64 array.
 - Gateways may support encoding numerical arrays in the compressed base64 format if required.
 
 - An `AgentID` must be encoded as a string. If it refers to a topic, the string must be prefixed with `#`. When decoding, fields such as `message.sender` and `message.recipient` may be decoded into AgentID objects if the language supports them.
+
+### NaN and Infinity
+
+JSON has no way to write NaN, Infinity or -Infinity as a number. Java containers write them as the bare words `NaN`, `Infinity` and `-Infinity` in some places, which is not valid JSON and which many JSON parsers reject. Gateways must handle these values in the same way in every language.
+
+This section is new. No gateway follows all of it yet, and the table in [Conformance](#conformance) does not cover it.
+
+When sending:
+
+- Gateways must not write the bare words `NaN`, `Infinity` or `-Infinity`, or any other form that is not valid JSON.
+- Numerical arrays in the [base64 format](#custom-json-fields) of type `[F` or `[D` may contain any of these values, in every message. The rules below apply to numbers that would be written as JSON numbers, including those inside lists and maps.
+- A value in a `ParameterReq` must not be NaN or infinite. The gateway must reject the message with the language's invalid-argument error and send no part of it, even if only one entry of several has such a value. It must not send `null` or leave the value out, because the agent would treat the entry as a get request and return the current value, and the caller would take that for a successful set. This applies to `set()`, and to a `ParameterReq` passed to `send()` or `request()`.
+- In any other message, NaN must be sent as `null`, or its field left out. An infinite number must be rejected with the language's invalid-argument error, without sending the message, because the receiver could not tell it apart from a missing value.
+
+When receiving:
+
+- Gateways must accept the bare words `NaN`, `Infinity` and `-Infinity` wherever a number may appear, and decode them as the corresponding floating point values. They must not drop the message. The same words inside a JSON string are ordinary text.
+- Where the type of a field or array is known to be floating point, `null` may be decoded as NaN. Elsewhere it stays `null`.
+
+These rules apply only to messages that a gateway sends or receives as JSON. Agents in the same container exchange these values without restriction.
+
+| Value | In a `ParameterReq` | In any other message | In a base64 `[F` or `[D` array | When received as a bare word |
+|---|---|---|---|---|
+| NaN | Rejected | `null`, or left out | Sent | Decoded as NaN |
+| Infinity, -Infinity | Rejected | Rejected | Sent | Decoded as the same infinity |
 
 ### Parameter responses
 
