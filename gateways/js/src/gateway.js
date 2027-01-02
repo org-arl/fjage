@@ -694,8 +694,8 @@ export class Gateway {
 
   /**
   * Waits for the messages that are queued now to be written to the transport. If there is no connection, this includes
-  * waiting for it. Messages that are not written in time stay in the queue. If the gateway closes meanwhile, this keeps
-  * waiting for close() to send them.
+  * waiting for it and for the subscriptions to be sent, even if no messages are queued. Messages that are not written in
+  * time stay in the queue. If the gateway closes meanwhile, this keeps waiting for close() to send them.
   *
   * @param {number} [timeout=5000] - timeout in milliseconds
   * @returns {Promise<boolean>} - a promise which resolves to true if all messages were written, and false on timeout,

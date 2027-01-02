@@ -526,7 +526,6 @@ describe('Gateway lifecycle', function () {
 
   it('should wait in drain() until everything is written', async function () {
     createGateway();
-    expect(await gw.drain()).toBeTrue();
     gw.send(messageTo('a'));
     expect(await gw.drain(0)).toBeFalse();
     const drained = gw.drain(-1);
@@ -545,6 +544,29 @@ describe('Gateway lifecycle', function () {
     socket[buffered] = 0;
     jasmine.clock().tick(5);
     expect(await written).toBeTrue();
+  });
+
+  it('should wait in drain() for the subscriptions sent when it connects', async function () {
+    createGateway();
+    gw.subscribe(gw.topic('t'));
+    expect(await gw.drain(0)).toBeFalse();
+    const drained = gw.drain(-1);
+    for (const written of [false, true]) {
+      socket.send.and.callFake(data => { socket[buffered] = (socket[buffered] || 0) + data.length; });
+      openConnection();
+      jasmine.clock().tick(10);
+      await expectAsync(drained).toBePending();
+      if (written) socket[buffered] = 0;
+      else {
+        disconnect();
+        await expectAsync(drained).toBePending();
+        jasmine.clock().tick(100);
+        socket[buffered] = 0;
+      }
+      jasmine.clock().tick(10);
+    }
+    expect(await drained).toBeTrue();
+    expect(await gw.drain(0)).toBeTrue();
   });
 
   it('should keep queued messages when drain() times out', async function () {

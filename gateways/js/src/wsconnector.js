@@ -41,6 +41,7 @@ class WSConnector extends Connector {
     if (val && this._closed) return;
     const changed = this._connectionState !== val;
     this._connectionState = val;
+    if (val) this._connected = true;
     this._holdWrites = val;   // messages from listeners go after those already queued
     // Internal cleanup also runs when the public state has not changed.
     if (this._onConnection) this._onConnection(val);

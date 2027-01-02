@@ -15,6 +15,7 @@ class Connector {
     /** @type {any} */
     this.sock = undefined;
     this._closed = false;
+    this._connected = false;              // true from when the connection opens until it is lost
     this._holdWrites = false;             // true while the connection listeners are being called
     this._queue = [];                     // messages that the socket does not have yet
     this._queuedSize = 0;
@@ -61,14 +62,14 @@ class Connector {
   }
 
   /**
-  * Wait until everything that is queued now is written
+  * Wait until everything that is queued now is written, and what is sent on connecting if there is no connection
   * @param {number} timeout - timeout in milliseconds, negative to wait forever
   * @returns {Promise<boolean>} - false on timeout, or if something was lost or discarded
   */
   async drain(timeout) {
     this._flush();
     const last = this._lastSeq;
-    if (this._isWritten(last)) return true;
+    if (this._connected && this._isWritten(last)) return true;
     if (timeout == 0) return false;
     return new Promise(resolve => {
       let timer;
@@ -114,8 +115,8 @@ class Connector {
     while (this._queue.length && this.open && !this._holdWrites && !this.busy) this._handOver();
     const written = this._handedOver - this.buffered;
     while (this._unwritten.length && this._unwritten[0].end <= written) this._unwritten.shift();
-    if (this._closed && this.ended) this._dropUnwritten();
-    this._drains.forEach(d => { if (this._isWritten(d.last)) d.settle(true); });
+    this._drains.forEach(d => { if (this._connected && this._isWritten(d.last)) d.settle(true); });
+    if (this._closed && this.ended) this._discard();
     const waiting = this._unwritten.length || (this._queue.length && this.open && !this._holdWrites);
     if (waiting && this._pollTimer === null) this._pollTimer = setTimeout(() => {
       this._pollTimer = null;
@@ -150,11 +151,22 @@ class Connector {
   */
   _onDisconnect() {
     this._flush();
+    this._connected = false;
     this._dropUnwritten();
     this._failDrains(this._queue.filter(m => !m.keep));
     this._queue = this._queue.filter(m => m.keep);
     this._queuedSize = this._queue.reduce((size, m) => size + m.s.length, 0);
-    this._flush();
+  }
+
+  /**
+  * Discard everything that is not written
+  * @protected
+  */
+  _discard() {
+    this._queue = [];
+    this._queuedSize = 0;
+    this._dropUnwritten();
+    this._drains.forEach(d => d.settle(false));
   }
 
   /**
@@ -163,12 +175,7 @@ class Connector {
   */
   _finish() {
     if (this.open) while (this._queue.length) this._handOver();
-    else {
-      this._queue = [];
-      this._queuedSize = 0;
-      this._dropUnwritten();
-      this._drains.forEach(d => d.settle(false));
-    }
+    else this._discard();
   }
 }
 

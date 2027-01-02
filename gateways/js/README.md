@@ -101,7 +101,7 @@ await gw.drain();       // true once all messages are written, false after 5 sec
 gw.close();
 ```
 
-`drain()` waits only for messages that were queued before you call it. If `close()` is called meanwhile, it resolves to `true` if `close()` sends them in time.
+`drain()` waits only for messages that were queued before you call it. If there is no connection, it also waits until the gateway connects and has sent its subscriptions, even if no messages are queued. If `close()` is called meanwhile, it resolves to `true` if `close()` sends them in time.
 
 `flush()` is different. It discards received messages that were not consumed yet.
 
