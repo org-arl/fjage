@@ -1,0 +1,17 @@
+[package]
+name = "fjage-c"
+description = "C interface to the fjage gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "fjage_c"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+fjage = { version = "0.1.0", path = "../fjage" }
+log = "0.4"

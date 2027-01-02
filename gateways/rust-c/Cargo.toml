@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["fjage", "fjage-derive", "fjage-c", "examples/rust"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "BSD-3-Clause"
+repository = "https://github.com/org-arl/fjage"
