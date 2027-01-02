@@ -81,9 +81,9 @@ msg = Message(recipient = abc)
 rsp = gw.request(msg, timeout)
 ```
 
-In the above code snippet, a request method is used to send a message and receive the response back. Different responses that can be received are documented [here](https://org-arl.github.io/fjage/javadoc/).
+In the above code snippet, a request method is used to send a message and receive the response back. If no response arrives within the timeout (in milliseconds), `rsp` is `None`. Different responses that can be received are documented [here](https://org-arl.github.io/fjage/javadoc/).
 
-`msg` is an instance of `Message` class and in the above example, the intended recipient is set to the AgentID `abc`. The constructed message `msg` is sent to the agents running on master container using `gw.send(msg)`.
+`msg` is an instance of `Message` class and in the above example, the intended recipient is set to the AgentID `abc`. The constructed message `msg` is sent to the agents running on master container using `gw.send(msg)`. It returns `False` if the gateway is closed or the message has no recipient.
 
 A simple example of executing a shell command from remote connection opened using Gateway class is as shown below:
 
@@ -99,6 +99,24 @@ gw.close()
 ```
 
 In the code above, we first open a connection to the fjåge server. The `ShellExecReq` message is predefined in `fjagepy`, so it is imported directly. We want to send this message to an agent which supports the `SHELL` service (honoring the `ShellExecReq` messages). The `agentForService` method of the `Gateway` class allows us to look up that agent. Next, we construct the `ShellExecReq` message to request execution of a shell command (in this case `ps`). The `request` method then sends the message and waits for a response, which we then print and close the connection.
+
+## Parameters
+
+The parameters of an agent can be read and set through its AgentID:
+
+``` python
+agent = gw.agent('S')
+agent.get('x')            # value of parameter x
+agent.get('x', index=1)   # value of indexed parameter x
+agent.get()               # dictionary of all parameters
+agent.set('x', 42)        # set x, and return the value reported by the agent
+```
+
+`agent.x`, `agent[1].x` and `agent.x = 42` are shorthands for these. They give `None` or do nothing if they fail, whereas `get()` and `set()` raise an error.
+
+## Errors
+
+Calls that fail raise a subclass of `FjageError`. For example, `agentForService()` returns `None` if no agent provides the service, but raises `FjageTimeoutError` if the server does not respond in time. A timeout in `request()` or `receive()` is not an error, and returns `None`. The [API documentation](https://org-arl.github.io/fjage/pydocs/) lists all errors, and explains what happens when the connection is lost.
 
 ## Generic messages
 

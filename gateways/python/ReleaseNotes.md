@@ -7,21 +7,66 @@ This file covers the fjåge Python gateway, published on PyPI as `fjagepy`.
 ### Added
 
 - `Connector.reconnects()`, which says whether a connector re-establishes a lost connection by itself. The gateway closes when it loses a connection that will not be re-established. It returns `True` by default, and `TCPConnector` and `SerialConnector` return `False` when `reconnect_delay` is -1.
+- Error types `FjageError`, `FjageTimeoutError`, `ParameterUnavailableError`, `GatewayClosedError`, `ConnectionFailedError`, `ConnectionLostError`, `ProtocolError` and `AuthFailureError`, as defined by the [gateway specification](../Gateways.md) ([#612](https://github.com/org-arl/fjage/issues/612)).
+- `Gateway.canLocateAgent()` and `can_locate_agent()`, which find agents in the master container and in any container or gateway connected to it ([#279](https://github.com/org-arl/fjage/issues/279)).
+- `AgentID.get(name, index, timeout)` and `AgentID.set(name, value, index, timeout)`, which raise an error if they fail.
+- `Gateway.drain(timeout)`, which waits until the queued messages are written, and returns whether they were.
+- Messages sent while the gateway is reconnecting are queued, and sent once it has reconnected.
+- Lists of complex numbers are sent like complex numpy arrays, so a received message that contains one can be forwarded. This, and sending numpy arrays, also works in each entry of a `ParameterReq` with several parameters.
 
 ### Changed
 
+- **Breaking:** The gateway follows the error handling rules of the gateway specification. Calls that used to hide a failure now report it:
+
+    | Situation | Before | Now |
+    |---|---|---|
+    | The first connection fails | `ConnectionError` | `ConnectionFailedError`, which is also a `ConnectionError` |
+    | `agents()`, `services()`, `agentForService()`, `agentsForService()` or `containsAgent()` times out | `[]`, `None` or `False` | `FjageTimeoutError` |
+    | The master container denies a directory call or a `request()` | `[]`, `None` or `False` | `AuthFailureError` |
+    | `aid.get()` gets no response | `{}` | `FjageTimeoutError` |
+    | `receive()` on a closed gateway | `None` | `GatewayClosedError` |
+    | `request()` or a directory call on a closed gateway | `ConnectionError` | `GatewayClosedError`, which is also a `ConnectionError` |
+    | Calls waiting when `close()` is called | `None` or `[]` | `GatewayClosedError` |
+    | Calls waiting when the connection is lost for good | `None` or `[]` | `ConnectionLostError` |
+    | `send()`, `subscribe()` or `unsubscribe()` on a closed gateway | `ConnectionError` | Returns `False` |
+    | `send()` without a recipient | Sent | Returns `False` |
+    | `request()` without a recipient | Sent, then timed out | `ValueError` |
+
+- **Breaking:** The first argument of `AgentID.get()` is the parameter name. Use `aid.get(index=1)` instead of `aid.get(1)`. The index defaults to the one selected with `aid[index]`, which `aid[index].get()` used to ignore.
+- **Breaking:** `aid.set(name, None)` and `aid.x = None` raise `ValueError`. They never changed the parameter, since the agent takes a request without a value as one to get it.
+- **Breaking:** The gateway closes when the master container sends `shutdown`, instead of reconnecting.
+- **Breaking:** Attributes of an `AgentID` that start with `_` raise `AttributeError` instead of being read or set as parameters, so that `hasattr()` and IPython display hooks work. Use `get()` and `set()` for parameters with such names.
+- **Breaking:** `send()` on an `AgentID` without a gateway returns `False` instead of raising `RuntimeError`, and `request()`, `get()` and `set()` raise `ValueError` instead.
+- **Breaking:** `send()` queues the message and returns, instead of writing it itself. The queue holds 512 messages. When it is full, `send()`, `subscribe()` and `unsubscribe()` return `False`, `request()` returns `None`, and parameter and directory calls raise `FjageTimeoutError`. Call `close()` or `drain()` before a program exits, or messages that are still queued are lost.
+- `Gateway.close()` waits for the queued messages to be written, unless the connection is lost or the container does not read anything for 10 seconds.
+- `Gateway.send()` and `AgentID.send()` return `True` or `False` instead of `None`.
+- `TCPConnector` and `SerialConnector` wait 1 second before reconnecting by default instead of 5, like the Java gateway.
 - **Breaking:** The built-in message classes (`ParameterReq`, `ParameterRsp`, `PutFileReq`, `GetFileReq`, `GetFileRsp`, `DeleteFileReq`, `ShellExecReq`) no longer define their own constructors and take fields as keyword arguments only, e.g. `GetFileReq(filename='a.txt')` instead of `GetFileReq('a.txt')`. Their first two positional arguments are now `in_reply_to_msg` and `perf`, as for `Message`, and passing anything other than a `Message` and a `Performative` there raises `TypeError`.
 - `Message` subclasses can declare fields as annotated class attributes with defaults (`offset: int = 0`). Each instance gets a deep copy of these defaults, so custom message classes no longer need an `__init__`. `msgID`, `sender`, `recipient`, `inReplyTo` and `sentAt` are reserved, and giving one a class default raises `TypeError`.
 - `Message(perf=...)` defaults to `None`, which picks up a class-level `perf` if the class declares one, and otherwise `REQUEST` for classes whose wire name ends in `Req` and `INFORM` for the rest. An explicitly passed `perf` is no longer changed from `INFORM` to `REQUEST` on `Req` classes.
 
+### Deprecated
+
+- `Gateway.containsAgent()` and `contains_agent()`. They now do the same as `canLocateAgent()`, so they also find agents outside the master container.
+
 ### Removed
 
+- **Breaking:** `JSONMessage.createContainsAgent()`, since gateways must not send `containsAgent`.
 - **Breaking:** `MessageClass()`, deprecated in 3.1.0. Use a `Message` subclass registered with `@message` or `Gateway.register_message()` instead.
 
 ### Fixed
 
-- `Gateway.close()` wakes every pending `receive()`, `request()` and directory query on other threads, which return `None` (or their empty default) right away. A `receive()` called after `close()` also returns `None` instead of blocking. Previously a `receive(timeout=Gateway.BLOCKING)` stayed blocked forever, and timed calls waited out their full timeout ([#578](https://github.com/org-arl/fjage/issues/578)).
+- `Gateway.close()` wakes every pending `receive()`, `request()` and directory query on other threads, and a `receive()` called after `close()` fails instead of blocking. Previously a `receive(timeout=Gateway.BLOCKING)` stayed blocked forever, and timed calls waited out their full timeout ([#578](https://github.com/org-arl/fjage/issues/578)).
 - With reconnection disabled, losing the connection closes the gateway, which wakes pending calls the same way, since no reply can arrive.
+- A large message to a slow container no longer fails and drops the connection after 0.1 seconds. The connection is considered lost if nothing can be written for 10 seconds.
+- `request()` always gets the response to its message. Previously, a `receive()` waiting on another thread could take it.
+- `receive()` and `request()` no longer miss a message that arrives just as they start to wait.
+- A message that is cut short when a serial port stalls no longer corrupts the first line sent after reconnecting.
+- A non-ASCII character split between two reads no longer drops a TCP connection, or gets garbled over a serial port.
+- `unsubscribe()` stops messages from the topic right away, and returns `False` if called again. Previously the gateway kept accepting messages that still arrived for the topic.
+- A null `agentID` in a response is accepted, instead of being ignored until the call times out.
+- `aid.get()` returns the other parameters when the first one has no value, instead of `{}`.
+- `disconnect()` can be called from the receive callback of a `TCPConnector` or `SerialConnector`.
 
 ## [3.1.0] - 2026-12-02
 

@@ -1,8 +1,8 @@
 import pytest
-import socket
 from time import sleep
 
 from fjagepy import Gateway, Message, ShellExecReq, AgentID, Performative, JSONMessage, message
+from fjagepy.TCPConnector import TCPConnector
 from .conftest import DEFAULT_HOST, DEFAULT_PORT
 
 @message("org.arl.fjage.test.SendMsgReq")
@@ -51,11 +51,11 @@ def test_gateway_send_message(monkeypatch, gateway):
     shell = gateway.agent('shell')
     sleep(0.1)
     calls = []
-    def spy_sendall(self, data):
-        calls.append(data)
-        return original_sendall(self, data)
-    original_sendall = socket.socket.sendall
-    monkeypatch.setattr(socket.socket, "sendall", spy_sendall)
+    def spy_send(self, msg):
+        calls.append(msg)
+        return original_send(self, msg)
+    original_send = TCPConnector.send
+    monkeypatch.setattr(TCPConnector, "send", spy_send)
     req = ShellExecReq()
     req.command = 'ps'
     req.ans = True
@@ -68,18 +68,18 @@ def test_gateway_send_message_structure(monkeypatch, gateway):
     shell = gateway.agent('shell')
     sleep(0.1)
     calls = []
-    def spy_sendall(self, data):
-        calls.append(data)
-        return original_sendall(self, data)
-    original_sendall = socket.socket.sendall
-    monkeypatch.setattr(socket.socket, "sendall", spy_sendall)
+    def spy_send(self, msg):
+        calls.append(msg)
+        return original_send(self, msg)
+    original_send = TCPConnector.send
+    monkeypatch.setattr(TCPConnector, "send", spy_send)
     req = ShellExecReq()
     req.command = 'ps'
     req.ans = True
     shell << req
     sleep(0.1)
     assert len(calls) > 0
-    js = calls[0].decode().strip()
+    js = calls[0]
     json_msg = JSONMessage(js, owner=gateway)
     msg = json_msg.message
     assert msg.__clazz__ == 'org.arl.fjage.shell.ShellExecReq'
@@ -94,18 +94,18 @@ def test_gateway_send_shellexecreq_structure(monkeypatch, gateway):
     shell = gateway.agent('shell')
     sleep(0.1)
     calls = []
-    def spy_sendall(self, data):
-        calls.append(data)
-        return original_sendall(self, data)
-    original_sendall = socket.socket.sendall
-    monkeypatch.setattr(socket.socket, "sendall", spy_sendall)
+    def spy_send(self, msg):
+        calls.append(msg)
+        return original_send(self, msg)
+    original_send = TCPConnector.send
+    monkeypatch.setattr(TCPConnector, "send", spy_send)
     req = ShellExecReq()
     req.command = 'ps'
     req.ans = True
     shell << req
     sleep(0.1)
     assert len(calls) > 0
-    js = calls[0].decode().strip()
+    js = calls[0]
     json_msg = JSONMessage(js, owner=gateway)
     msg = json_msg.message
     assert msg.__clazz__ == 'org.arl.fjage.shell.ShellExecReq'
@@ -120,16 +120,16 @@ def test_gateway_send_shellexecreq_param_constructor(monkeypatch, gateway):
     shell = gateway.agent('shell')
     sleep(0.1)
     calls = []
-    def spy_sendall(self, data):
-        calls.append(data)
-        return original_sendall(self, data)
-    original_sendall = socket.socket.sendall
-    monkeypatch.setattr(socket.socket, "sendall", spy_sendall)
+    def spy_send(self, msg):
+        calls.append(msg)
+        return original_send(self, msg)
+    original_send = TCPConnector.send
+    monkeypatch.setattr(TCPConnector, "send", spy_send)
     req = ShellExecReq(command='ps', ans=True)
     shell << req
     sleep(0.1)
     assert len(calls) > 0
-    js = calls[0].decode().strip()
+    js = calls[0]
     json_msg = JSONMessage(js, owner=gateway)
     msg = json_msg.message
     assert msg.__clazz__ == 'org.arl.fjage.shell.ShellExecReq'
@@ -257,15 +257,11 @@ def test_gateway_request_all_services(gateway):
     assert 'org.arl.fjage.test.Services.TEST' in services
     gateway.close()
 
-def test_gateway_check_agent_exists(gateway):
-    """Gateway should be able to check if an agent exists on the master container."""
-    aid = AgentID('S', owner=gateway)
-    exists = gateway.containsAgent(aid)
-    assert exists is True
-    aid = AgentID('T', owner=gateway)
-    exists = gateway.containsAgent(aid)
-    assert exists is False
-    gateway.close()
+def test_gateway_can_locate_agent(gateway):
+    """Gateway should find agents in the master container, in other containers connected to it, and itself."""
+    assert gateway.canLocateAgent(gateway.agent('S')) is True
+    assert gateway.canLocateAgent(gateway.agent('remote')) is True
+    assert gateway.canLocateAgent(gateway.agent('T')) is False
 
 def test_gateway_get_agent_for_service(gateway):
     """Gateway should be able to get the agent for a service."""

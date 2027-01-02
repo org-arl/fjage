@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import uuid
-import queue
 import logging
 import threading
 import enum
+import warnings
 from collections import deque
 from collections.abc import MutableMapping, MutableSequence
 from typing import Any, Optional, Union, Callable, Type, Generic, TypeVar
@@ -15,11 +15,20 @@ from .TCPConnector import TCPConnector
 from .AgentID import AgentID
 from .JSONMessage import JSONMessage, Actions
 from .Message import Message, register_message, is_qualified_class_name
+from .Errors import (FjageError, FjageTimeoutError, GatewayClosedError, ConnectionFailedError,
+                     ConnectionLostError, ProtocolError, AuthFailureError)
 from .Utils import UUID7
 
 DEFAULT_MAX_QUEUE_SIZE = 512
+MAX_OUTBOX_SIZE = 512
+RECONNECT_DELAY = 1
+RETRY_DELAY = 1
+ALIVE = '{"alive": true}'
+SIGN_OFF = '{"alive": false}'
+WATCH_LIST = 'watch list'  # stands for the watch list at the time of writing
 DEFAULT_REQUEST_TIMEOUT = 1000
 DEFAULT_DIRECTORY_TIMEOUT = 6000
+DEFAULT_DRAIN_TIMEOUT = 5000
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -36,6 +45,12 @@ class Gateway:
     The Gateway is thread-safe and can be used from multiple threads. It maintains an internal
     message queue with a configurable maximum size (default 512 messages). A gw.receive() call
     will first check the internal queue for a matching message before blocking for new messages.
+
+    Outgoing messages are queued, up to 512 of them, and written in the background. Use gw.drain() to
+    wait until they are written. gw.close() tries to write them before it disconnects.
+
+    If an established connection is lost, the Gateway reconnects unless told not to. Queued messages
+    are kept in the meantime, and pending calls keep waiting for their response.
 
     The Gateway can be used as a context manager to ensure proper cleanup of resources.
 
@@ -65,6 +80,9 @@ class Gateway:
             reconnect : whether to keep the connection alive. Defaults to True.
             timeout : default timeout in milliseconds for request(). Defaults to 1000.
             directory_timeout : default timeout in milliseconds for directory queries. Defaults to 6000.
+
+        Raises:
+            ConnectionFailedError: if the connection cannot be opened. It is attempted only once.
         """
         if connector is not None:
             if not isinstance(connector, Connector):
@@ -84,13 +102,22 @@ class Gateway:
         self._pending_actions = ThreadSafeDict()
         self._pending_requests = ThreadSafeDict()
         self._queue = ThreadSafeDeque(maxlen=DEFAULT_MAX_QUEUE_SIZE)
-        self._subscriptions:dict[AgentID, bool] = dict()
-        self._watch_lock = threading.Lock()
+        self._subscriptions: set[AgentID] = set()
+        self._outbox: deque[str] = deque()  # messages to write, removed once written
+        self._urgent: deque[str] = deque()  # the same, but written first and only for this connection
+        self._queued = self._written = 0    # number of messages ever put in and written from the outbox
+        self._syncs = 0                     # number of times the watch list was written on connecting
+        self._online = False                # connected, as far as we know
+        self._discarded = False             # closed, and nothing more will be written from the outbox
+        self._tx = threading.Condition()    # guards the above, and is never held while writing
+        self._write_lock = threading.RLock()  # held while writing, and taken before _tx
+        self._rx_lock = threading.RLock()   # makes looking in the queue and waiting for a message one step
+        self._close_cause: type[FjageError] = GatewayClosedError
         self._closed = threading.Event()
         self._timeout = timeout
         self._directory_timeout = directory_timeout
         self.aid = AgentID("gateway-" + str(uuid.uuid4()), owner=self)
-        self.connector = connector or TCPConnector(hostname, port, 5 if reconnect else -1)
+        self.connector = connector or TCPConnector(hostname, port, RECONNECT_DELAY if reconnect else -1)
         self.connector.set_receive_callback(self._msg_rx)
         # send the watch list on every (re)connect, since the container starts each connection afresh
         self.connector.add_connection_listener(self._on_connection)
@@ -98,21 +125,31 @@ class Gateway:
             self.connector.connect()
         except Exception as e:
             logger.error(f"Failed to connect to {self.connector.__details__()}: {e}")
-            self.connector.disconnect()
-            raise e
+            self._close(ConnectionFailedError)
+            raise ConnectionFailedError(f"Failed to connect to {self.connector.__details__()}: {e}") from e
+        if not self._online and self.is_connected():
+            self._on_connection(True)  # for connectors that do not notify their listeners
+        threading.Thread(target=self._write_loop, daemon=True).start()
 
-    def send(self, msg: Message) -> None:
+    def send(self, msg: Message) -> bool:
         """Sends a message to the fjage container.
+
+        Queues the message and returns without waiting for it to be written. Use :py:meth:`drain` for that.
 
         Args:
             msg : message to send
+
+        Returns:
+            bool: True if the message was queued. False if the gateway is closed, the queue is full,
+            or the message has no recipient. True does not guarantee delivery.
         """
         if not isinstance(msg, Message):
             raise ValueError("msg must be a Message")
+        if msg.recipient is None:
+            return False
 
         msg.sender = self.aid
-        json_msg = JSONMessage.createSend(msg=msg, relay=True)
-        self._msg_tx(json_msg)
+        return self._msg_tx(JSONMessage.createSend(msg=msg, relay=True))
 
     def receive(self, msg_filter: Union[Callable, Type[Message], Message, None]=None, timeout: int = NON_BLOCKING, **kwargs) -> Any:
         """Receives a message from the fjage container.
@@ -123,6 +160,10 @@ class Gateway:
 
         Returns:
             Message or None: received message or None if timeout
+
+        Raises:
+            GatewayClosedError: if the gateway is closed, or is closed while waiting
+            ConnectionLostError: if the connection is lost for good while waiting
         """
 
         if timeout is None:
@@ -135,25 +176,8 @@ class Gateway:
         if msg_filter is None and 'filter' in kwargs:
             msg_filter = kwargs['filter']
 
-        if self._closed.is_set():
-            return None
-        msg = self._retrieve_from_queue(msg_filter)
-        if msg is not None or timeout == self.NON_BLOCKING:
-            return msg
-
-        lid = str(UUID7.generate())
-        receiver = ChannelFilter(msg_filter)
-        self._pending_requests[lid] = receiver
-        try:
-            # recheck after registering, since _cancel_pending() may have run in between
-            if self._closed.is_set():
-                return None
-            msg = receiver.get(None if timeout == self.BLOCKING else timeout / 1000)
-            if msg is None and not self._closed.is_set():
-                logger.warning(f"Receive timeout after {timeout} ms for filter {msg_filter}")
-            return msg
-        finally:
-            self._pending_requests.pop(lid, None)
+        self._check_open()
+        return self._receive(msg_filter, timeout)
 
     def request(self, msg: Message, timeout: Optional[int] = None) -> Any:
         """Sends a request message and waits for a reply.
@@ -163,18 +187,36 @@ class Gateway:
             timeout : timeout in milliseconds. Defaults to None, which uses the gateway's default timeout.
 
         Returns:
-            Message or None: reply message or None if timeout
+            Message or None: reply message, or None on timeout or if the outgoing queue is full
+
+        Raises:
+            ValueError: if the message has no recipient
+            GatewayClosedError: if the gateway is closed, or is closed while waiting
+            ConnectionLostError: if the connection is lost for good while waiting
+            AuthFailureError: if the master container denies the request
         """
         if not isinstance(msg, Message):
             raise ValueError("msg must be a Message")
+        if msg.recipient is None:
+            raise ValueError("msg must have a recipient")
         if timeout is None:
             timeout = self._timeout
         if not isinstance(timeout, int):
             raise ValueError("timeout must be an integer")
 
-        # Create a unique msgID for this request
-        self.send(msg)
-        return self.receive(msg, timeout=timeout)
+        self._check_open()
+        # wait for the response from before the request is sent, or a pending receive() may get it
+        lid = str(UUID7.generate())
+        receiver = ChannelFilter(msg, is_request=True)
+        self._pending_requests[lid] = receiver
+        try:
+            if self.send(msg):
+                return self._wait(receiver, timeout)
+            if self._closed.is_set():
+                raise self._close_error()
+            return None
+        finally:
+            self._pending_requests.pop(lid, None)
 
     def getAgentID(self) -> AgentID:
         """ Java style method name for agent_id()
@@ -205,93 +247,156 @@ class Gateway:
         raise TypeError("topic must be str or AgentID")
 
     def subscribe(self, topic: AgentID) -> bool:
-        """Subscribes to the given topic."""
-        if topic.is_topic() is False:
-           topic = AgentID(topic.get_name() + '__ntf', topic=True, owner=self)
-        self._subscriptions[topic] = True
-        self._update_watch()
-        return True
+        """Subscribes to the given topic.
+
+        Returns:
+            bool: True if subscribed, including if it already was. False if the gateway is closed or the
+            outgoing queue is full.
+        """
+        topic = self._as_topic(topic)
+        with self._tx:
+            if topic in self._subscriptions and not self._closed.is_set():
+                return True
+            if not self._can_queue():
+                return False
+            self._subscriptions.add(topic)
+            self._queue_watch_list()
+            return True
 
     def unsubscribe(self, topic: AgentID) -> bool:
-        """Unsubscribes from the given topic."""
-        if topic.is_topic() is False:
-           topic = AgentID(topic.get_name() + '__ntf', topic=True, owner=self)
-        if topic in self._subscriptions:
-            self._subscriptions[topic] = False
-            self._update_watch()
+        """Unsubscribes from the given topic.
+
+        Returns:
+            bool: True if unsubscribed, or False if there was no subscription, the gateway is closed
+            or the outgoing queue is full
+        """
+        topic = self._as_topic(topic)
+        with self._tx:
+            if topic not in self._subscriptions or not self._can_queue():
+                return False
+            self._subscriptions.remove(topic)
+            self._queue_watch_list()
             return True
-        return False
+
+    # The directory calls below raise FjageTimeoutError if there is no response in time, AuthFailureError
+    # if the master container denies the request, GatewayClosedError or ConnectionLostError if the gateway
+    # is or gets closed, and ProtocolError if the response makes no sense.
 
     def agents(self, timeout: Optional[int] = None) -> list[AgentID]:
-        """Gets the list of all agents connected to the fjage container"""
-        if timeout is None:
-            timeout = self._directory_timeout
-        json_msg = JSONMessage.createAgents()
-        rsp = self._msg_tx_rx(json_msg, timeout)
-        if rsp is not None and hasattr(rsp, 'agentIDs') and isinstance(rsp.agentIDs, list):
-            return rsp.agentIDs
-        logger.debug("Response to agents() request does not contain agentIDs")
-        return []
+        """Gets the list of all agents visible through the gateway: in the master container,
+        and in any container or gateway connected to it.
+
+        Raises:
+            FjageTimeoutError: if there is no response within the timeout
+        """
+        rsp = self._msg_tx_rx(JSONMessage.createAgents(), timeout)
+        if not isinstance(rsp.agentIDs, list):
+            raise ProtocolError("Response to agents() does not contain agentIDs")
+        return rsp.agentIDs
 
     def services(self, timeout: Optional[int] = None) -> list[str]:
-        """Gets the list of all services provided by agents connected to the fjage container"""
-        if timeout is None:
-            timeout = self._directory_timeout
-        json_msg = JSONMessage.createServices()
-        rsp = self._msg_tx_rx(json_msg, timeout)
-        if rsp is not None and hasattr(rsp, 'services') and isinstance(rsp.services, list):
-            return rsp.services
-        logger.debug("Response to services() request does not contain services")
-        return []
+        """Gets the list of all services visible through the gateway.
+
+        Raises:
+            FjageTimeoutError: if there is no response within the timeout
+        """
+        rsp = self._msg_tx_rx(JSONMessage.createServices(), timeout)
+        if not isinstance(rsp.services, list):
+            raise ProtocolError("Response to services() does not contain services")
+        return rsp.services
+
+    def can_locate_agent(self, agentID: AgentID, timeout: Optional[int] = None) -> bool:
+        """ A python style method name for canLocateAgent() """
+        return self.canLocateAgent(agentID, timeout)
+
+    def canLocateAgent(self, agentID: AgentID, timeout: Optional[int] = None) -> bool:
+        """Checks if an agent is visible through the gateway: in the master container, or in any
+        container or gateway connected to it.
+
+        Raises:
+            FjageTimeoutError: if there is no response within the timeout
+        """
+        if not isinstance(agentID, AgentID):
+            raise ValueError("agentID must be an AgentID")
+        return agentID in self.agents(timeout)
 
     def contains_agent(self, agentID: AgentID, timeout: Optional[int] = None) -> bool:
-        """ A python style method name for containsAgent() """
-        return self.containsAgent(agentID, timeout)
+        """
+        .. deprecated:: 4.0.0
+            Use :py:meth:`~Gateway.can_locate_agent` instead.
+        """
+        warnings.warn("contains_agent() is deprecated, use can_locate_agent()", DeprecationWarning, stacklevel=2)
+        return self.canLocateAgent(agentID, timeout)
 
     def containsAgent(self, agentID: AgentID, timeout: Optional[int] = None) -> bool:
-        """Checks if the given agent is connected to the fjage container"""
-        if timeout is None:
-            timeout = self._directory_timeout
-        json_msg = JSONMessage.createContainsAgent(agentID=agentID)
-        rsp = self._msg_tx_rx(json_msg, timeout)
-        if rsp is not None and hasattr(rsp, 'answer') and isinstance(rsp.answer, bool):
-            return rsp.answer
-        logger.debug("Response to containsAgent() request does not contain answer")
-        return False
+        """
+        .. deprecated:: 4.0.0
+            Use :py:meth:`~Gateway.canLocateAgent` instead.
+        """
+        warnings.warn("containsAgent() is deprecated, use canLocateAgent()", DeprecationWarning, stacklevel=2)
+        return self.canLocateAgent(agentID, timeout)
 
     def agent_for_service(self, service: Union[str, enum.Enum], timeout: Optional[int] = None) -> Optional[AgentID]:
         """ A python style method name for agentForService() """
         return self.agentForService(service, timeout)
 
     def agentForService(self, service: Union[str, enum.Enum], timeout: Optional[int] = None) -> Optional[AgentID]:
-        """Finds an agent that provides the given service."""
-        if timeout is None:
-            timeout = self._directory_timeout
+        """Finds an agent that provides the given service.
+
+        Returns:
+            AgentID or None: an agent, or None if no agent provides the service
+
+        Raises:
+            FjageTimeoutError: if there is no response within the timeout
+        """
         if isinstance(service, enum.Enum):
             service = service.value
-        json_msg = JSONMessage.createAgentForService(service=service)
-        rsp = self._msg_tx_rx(json_msg, timeout)
-        if rsp is not None and hasattr(rsp, 'agentID') and isinstance(rsp.agentID, AgentID):
-            return rsp.agentID
-        logger.debug("Response to agentForService() request does not contain agentID")
-        return None
+        return self._msg_tx_rx(JSONMessage.createAgentForService(service=service), timeout).agentID
 
     def agents_for_service(self, service: Union[str, enum.Enum], timeout: Optional[int] = None) -> list[AgentID]:
         """ A python style method name for agentsForService() """
         return self.agentsForService(service, timeout)
 
     def agentsForService(self, service: Union[str, enum.Enum], timeout: Optional[int] = None) -> list[AgentID]:
-        """Retrieves a list of all agents that provide the given service."""
-        if timeout is None:
-            timeout = self._directory_timeout
+        """Retrieves a list of all agents that provide the given service.
+
+        Raises:
+            FjageTimeoutError: if there is no response within the timeout
+        """
         if isinstance(service, enum.Enum):
             service = service.value
-        json_msg = JSONMessage.createAgentsForService(service=service)
-        rsp = self._msg_tx_rx(json_msg, timeout)
-        if rsp is not None and hasattr(rsp, 'agentIDs') and isinstance(rsp.agentIDs, list):
-            return rsp.agentIDs
-        logger.debug("Response to agentsForService() request does not contain agentIDs")
-        return []
+        agentIDs = self._msg_tx_rx(JSONMessage.createAgentsForService(service=service), timeout).agentIDs
+        if agentIDs is None:
+            return []
+        if not isinstance(agentIDs, list):
+            raise ProtocolError("Response to agentsForService() does not contain a list of agentIDs")
+        return agentIDs
+
+    def drain(self, timeout: int = DEFAULT_DRAIN_TIMEOUT) -> bool:
+        """Waits until the messages queued so far are written. If the gateway is reconnecting, waits for that too.
+
+        Args:
+            timeout : timeout in milliseconds, or BLOCKING. Defaults to 5000. Messages stay queued after a timeout.
+
+        Returns:
+            bool: True if the messages were all written, including by a close() on another thread. False on
+            timeout, or if the gateway is closed. True does not guarantee delivery.
+        """
+        if not isinstance(timeout, int):
+            raise ValueError("timeout must be an integer")
+        with self._tx:
+            if self._closed.is_set():
+                return False
+            last = self._queued
+            # while reconnecting, subscriptions are not in the outbox, but sent on connecting
+            syncs = self._syncs + (not self._online or WATCH_LIST in self._urgent)
+
+            def written():
+                return self._written >= last and self._syncs >= syncs
+
+            self._tx.wait_for(lambda: self._discarded or written(),
+                              None if timeout == self.BLOCKING else timeout / 1000)
+            return written()
 
     def flush(self):
         """Clears the internal message queue."""
@@ -300,20 +405,16 @@ class Gateway:
     def close(self):
         """Closes the gateway and disconnects from the fjage container.
 
-        Pending receive(), request() and directory calls on other threads return None
-        (or their empty default) right away, and so does any later receive(). The
-        gateway cannot be used after it is closed. Calling close() again does nothing.
+        Pending receive(), request(), parameter and directory calls on other threads raise
+        GatewayClosedError right away, and so do later ones. Later calls to send(), drain(), subscribe() and
+        unsubscribe() return False. A pending drain() keeps waiting until its messages are written or
+        discarded. Calling close() again does nothing.
+
+        If connected, this first waits for the queued messages to be written. It gives up if the connection
+        is lost, which includes the container not reading anything for 10 seconds. If not connected, queued
+        messages are discarded. Call drain() first to wait for the connection.
         """
-        if self._closed.is_set():
-            return
-        self._closed.set()
-        self._cancel_pending()
-        if self.is_connected():
-            try:
-                self.connector.send('{"alive": false}')  # signal to container that we're disconnecting
-            except ConnectionError:
-                pass
-        self.connector.disconnect()  # also stops any pending reconnection
+        self._close(GatewayClosedError)
 
     @staticmethod
     def match_filter(filter: Union[Callable, Type[Message], Message, None], msg: Message) -> bool:
@@ -343,23 +444,100 @@ class Gateway:
         else:
             return self._queue.pop_first_matching(lambda m: Gateway.match_filter(filter, m))
 
+    def _as_topic(self, topic: AgentID) -> AgentID:
+        return topic if topic.is_topic() else AgentID(topic.get_name() + '__ntf', topic=True, owner=self)
+
+    def _check_open(self) -> None:
+        if self._closed.is_set():
+            raise GatewayClosedError("Gateway is closed")
+
+    def _close_error(self) -> FjageError:
+        """Error for a call that was in progress when the gateway closed."""
+        return self._close_cause("Connection lost" if self._close_cause is ConnectionLostError else "Gateway closed")
+
+    def _close(self, cause: type[FjageError]) -> None:
+        """Closes the gateway, unless already closed. If online, first waits for the outbox to be written."""
+        with self._tx:
+            if self._closed.is_set():
+                return
+            self._close_cause = cause
+            self._closed.set()
+            if self._online:
+                self._outbox.append(SIGN_OFF)
+            self._tx.notify_all()
+        self._cancel_pending()
+        try:
+            with self._tx:
+                self._tx.wait_for(lambda: not self._online or not self._outbox)
+        finally:
+            with self._tx:
+                self._online = False
+                self._outbox = deque()
+                self._discarded = True
+                self._tx.notify_all()
+            self.connector.disconnect()  # also stops any pending reconnection
+
     def _cancel_pending(self) -> None:
-        """Wakes every pending receive and directory call, which then return None."""
+        """Wakes every pending receive and directory call, which then raise _close_error()."""
         for receiver in self._pending_requests.pop_all():
             receiver.cancel()
         for chan in self._pending_actions.pop_all():
             chan.put(None)
 
-    def _send_receivers(self, msg: Message) -> bool:
-        receiver = self._pending_requests.pop_first(lambda _, r: r.tryput(msg))
-        return receiver is not None
+    def _receive(self, msg_filter: Union[Callable, Type[Message], Message, None], timeout: int) -> Optional[Message]:
+        lid = str(UUID7.generate())
+        receiver = ChannelFilter(msg_filter)
+        with self._rx_lock:
+            msg = self._retrieve_from_queue(msg_filter)
+            if msg is not None:
+                return msg
+            if timeout == self.NON_BLOCKING:
+                self._check_pending(receiver)
+                return None
+            self._pending_requests[lid] = receiver
+        try:
+            return self._wait(receiver, timeout)
+        finally:
+            self._pending_requests.pop(lid, None)
+
+    def _wait(self, receiver: "ChannelFilter", timeout: int) -> Optional[Message]:
+        """Waits for a message on a receiver that is in _pending_requests."""
+        # the gateway may have closed before it was put there
+        self._check_pending(receiver)
+        msg = receiver.get(None if timeout == self.BLOCKING else timeout / 1000)
+        if msg is None:
+            self._check_pending(receiver)
+            logger.warning(f"Receive timeout after {timeout} ms for filter {receiver.msg_filter}")
+        return msg
+
+    def _check_pending(self, receiver: "ChannelFilter") -> None:
+        if self._closed.is_set():
+            raise self._close_error()
+        if receiver.denied:
+            raise AuthFailureError(f"The master container denied {receiver.msg_filter}")
+
+    def _msg_denied(self, msg_id: str) -> None:
+        """Fails the request() calls for a message that the master denied."""
+        while receiver := self._pending_requests.pop_first(lambda _, r: r.is_request and r.msg_filter.msgID == msg_id):
+            receiver.denied = True
+            receiver.cancel()
+
+    def _deliver(self, msg: Message) -> None:
+        # a request() gets its response, even if a receive() has been waiting for longer and also matches it
+        if self._pending_requests.pop_first(lambda _, r: r.is_request and r.tryput(msg)):
+            return
+        with self._rx_lock:
+            if not self._pending_requests.pop_first(lambda _, r: r.tryput(msg)):
+                self._queue.append(msg)  # deque will automatically discard oldest if full
 
     def _msg_rx(self, strings: list) -> None:
         for string in strings:
             logger.debug(f"<<< {string}")
-            if string == '{"alive": true}':
-                self.connector.send('{"alive": true}')  # respond to alive messages to keep connection alive
+            if string == ALIVE:
+                self._reply(ALIVE)  # respond to alive messages to keep connection alive
                 continue
+            if self._closed.is_set():
+                continue  # but keep the connection alive while close() waits
             try:
                 json_msg = JSONMessage(string, owner=self)
                 if hasattr(json_msg, 'id') and json_msg.id in self._pending_actions:
@@ -369,92 +547,167 @@ class Gateway:
 
                 elif (json_msg.action == Actions.SEND.value and hasattr(json_msg, 'message') and isinstance(json_msg.message, Message)):
                     msg = json_msg.message
-                    if msg.recipient == self.aid or msg.recipient in self._subscriptions.keys():
-                        # if not consumed by any of the receivers, then queue it
-                        if not self._send_receivers(msg):
-                            self._queue.append(msg) # deque will automatically discard oldest if full
+                    if msg.recipient == self.aid or msg.recipient in self._subscriptions:
+                        self._deliver(msg)
+                elif json_msg.action == Actions.SHUTDOWN.value:
+                    logger.warning("Closing, as asked by the master container")
+                    self._close(ConnectionLostError)
+                elif json_msg.action is None:
+                    if json_msg.auth is False:
+                        self._msg_denied(json_msg.id)
                 else:
                     rsp = JSONMessage()
                     rsp.id = json_msg.id
                     rsp.inResponseTo = json_msg.action
                     if json_msg.action == Actions.AGENTS.value:
                         rsp.agentIDs = [self.aid]
-                        self._msg_tx(rsp)
+                        rsp.agentTypes = ['fjagepy.Gateway']
+                        self._reply(rsp.to_json())
                     elif json_msg.action == Actions.CONTAINS_AGENT.value:
                         rsp.answer = json_msg.agentID == self.aid
-                        self._msg_tx(rsp)
+                        self._reply(rsp.to_json())
                     elif json_msg.action == Actions.SERVICES.value:
                         rsp.services = []
-                        self._msg_tx(rsp)
+                        self._reply(rsp.to_json())
                     elif json_msg.action == Actions.AGENT_FOR_SERVICE.value:
                         rsp.agentID = None
-                        self._msg_tx(rsp)
+                        self._reply(rsp.to_json())
                     elif json_msg.action == Actions.AGENTS_FOR_SERVICE.value:
                         rsp.agentIDs = []
-                        self._msg_tx(rsp)
+                        self._reply(rsp.to_json())
 
             except Exception as e:
                 logger.warning(f"Failed to parse JSONMessage: {e}")
                 continue
 
-    def _msg_tx(self, json_msg: JSONMessage) -> None:
-        """Sends a JSONMessage to the fjage container.
+    def _can_queue(self) -> bool:
+        """Whether the outbox takes another message. Must be called with _tx held."""
+        if self._closed.is_set():
+            return False
+        if len(self._outbox) >= MAX_OUTBOX_SIZE:
+            logger.warning("Too many messages waiting to be sent")
+            return False
+        return True
 
-        Args:
-            json_msg : message to send
-        """
-        if not isinstance(json_msg, JSONMessage):
-            raise ValueError("json_msg must be a JSONMessage")
+    def _enqueue(self, json_str: str) -> None:
+        """Puts a message in the outbox. Must be called with _tx held."""
+        self._outbox.append(json_str)
+        self._queued += 1
+        self._tx.notify_all()
+
+    def _msg_tx(self, json_msg: JSONMessage) -> bool:
+        """Queues a JSONMessage for the fjage container, and returns False if the gateway is closed or the queue full."""
         json_str = json_msg.to_json()
-        logger.debug(f">>> {json_str}")
-        self.connector.send(json_str)
+        with self._tx:
+            if not self._can_queue():
+                return False
+            self._enqueue(json_str)
+            return True
 
-    def _msg_tx_rx(self, json_msg: JSONMessage, timeout: Optional[int] = None) -> Optional[JSONMessage]:
-        """Sends a JSONMessage and waits for a response.
+    def _reply(self, json_str: str) -> None:
+        """Answers the master container, ahead of the messages in the outbox."""
+        with self._tx:
+            if json_str not in self._urgent and len(self._urgent) < MAX_OUTBOX_SIZE:
+                self._urgent.append(json_str)
+                self._tx.notify_all()
+
+    def _write_loop(self) -> None:
+        """Background thread that writes the queued messages while online, until the gateway is closed."""
+        while True:
+            with self._tx:
+                self._tx.wait_for(lambda: self._closed.is_set() or (self._online and (self._urgent or self._outbox)))
+            with self._write_lock:
+                # going offline takes _write_lock too, so this cannot end up on the next connection
+                with self._tx:
+                    queue = self._urgent or self._outbox
+                    if not self._online or not queue:
+                        if self._closed.is_set():
+                            return
+                        continue
+                    line = queue[0]
+                written = self._write(self._watch_list() if line is WATCH_LIST else line)
+                with self._tx:
+                    if written:
+                        queue.popleft()
+                        if queue is self._outbox:
+                            self._written += 1
+                        elif line is WATCH_LIST:
+                            self._syncs += 1
+                    elif self._closed.is_set() or not self.connector.reconnects():
+                        self._online = False  # give up
+                    self._tx.notify_all()
+            if line is SIGN_OFF:
+                return
+            if not written:
+                if not self.connector.reconnects():
+                    self._close(ConnectionLostError)
+                with self._tx:
+                    self._tx.wait_for(lambda: self._closed.is_set() or not self._online, RETRY_DELAY)
+
+    def _write(self, json_str: str) -> bool:
+        """Writes to the current connection, if any, and returns whether it worked."""
+        logger.debug(f">>> {json_str}")
+        try:
+            self.connector.send(json_str)
+            return True
+        except Exception as e:
+            logger.debug(f"Unable to send: {e}")
+            return False
+
+    def _msg_tx_rx(self, json_msg: JSONMessage, timeout: Optional[int] = None) -> JSONMessage:
+        """Sends a directory query and waits for its response.
 
         Args:
             json_msg : message to send
-            timeout : timeout in milliseconds
+            timeout : timeout in milliseconds. Defaults to the directory timeout.
 
         Returns:
-            JSONMessage or None: response message or None if timeout
+            JSONMessage: response message
         """
-        if not isinstance(json_msg, JSONMessage):
-            raise ValueError("json_msg must be a JSONMessage")
         if timeout is None:
-            timeout = self._timeout
+            timeout = self._directory_timeout
         if not isinstance(timeout, int):
             raise ValueError("timeout must be an integer")
 
+        self._check_open()
         chan = OneShotChannel[JSONMessage]()
         self._pending_actions[json_msg.id] = chan
         try:
-            self._msg_tx(json_msg)
-            # check after registering, since _cancel_pending() may have run in between
-            if self._closed.is_set():
-                return None
-            msg = chan.get(None if timeout == self.BLOCKING else timeout / 1000)
-            if msg is None and not self._closed.is_set():
-                logger.warning(f"Request timeout after {timeout} ms for action {json_msg.action}")
-            return msg
+            queued = self._msg_tx(json_msg)
+            rsp = chan.get(None if timeout == self.BLOCKING else timeout / 1000) if queued else None
         finally:
             self._pending_actions.pop(json_msg.id, None)
+        if rsp is None:
+            if self._closed.is_set():
+                raise self._close_error()
+            raise FjageTimeoutError(f"No response to {json_msg.action} within {timeout} ms" if queued else
+                                    f"Unable to send {json_msg.action}, as the outgoing queue is full")
+        if rsp.auth is False:
+            raise AuthFailureError(f"The master container denied {json_msg.action}")
+        return rsp
 
-    def _update_watch(self):
-        # serialized, since a reconnect may replay the watch list while subscribe() updates it
-        with self._watch_lock:
-            watch = [aid for aid, subscribed in list(self._subscriptions.items()) if subscribed]
-            watch.append(self.aid)
-            json_msg = JSONMessage.createWantsMessagesFor(agentIDs=watch)
-            self._msg_tx(json_msg)
+    def _watch_list(self) -> str:
+        with self._tx:
+            return JSONMessage.createWantsMessagesFor(agentIDs=[*self._subscriptions, self.aid]).to_json()
+
+    def _queue_watch_list(self) -> None:
+        if self._online:  # else it is sent on reconnecting
+            self._enqueue(WATCH_LIST)
 
     def _on_connection(self, connected: bool) -> None:
         if connected:
-            self._update_watch()
-        elif not self._closed.is_set() and not self.connector.reconnects():
-            # the connection is gone for good, so the gateway closes, as close() does
-            self._closed.set()
-            self._cancel_pending()
+            with self._tx:
+                self._online = not self._closed.is_set()
+                # the container starts each connection afresh, and only passes on replies to agents in the watch list
+                self._urgent.appendleft(WATCH_LIST)
+                self._tx.notify_all()
+            return
+        with self._write_lock, self._tx:
+            self._online = False
+            self._urgent.clear()
+            self._tx.notify_all()
+        if not self.connector.reconnects():
+            self._close(ConnectionLostError)  # does nothing if this is due to close()
 
     def isConnected(self) -> bool:
         """ Java style method name for is_connected()
@@ -512,8 +765,10 @@ class OneShotChannel(Generic[T]):
             return val
 
 class ChannelFilter:
-    def __init__(self, msg_filter: Union[Callable, Type[Message], Message, None]):
-        self.channel = OneShotChannel[Message]()
+    def __init__(self, msg_filter: Union[Callable, Type[Message], Message, None], is_request: bool = False):
+        self.is_request = is_request
+        self.denied = False
+        self.channel = OneShotChannel[Optional[Message]]()
         self.msg_filter = msg_filter
 
     def get(self, timeout: Optional[float] = None) -> Optional[Message]:

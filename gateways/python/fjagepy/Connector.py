@@ -37,7 +37,9 @@ class Connector(ABC):
     @abstractmethod
     def send(self, msg: str) -> None:
         """
-        Send a message over the transport.
+        Send a message over the transport, and raise ConnectionError if it cannot be written.
+
+        May block while the other side is not reading, but not forever, since Gateway.close() waits for it.
 
         Args:
             msg: The message object to send (e.g., a JSONMessage or dict).

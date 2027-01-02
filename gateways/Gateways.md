@@ -69,7 +69,7 @@ This error handling contract is new. Gateways adopt it in their next major relea
 | Gateway | Status |
 |---|---|
 | JavaScript | Pending, next major release. |
-| Python | Pending, next major release. |
+| Python | Conforms, from fjagepy 4.0.0. |
 | Java | Pending. Requires changes to `AgentID.request()`/`get()`/`set()` and the `SlaveContainer` directory queries, which agents also use, so it needs a fjåge major release. Also, while a `receive()` is waiting on one thread, a `request()` on another is not sent until it returns, so it can block for longer than its timeout. `close()` discards queued messages without trying to send them, and there is no `drain()`. |
 | C | Pending. |
 | Julia | Pending. |
@@ -343,7 +343,7 @@ If a gateway's agent name collides with an existing agent known to the master, t
 
 - Gateways may offer property access as a shorthand for `get()` and `set()`, with the parameter name as the property name. Indexed parameters are accessed by indexing the AgentID, for example `agent[index].property` and `agent[index].property = value`.
 - Property access is a convenience and may keep returning `null` on timeout or error instead of throwing. Some languages cannot return the agent-reported value from an assignment. Code that needs the error behavior or the reported value must call `get()` or `set()`.
-- Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language. [LanguageMappings.md](LanguageMappings.md) gives the reserved names for each language.
+- Property access must not send a request for names reserved by the language or its tooling. Those names must behave as an ordinary missing attribute in that language. [LanguageMappings.md](LanguageMappings.md), or the documentation of the gateway, gives the reserved names for each language.
 
 ### AgentID without an owner
 

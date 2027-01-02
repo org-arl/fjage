@@ -6,6 +6,7 @@ import org.arl.fjage.Message
 import org.arl.fjage.MessageBehavior
 import org.arl.fjage.RealTimePlatform
 import org.arl.fjage.remote.MasterContainer
+import org.arl.fjage.remote.SlaveContainer
 import org.arl.fjage.shell.EchoScriptEngine
 import org.arl.fjage.shell.ShellAgent
 import org.junit.Test
@@ -24,6 +25,8 @@ class fjagepyTest {
     def platform = new RealTimePlatform()
     def container = new MasterContainer(platform, 5081)
     container.add("shell", new ShellAgent(new EchoScriptEngine()))
+    def slave = new SlaveContainer(platform, "localhost", 5081)
+    slave.add("remote", new Agent())
     platform.start()
     container.add('echo', new EchoServerAgent())
     container.add("S", new ParamServerAgent())
@@ -74,6 +77,7 @@ class fjagepyTest {
       println  "Python >> \n${testResult.trace.trim()}"
     }
     println "-------------------------------------------------------------"
+    slave.shutdown()
     container.shutdown()
     platform.shutdown()
     assertTrue(ret == 0)
