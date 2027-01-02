@@ -8,6 +8,10 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 
 - `Gateway.registerMessage(className, cls)` registers a `Message` subclass under its fully qualified Java class name. Registered classes get that name as their JSON `clazz`, are created when matching messages arrive, and can be used as `receive()` filters.
 - `DeleteFileReq` message class.
+- `Gateway.ready`, a promise that resolves once the first connection succeeds, and rejects if it fails or the gateway is closed first.
+- `Gateway.drain()` waits until all queued messages are written to the transport, for up to 5 seconds by default. It resolves to `false` if they are not.
+- `Gateway.canLocateAgent()` checks whether an agent is visible in the master container or in any container connected to it.
+- Error types `FjageTimeoutError`, `ParameterUnavailableError`, `GatewayClosedError`, `ConnectionFailedError`, `ConnectionLostError`, `ProtocolError` and `AuthFailureError`, which extend `FjageError`. They replace the plain `Error` used before.
 - Built-in message classes (`ParameterReq`, `ParameterRsp`, `PutFileReq`, `GetFileReq`, `GetFileRsp`, `ShellExecReq`) are now real `Message` subclasses with their fields declared and given defaults.
 
 ### Changed
@@ -17,9 +21,39 @@ This file covers the fjage.js JavaScript gateway, published on npm as `fjage`. T
 - An unregistered `Message` subclass is serialized with its JavaScript class name as `clazz` instead of its parent's name.
 - Any message class whose name ends in `Req` defaults to the `REQUEST` performative, including classes registered with `Gateway.registerMessage()`.
 
+- **Breaking:** the gateway closes if its first connection attempt fails, if the connection is lost and `keepAlive` is `false`, or if the master container asks it to shut down. Before, it stayed open but unusable, and reconnected after a shutdown.
+- **Breaking:** pending calls reject when the gateway closes, instead of waiting for their timeout. In Node.js, an unhandled rejection ends the process, so catch it even for calls whose result you ignore. Calls on a closed gateway reject with `GatewayClosedError`, and `send()`, `subscribe()` and `unsubscribe()` return `false`.
+- **Breaking:** `cancelPendingOnDisconnect` makes pending `request()`, parameter and directory calls reject with `ConnectionLostError`. Before, `request()` resolved to `null` and directory calls were not affected. It no longer affects `receive()`.
+- **Breaking:** `receive()` and `request()` resolve to `null` on a timeout, not `undefined`.
+- **Breaking:** `send()` returns `false` and `request()` rejects with a `TypeError` if the message has no recipient. `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if a parameter name is not a non-empty string, and so do `canLocateAgent()` and `containsAgent()` if they do not get an `AgentID`. Use `gw.agent(name)` instead of a name.
+- **Breaking:** `AgentID.set()` rejects with a `TypeError` if a value is `null` or `undefined`. Before, it sent a request that read the parameter and did not change it.
+- **Breaking:** `AgentID.get()` and `AgentID.set()` reject with a `TypeError` if the index is not an integer. Before, they ignored it and used the parameter without an index.
+- `send()` throws a `TypeError`, not a plain `Error`, if its argument is not a `Message`.
+- **Breaking:** byte arrays are decoded as signed values, from -128 to 127. Use `Uint8Array.from(array)` to get values from 0 to 255.
+- Messages and requests sent while the gateway is reconnecting are queued instead of dropped, and messages that are still in the queue when the connection is lost are sent after it reconnects. The queue holds up to 128 messages, also before the first connection.
+- **Breaking:** when the outgoing queue is full, or the master container has not read the last 16 MiB, `send()`, `subscribe()` and `unsubscribe()` return `false`, `request()` resolves to `null`, and parameter and directory calls reject with `FjageTimeoutError`.
+- `close()` gives the master container up to 5 seconds to read messages that are not sent yet over TCP, instead of 0.5 seconds.
+- The gateway waits 1 second before each attempt to reconnect, instead of 5 seconds.
+- Received messages that were not consumed yet are kept when the gateway reconnects.
+- A response goes to the `request()` waiting for it before any pending `receive()` that also matches it.
+- `AgentID.get()` without a parameter name resolves to an empty object if the agent reports no parameters. Before, it rejected.
+- `AgentID.send()` returns the result of `Gateway.send()`.
+- `unsubscribe()` returns `true` if it removed a subscription, and `false` otherwise.
+- **Breaking:** on an `AgentID` without an owner, `send()` returns `false` instead of throwing. `request()`, `get()` and `set()` reject with `TypeError`.
+- Replies to the master container include empty lists, and the type of the gateway agent.
+
+### Fixed
+
+- `receive()` without a filter now gets messages that arrive while it waits.
+- `AgentID.get()` and `AgentID.set()` no longer return the value of another parameter in the response. They reject with `ParameterUnavailableError` if the requested one is missing. A qualified name no longer matches the same name with a different qualifier.
+- A message that cannot be processed, such as one without a recipient, is logged and skipped. Before, it threw an uncaught error, and over TCP nothing after it was processed.
+- `request()`, parameter and directory calls reject with `AuthFailureError` if the master container denies them. Before, `request()` and parameter calls waited for their timeout, and `agentForService()` and `agentsForService()` looked as if no agent provided the service.
+- `containsAgent()` finds agents in other containers connected to the master container.
+
 ### Deprecated
 
 - `MessageClass()`. Use `Gateway.registerMessage()` with a `Message` subclass instead.
+- `containsAgent()`. Use `canLocateAgent()` instead.
 
 ### Removed
 

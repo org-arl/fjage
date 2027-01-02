@@ -1,10 +1,13 @@
-const DEFAULT_RECONNECT_TIME = 5000;       // ms, delay between retries to connect to the server.
+import Connector from './connector.js';
+
+const DEFAULT_RECONNECT_TIME = 1000;       // ms, delay between retries to connect to the server.
+const MAX_BUFFERED = 64*1024;              // data to have in the socket before waiting for it to be written
 
 /**
 * @class
 * @ignore
 */
-class WSConnector {
+class WSConnector extends Connector {
 
   /**
   * Create an WSConnector to connect to a fjage master over WebSockets
@@ -14,9 +17,10 @@ class WSConnector {
   * @param {string} [opts.pathname="/"] - path of the master container to connect to
   * @param {boolean} [opts.keepAlive=true] - try to reconnect if the connection is lost
   * @param {boolean} [opts.debug=false] - debug info to be logged to console?
-  * @param {number} [opts.reconnectTime=5000] - time before reconnection is attempted after an error
+  * @param {number} [opts.reconnectTime=1000] - time before reconnection is attempted after an error
   */
   constructor(opts = {}) {
+    super();
     let host = opts.hostname || 'localhost';
     let port = opts.port || 80;
     this.url = new URL('ws://localhost');
@@ -28,9 +32,7 @@ class WSConnector {
     this.debug = opts.debug || false;      // debug info to be logged to console?
     this._firstConn = true;               // if the Gateway has managed to connect to a server before
     this._connectionState = undefined;    // last reported connection state
-    this._closed = false;
     this._reconnectTimer = null;
-    this.pendingOnOpen = [];              // list of callbacks make as soon as gateway is open
     this.connListeners = [];              // external listeners wanting to listen connection events
     this._websockSetup(this.url);
   }
@@ -39,6 +41,8 @@ class WSConnector {
     if (val && this._closed) return;
     const changed = this._connectionState !== val;
     this._connectionState = val;
+    if (val) this._connected = true;
+    this._holdWrites = val;   // messages from listeners go after those already queued
     // Internal cleanup also runs when the public state has not changed.
     if (this._onConnection) this._onConnection(val);
     if (!changed) return;
@@ -63,7 +67,7 @@ class WSConnector {
       this.sock.onclose = this._onWebsockClose.bind(this);
     } catch (error) {
       if(this.debug) console.log('Connection failed to ', url);
-      return;
+      queueMicrotask(() => this._onWebsockClose());
     }
   }
 
@@ -72,13 +76,13 @@ class WSConnector {
     if(this.debug) console.log('Reconnecting to ', this.sock.url);
     this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null;
-      this.pendingOnOpen = [];
       this._websockSetup(this.sock.url);
     }, this._reconnectTime);
   }
 
   _onWebsockClose() {
     if (this._closed) return;
+    this._onDisconnect();
     this._sendConnEvent(false);
     this._websockReconnect();
   }
@@ -89,8 +93,8 @@ class WSConnector {
     this.sock.onmessage = event => { if (this._onWebsockRx) this._onWebsockRx.call(this,event.data); };
     this._firstConn = false;
     this._sendConnEvent(true);
-    this.pendingOnOpen.forEach(cb => cb());
-    this.pendingOnOpen.length = 0;
+    this._holdWrites = false;
+    this._flush();
   }
 
   toString(){
@@ -99,22 +103,20 @@ class WSConnector {
     return s;
   }
 
-  /**
-  * Write a string to the connector
-  * @param {string} s - string to be written out of the connector to the master
-  */
-  write(s){
-    if (this._closed) return false;
-    if (!this.sock || this.sock.readyState == this.sock.CONNECTING){
-      this.pendingOnOpen.push(() => {
-        this.sock.send(s+'\n');
-      });
-      return true;
-    } else if (this.sock.readyState == this.sock.OPEN) {
-      this.sock.send(s+'\n');
-      return true;
-    }
-    return false;
+  get open() {
+    return !!this.sock && this.sock.readyState == this.sock.OPEN;
+  }
+
+  get ended() {
+    return !this.sock || this.sock.readyState == this.sock.CLOSED;
+  }
+
+  get buffered() {
+    return this.sock && this.sock.bufferedAmount || 0;
+  }
+
+  get busy() {
+    return this.buffered >= MAX_BUFFERED;
   }
 
   /**
@@ -164,22 +166,23 @@ class WSConnector {
   }
 
   /**
-  * Close the connector
+  * Close the connector, after sending what is queued if the connection is open
   */
   close(){
     if (this._closed) return;
     this._closed = true;
     clearTimeout(this._reconnectTimer);
     this._reconnectTimer = null;
-    this.pendingOnOpen.length = 0;
+    this._finish();
     if (this.sock) {
       this.sock.onopen = null;
       this.sock.onerror = null;
       this.sock.onclose = null;
       this.sock.onmessage = null;
-      if (this.sock.readyState == this.sock.OPEN) this.sock.send('{"alive": false}\n');
+      if (this.open) this._sockSend('{"alive": false}');
       this.sock.close();
     }
+    this._flush();
     this._sendConnEvent(false);
   }
 }

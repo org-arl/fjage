@@ -73,7 +73,7 @@ export class JSONMessage {
         const parsed = JSON.parse(jsonString, _decodeBase64);
         if (parsed.message) parsed.message = Message.fromJSON(parsed.message);
         if (parsed.agentID) parsed.agentID = AgentID.fromJSON(parsed.agentID, owner);
-        if (parsed.agentIDs) parsed.agentIDs = parsed.agentIDs.map(id => AgentID.fromJSON(id, owner));
+        if (Array.isArray(parsed.agentIDs)) parsed.agentIDs = parsed.agentIDs.map(id => AgentID.fromJSON(id, owner));
         Object.assign(this, parsed);
       } catch (e) {
         throw new Error('Invalid JSON string: ' + e.message, { cause: e });
@@ -90,9 +90,10 @@ export class JSONMessage {
   */
   static createSend(msg, relay=false){
     if (!(msg instanceof Message)) {
-      throw new Error('Invalid message type');
+      throw new TypeError('Invalid message type');
     }
     const jsonMsg = new JSONMessage();
+    if (msg.msgID) jsonMsg.id = msg.msgID; // the master container uses this id to report that it denied the message
     jsonMsg.action = Actions.SEND;
     jsonMsg.relay = relay;
     jsonMsg.message = msg;
@@ -141,6 +142,9 @@ export class JSONMessage {
   /**
   * Creates a JSONMessage object to check if an agent is contained
   *
+  * Only the master container may send this request. To check whether an agent is visible
+  * from a gateway, use `Gateway.canLocateAgent()`.
+  *
   * @param {AgentID} agentID - AgentID of the agent to check
   * @returns {JSONMessage} - JSONMessage object with request to check if the agent is contained
   */
@@ -163,7 +167,7 @@ export class JSONMessage {
   */
   static createAgentForService(service) {
     if (typeof service !== 'string' || service.length === 0) {
-      throw new Error('service must be a non-empty string');
+      throw new TypeError('service must be a non-empty string');
     }
     const jsonMsg = new JSONMessage();
     jsonMsg.action = Actions.AGENT_FOR_SERVICE;
@@ -180,7 +184,7 @@ export class JSONMessage {
   */
   static createAgentsForService(service) {
     if (typeof service !== 'string' || service.length === 0) {
-      throw new Error('service must be a non-empty string');
+      throw new TypeError('service must be a non-empty string');
     }
     const jsonMsg = new JSONMessage();
     jsonMsg.action = Actions.AGENTS_FOR_SERVICE;
@@ -206,15 +210,10 @@ export class JSONMessage {
     if (this.action) jsonObj.action = this.action;
     if (this.inResponseTo) jsonObj.inResponseTo = this.inResponseTo;
     if (this.agentID) jsonObj.agentID = this.agentID.toJSON();
-    if (this.agentIDs) {
-      jsonObj.agentIDs = this.agentIDs.map(id => id.toJSON());
-      if (jsonObj.agentIDs.length === 0) delete jsonObj.agentIDs; // remove empty array
-    }
+    if (this.agentIDs) jsonObj.agentIDs = this.agentIDs.map(id => id.toJSON());
+    if (this.agentTypes) jsonObj.agentTypes = this.agentTypes;
     if (this.service) jsonObj.service = this.service;
-    if (this.services) {
-      jsonObj.services = this.services;
-      if (jsonObj.services.length === 0) delete jsonObj.services; // remove empty array
-    }
+    if (this.services) jsonObj.services = this.services;
     if (this.answer != undefined) jsonObj.answer = this.answer;
     if (this.message) jsonObj.message = this.message;
     if (this.relay) jsonObj.relay = this.relay;
@@ -308,9 +307,9 @@ function _b64toArray(base64, dtype, littleEndian=true) {
   let rv = [];
   let view = new DataView(bytes.buffer);
   switch (dtype) {
-    case '[B': // byte array
+    case '[B': // signed byte array
     for (i = 0; i < len; i++)
-      rv.push(view.getUint8(i));
+      rv.push(view.getInt8(i));
     break;
     case '[S': // short array
     for (i = 0; i < len; i+=2)

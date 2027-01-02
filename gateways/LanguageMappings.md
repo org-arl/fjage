@@ -18,14 +18,6 @@ This file is guidance for implementing [Gateways.md](Gateways.md) in each langua
 - `AgentID` gains explicit `get()` and `set()` methods that implement the contract. `__getattr__` and `__setattr__` call them but keep their current behavior of returning `None` on timeout or error.
 - Attribute names starting with `_` raise `AttributeError` without sending a request. This covers dunder methods and IPython/Jupyter display hooks such as `_repr_html_`, so that `hasattr()` and `getattr()` with a default keep working.
 
-## JavaScript
-
-- `receive()` and `request()` resolve to `null` on timeout, not `undefined`.
-- Error types are subclasses of `Error` with `name` set to the error type.
-- Invalid arguments throw `TypeError`.
-- `Gateway` exposes a `ready` promise for the first connection.
-- On the `AgentID` proxy, symbol keys and `then` read as `undefined` without sending a request, so that awaiting an AgentID resolves to the AgentID.
-
 ## Julia
 
 - `null` is `nothing`.

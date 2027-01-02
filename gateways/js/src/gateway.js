@@ -6,10 +6,12 @@ import { _guid, UUID7 } from './utils.js';
 import TCPConnector from './tcpconnector.js';
 import WSConnector from './wsconnector.js';
 import { JSONMessage, Actions } from './jsonmessage.js';
+import { FjageTimeoutError, GatewayClosedError, ConnectionFailedError, ConnectionLostError, ProtocolError, AuthFailureError } from './errors.js';
 
 const DEFAULT_QUEUE_SIZE = 128;              // max number of old unreceived messages to store
 const DEFAULT_REQUEST_TIMEOUT = 1000;        // default timeout for request() in milliseconds
 const DEFAULT_DIRECTORY_TIMEOUT = 6000;      // default timeout for directory queries in milliseconds
+const DEFAULT_DRAIN_TIMEOUT = 5000;          // default timeout for drain() in milliseconds
 
 const GATEWAY_DEFAULTS = {
   'timeout': DEFAULT_REQUEST_TIMEOUT,
@@ -61,8 +63,15 @@ export function init(){
 * exists to the same master. Applications that want a shared connection should construct
 * one gateway and reuse it, rather than constructing a second one.
 *
+* The gateway makes a single attempt to connect to the master container, and closes if it fails.
+* After the first connection, it reconnects whenever the connection is lost, unless `keepAlive` is false.
+* Messages sent while there is no connection are queued. At most 128 can wait, and more are refused.
+* When the gateway closes for any reason, all pending operations reject, except drain().
+*
 * @class
 * @property {AgentID} aid - agent id of the gateway
+* @property {Promise<void>} ready - resolves once the first connection succeeds, rejects with ConnectionFailedError if it
+* fails, or with GatewayClosedError if the gateway is closed before that
 * @property {boolean} connected - true if the gateway is connected to the master container
 * @property {boolean} debug - true if debug messages should be logged to the console
 *
@@ -75,7 +84,8 @@ export function init(){
 * @param {number} [opts.queueSize=128]      - size of the _queue of received messages that haven't been consumed yet
 * @param {number} [opts.timeout=1000]        - default timeout for request() in ms
 * @param {number} [opts.directoryTimeout=6000] - default timeout for directory queries in ms
-* @param {boolean} [opts.cancelPendingOnDisconnect=false] - cancel pending requests on disconnects
+* @param {boolean} [opts.cancelPendingOnDisconnect=false] - reject pending request(), parameter and directory
+* operations with ConnectionLostError as soon as the connection is lost, instead of waiting for their timeout
 */
 export class Gateway {
 
@@ -105,12 +115,19 @@ export class Gateway {
     this._keepAlive = opts.keepAlive;     // reconnect if connection gets closed/errored
     this._queueSize = opts.queueSize;     // size of _queue
     this._cancelPendingOnDisconnect = opts.cancelPendingOnDisconnect; // cancel pending requests on disconnect
-    this._pending_actions = {};            // msgid to callback mapping for pending actions
+    this._pending_actions = {};            // msgid to pending response mapping for requests to the master
     this._subscriptions = {};              // map for all topics that are subscribed
-    this._pending_receives = {};           // uuid to callbacks mapping for pending receives
+    this._pending_receives = {};           // uuid to pending message mapping for receive() and request()
     this._eventListeners = {};             // external listeners wanting to listen internal events
     this._queue = [];                      // incoming message _queue
     this.connected = false;               // connection status
+    this._everConnected = false;          // has the first connection succeeded?
+    this._closed = false;                 // closed gateways cannot be used again
+    this.ready = new Promise((resolve, reject) => {
+      this._resolveReady = resolve;
+      this._rejectReady = reject;
+    });
+    this.ready.catch(() => {});           // applications do not have to use `ready`
     this.debug = false;                   // debug info to be logged to console?
     this.aid = new AgentID('gateway-'+_guid(4));         // gateway agent name
     this.connector = this._createConnector(url);
@@ -137,25 +154,81 @@ export class Gateway {
   }
 
   /**
-  * Sends a message to the first matching receiver, or null to all receivers.
+  * Adds a pending operation, which settles once with resolve(), reject() or on timeout.
   *
   * @private
-  * @param {Message|null} msg
-  * @returns {boolean} - true if the message was consumed by any listener
+  * @param {Object} pending - map to add the operation to
+  * @param {string} id - key for the operation
+  * @param {number} timeout - timeout in milliseconds, negative to wait forever
+  * @param {function} onTimeout - called with the operation on timeout, must settle it
+  * @param {Object} [props] - additional properties of the operation
+  * @returns {Promise<any>}
+  */
+  _addPending(pending, id, timeout, onTimeout, props = {}) {
+    return new Promise((resolve, reject) => {
+      let timer;
+      const settle = fn => value => {
+        clearTimeout(timer);
+        delete pending[id];
+        fn(value);
+      };
+      const op = { ...props, resolve: settle(resolve), reject: settle(reject) };
+      pending[id] = op;
+      if (timeout >= 0) timer = setTimeout(() => onTimeout(op), timeout);
+    });
+  }
+
+  /**
+  * Gives a message to the first pending receiver that matches it. Pending request() calls come
+  * first, so that a receive() with a broad filter does not take their responses.
+  *
+  * @private
+  * @param {Message} msg
+  * @returns {boolean} - true if the message was consumed by any receiver
   */
   _sendReceivers(msg) {
-    let consumed = false;
-    for (var lid in this._pending_receives){
+    const receivers = Object.values(this._pending_receives);
+    const ordered = [...receivers.filter(r => r.isRequest), ...receivers.filter(r => !r.isRequest)];
+    const receiver = ordered.find(r => {
       try {
-        if (this._pending_receives[lid] && this._pending_receives[lid](msg)) {
-          consumed = true;
-          if (msg !== null) break;
-        }
+        return this._matchMessage(r.filter, msg);
       } catch (error) {
-        console.warn('Error in listener : ' + error);
+        console.warn('Error in filter : ' + error);
+        return false;
       }
-    }
-    return consumed;
+    });
+    if (receiver) receiver.resolve(msg);
+    return !!receiver;
+  }
+
+  /**
+  * Rejects the operations waiting for a response: request(), parameter and directory operations.
+  * @private
+  * @param {Error} error
+  */
+  _rejectRequests(error) {
+    Object.values(this._pending_actions).forEach(op => op.reject(error));
+    Object.values(this._pending_receives).filter(op => op.isRequest).forEach(op => op.reject(error));
+  }
+
+  /**
+  * Closes the gateway for good.
+  * @private
+  * @param {Error} error - cause, with which all pending operations reject
+  */
+  _close(error) {
+    if (this._closed) return;
+    this._closed = true;
+    this._queue.length = 0;
+    this._rejectReady(error);
+    this._rejectRequests(error);
+    Object.values(this._pending_receives).forEach(op => op.reject(error));
+    this.connector.close();
+  }
+
+  /** @private */
+  _checkOpen() {
+    if (this._closed) throw new GatewayClosedError('Gateway is closed');
   }
 
   /**
@@ -164,28 +237,37 @@ export class Gateway {
   * @returns {void}
   */
   _onMsgRx(data) {
-    var jsonMsg;
+    if (this._closed) return;   // rest of the data that came with a shutdown
+    try {
+      this._processMsg(data);
+    } catch (error) {
+      console.warn('Failed to process message : ' + data, error);
+    }
+  }
+
+  /**
+  * @private
+  * @param {string} data - stringfied JSON data received from the master container to be processed
+  * @returns {void}
+  */
+  _processMsg(data) {
     if (this.debug) console.log('< '+data);
     this._sendEvent('rx', data);
     // handle alive messages from master container
     if (data.trim() == '{"alive": true}') {
-      this.connector.write('{"alive": true}');
+      this.connector.write('{"alive": true}', { keep: false });
       return;
     }
-    try {
-      jsonMsg = new JSONMessage(data, this);
-    }catch(e){
-      return;
-    }
+    const jsonMsg = new JSONMessage(data, this);
     this._sendEvent('rxp', jsonMsg);
     if (jsonMsg.id && jsonMsg.id in this._pending_actions) {
       // response to a pending request to master
-      this._pending_actions[jsonMsg.id](jsonMsg);
-      delete this._pending_actions[jsonMsg.id];
+      this._pending_actions[jsonMsg.id].resolve(jsonMsg);
     } else if (jsonMsg.action == Actions.SEND) {
       // incoming message from master
       const msg = jsonMsg.message;
       if (!msg) return;
+      if (!msg.recipient) throw new Error('Message has no recipient');
       this._sendEvent('rxmsg', msg);
       if ((msg.recipient.toJSON() == this.aid.toJSON())|| this._subscriptions[msg.recipient.toJSON()]) {
         // send to any "message" listeners
@@ -196,6 +278,12 @@ export class Gateway {
           this._queue.push(msg);
         }
       }
+    } else if (!jsonMsg.action && jsonMsg.auth === false) {
+      // master denied a message, which has the same id as the JSONMessage that carried it
+      Object.values(this._pending_receives).filter(op => op.isRequest && op.filter.msgID === jsonMsg.id)
+        .forEach(op => op.reject(new AuthFailureError('Master container denied the message')));
+    } else if (jsonMsg.action == Actions.SHUTDOWN) {
+      this._close(new ConnectionLostError('Master container asked the gateway to shut down'));
     } else {
       // respond to standard requests that every gateway must
       let rsp = new JSONMessage();
@@ -204,16 +292,16 @@ export class Gateway {
       switch (jsonMsg.action) {
         case 'agents':
         rsp.agentIDs = [this.aid];
+        rsp.agentTypes = ['Gateway'];
         break;
         case 'containsAgent':
-        rsp.answer = (jsonMsg.agentID.toJSON() == this.aid.toJSON());
+        rsp.answer = !!jsonMsg.agentID && jsonMsg.agentID.toJSON() == this.aid.toJSON();
         break;
         case 'services':
         rsp.services = [];
         break;
         case 'agentForService':
-        rsp.agentID = '';
-        break;
+        break;    // no agent
         case 'agentsForService':
         rsp.agentIDs = [];
         break;
@@ -229,13 +317,15 @@ export class Gateway {
   * fjage level actions that do not require a response, such as alive, wantMessages, etc.
   * @private
   * @param {JSONMessage} msg - JSONMessage to be sent to the master container
-  * @returns {boolean} - true if the message was sent successfully
+  * @param {Object} [opts] - options for the connector's write()
+  * @returns {boolean} - true if the message was queued, false if it was dropped or the queue is full
   */
-  _msgTx(msg) {
+  _msgTx(msg, opts = {}) {
+    if (this.connector.full && !opts.first) return false;
     const s = msg.toJSON();
     if(this.debug) console.log('> '+s);
     this._sendEvent('tx', s);
-    return this.connector.write(s);
+    return this.connector.write(s, opts);
   }
 
   /**
@@ -244,30 +334,19 @@ export class Gateway {
   * @private
   * @param {JSONMessage} rq - JSONMessage to be sent to the master container
   * @param {number} [timeout=opts.timeout] - timeout in milliseconds for the response
-  * @returns {Promise<JSONMessage|null>} - a promise which returns the response from the master container
+  * @returns {Promise<JSONMessage>} - a promise which returns the response from the master container
   */
-  _msgTxRx(rq, timeout = this._timeout) {
+  async _msgTxRx(rq, timeout = this._timeout) {
+    this._checkOpen();
     rq.id = UUID7.generate().toString();
-    return new Promise(resolve => {
-      let timer;
-      if (timeout >= 0){
-        timer = setTimeout(() => {
-          delete this._pending_actions[rq.id];
-          if (this.debug) console.log('Receive Timeout : ' + JSON.stringify(rq));
-          resolve(null);
-        }, timeout);
-      }
-      this._pending_actions[rq.id] = rsp => {
-        if (timer) clearTimeout(timer);
-        resolve(rsp);
-      };
-      if (!this._msgTx.call(this,rq)) {
-        if(timer) clearTimeout(timer);
-        delete this._pending_actions[rq.id];
-        if (this.debug) console.log('Transmit Failure : ' +  JSON.stringify(rq));
-        resolve(null);
-      }
+    const pending = this._addPending(this._pending_actions, rq.id, timeout, op => {
+      if (this.debug) console.log('Receive Timeout : ' + JSON.stringify(rq));
+      op.reject(new FjageTimeoutError(`No response to ${rq.action} within ${timeout} ms`));
     });
+    if (!this._msgTx(rq)) this._pending_actions[rq.id]?.reject(new FjageTimeoutError(`${rq.action} not sent: outgoing queue is full`));
+    const rsp = await pending;
+    if (rsp.auth === false) throw new AuthFailureError(`Master container denied the request for ${rq.action}`);
+    return rsp;
   }
 
   /**
@@ -295,15 +374,18 @@ export class Gateway {
     } else return null;
     conn.setReadCallback(this._onMsgRx.bind(this));
     conn.setConnectionCallback(state => {
+      const wasConnected = this.connected;
       this.connected = !!state;
-      if (state == true){
-        this.flush();
-        this._update_watch();
-      } else{
-        if (this._cancelPendingOnDisconnect) {
-          this._sendReceivers(null);
-          this.flush();
-        }
+      if (state) {
+        this._everConnected = true;
+        this._update_watch(true);
+        this._resolveReady();
+      } else if (!this._everConnected) {
+        this._close(new ConnectionFailedError(`Unable to connect to ${conn.url}`));
+      } else if (!this._keepAlive) {
+        this._close(new ConnectionLostError(`Connection to ${conn.url} was lost`));
+      } else if (wasConnected && this._cancelPendingOnDisconnect) {
+        this._rejectRequests(new ConnectionLostError(`Connection to ${conn.url} was lost`));
       }
     });
     conn.addConnectionListener(state => this._sendEvent('conn', state));
@@ -329,11 +411,12 @@ export class Gateway {
   /**
   * Matches a message with a filter.
   * @private
-  * @param {string|Object|function} filter - filter to be matched
+  * @param {string|Object|function} filter - filter to be matched, matches every message if empty
   * @param {Message} msg - message to be matched to the filter
   * @returns {boolean} - true if the message matches the filter
   */
   _matchMessage(filter, msg){
+    if (!filter) return true;
     if (typeof filter == 'string' || filter instanceof String) {
       return 'inReplyTo' in msg && msg.inReplyTo == filter;
     } else if (Object.prototype.hasOwnProperty.call(filter, 'msgID')) {
@@ -357,18 +440,22 @@ export class Gateway {
   */
   _getMessageFromQueue(filter) {
     if (!this._queue.length) return;
-    if (!filter) return this._queue.shift();
     let matchedMsg = this._queue.find( msg => this._matchMessage(filter, msg));
     if (matchedMsg) this._queue.splice(this._queue.indexOf(matchedMsg), 1);
     return matchedMsg;
   }
 
-  /** @private */
-  _update_watch() {
+  /**
+  * Tells the master container which messages this gateway wants.
+  * @private
+  * @param {boolean} [first=false] - send this before any queued messages
+  */
+  _update_watch(first=false) {
+    if (!this.connected) return;    // sent whenever a connection opens
     let watch = Object.keys(this._subscriptions);
     watch.push(this.aid.toJSON());
     const jsonMsg = JSONMessage.createWantsMessagesFor(watch.map(id => AgentID.fromJSON(id)));
-    this._msgTx(jsonMsg);
+    this._msgTx(jsonMsg, { keep: false, first });
   }
 
   /**
@@ -476,10 +563,14 @@ export class Gateway {
   * Subscribes the gateway to receive all messages sent to the given topic.
   *
   * @param {AgentID} topic - the topic to subscribe to
-  * @returns {boolean} - true if the subscription is successful, false otherwise
+  * @returns {boolean} - true if subscribed, including if it already was, false if the gateway is closed
+  * or the outgoing queue is full
   */
   subscribe(topic) {
+    if (this._closed) return false;
     if (!topic.isTopic()) topic = new AgentID(topic.getName() + '__ntf', true, this);
+    if (this._subscriptions[topic.toJSON()]) return true;
+    if (this.connector.full) return false;
     this._subscriptions[topic.toJSON()] = true;
     this._update_watch();
     return true;
@@ -489,50 +580,69 @@ export class Gateway {
   * Unsubscribes the gateway from a given topic.
   *
   * @param {AgentID} topic - the topic to unsubscribe
-  * @returns {void}
+  * @returns {boolean} - true if unsubscribed, false if there was no subscription, the gateway is closed
+  * or the outgoing queue is full
   */
   unsubscribe(topic) {
+    if (this._closed || this.connector.full) return false;
     if (!topic.isTopic()) topic = new AgentID(topic.getName() + '__ntf', true, this);
+    if (!this._subscriptions[topic.toJSON()]) return false;
     delete this._subscriptions[topic.toJSON()];
     this._update_watch();
+    return true;
   }
 
   /**
-  * Gets a list of all agents in the container.
+  * Gets a list of all agents visible through the gateway. This and the other directory queries
+  * reject with FjageTimeoutError if there is no response within the timeout, and with AuthFailureError if the
+  * master container denies them.
+  *
   * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
   * @returns {Promise<AgentID[]>} - a promise which returns an array of all agent ids when resolved
   */
   async agents(timeout=this._directoryTimeout) {
     let jsonMsg = JSONMessage.createAgents();
     let rsp = await this._msgTxRx(jsonMsg, timeout);
-    if (!rsp || !Array.isArray(rsp.agentIDs)) throw new Error('Unable to get agents');
+    if (!Array.isArray(rsp.agentIDs)) throw new ProtocolError('Response has no list of agents');
     return rsp.agentIDs;
   }
 
   /**
-  * Gets a list of all services in the container.
+  * Gets a list of all services visible through the gateway.
+  *
   * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
   * @returns {Promise<string[]>} - a promise which returns an array of all service names when resolved
   */
   async services(timeout=this._directoryTimeout) {
     let jsonMsg = JSONMessage.createServices();
     let rsp = await this._msgTxRx(jsonMsg, timeout);
-    if (!rsp || !Array.isArray(rsp.services)) throw new Error('Unable to get services');
+    if (!Array.isArray(rsp.services)) throw new ProtocolError('Response has no list of services');
     return rsp.services;
   }
 
   /**
-  * Check if an agent with a given name exists in the container.
+  * Checks if an agent is visible through the gateway: in the master container, or in any
+  * container or gateway connected to it.
   *
-  * @param {AgentID|string} agentID - the agent id to check
+  * @param {AgentID} agentID - the agent id to check
   * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
-  * @returns {Promise<boolean>} - a promise which returns true if the agent exists when resolved
+  * @returns {Promise<boolean>} - a promise which returns true if the agent is visible when resolved
+  */
+  async canLocateAgent(agentID, timeout=this._directoryTimeout) {
+    if (!(agentID instanceof AgentID)) throw new TypeError('agentID must be an AgentID');
+    const agents = await this.agents(timeout);
+    return agents.some(aid => aid.toJSON() === agentID.toJSON());
+  }
+
+  /**
+  * @deprecated since version 3.0.0. Use `canLocateAgent()` instead.
+  *
+  * @param {AgentID} agentID - the agent id to check
+  * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
+  * @returns {Promise<boolean>} - a promise which returns true if the agent is visible when resolved
   */
   async containsAgent(agentID, timeout=this._directoryTimeout) {
-    let jsonMsg = JSONMessage.createContainsAgent(agentID instanceof AgentID ? agentID : new AgentID(agentID));
-    let rsp = await this._msgTxRx(jsonMsg, timeout);
-    if (!rsp) throw new Error('Unable to check if agent exists');
-    return !!rsp.answer;
+    return this.canLocateAgent(agentID, timeout);
   }
 
   /**
@@ -541,12 +651,11 @@ export class Gateway {
   *
   * @param {string} service - the named service of interest
   * @param {number} [timeout=opts.directoryTimeout] - timeout in milliseconds
-  * @returns {Promise<?AgentID>} - a promise which returns an agent id for an agent that provides the service when resolved
+  * @returns {Promise<?AgentID>} - a promise which returns an agent id for an agent that provides the service when resolved, null if there is none
   */
   async agentForService(service, timeout=this._directoryTimeout) {
     let jsonMsg = JSONMessage.createAgentForService(service);
     let rsp = await this._msgTxRx(jsonMsg, timeout);
-    if (!rsp) throw new Error('Unable to get agent for service');
     return rsp.agentID;
   }
 
@@ -560,18 +669,23 @@ export class Gateway {
   async agentsForService(service, timeout=this._directoryTimeout) {
     let jsonMsg = JSONMessage.createAgentsForService(service);
     let rsp = await this._msgTxRx(jsonMsg, timeout);
-    if (!rsp) throw new Error('Unable to get agents for service');
-    return rsp.agentIDs || [];
+    const agentIDs = rsp.agentIDs ?? [];
+    if (!Array.isArray(agentIDs)) throw new ProtocolError('Response has no list of agents');
+    return agentIDs;
   }
 
   /**
   * Sends a message to the recipient indicated in the message. The recipient
-  * may be an agent or a topic.
+  * may be an agent or a topic. The message is queued, and this method does not wait for it to be sent. Use drain() for that.
   *
   * @param {Message} msg - message to be sent
-  * @returns {boolean} - if sending was successful
+  * @returns {boolean} - true if the message was queued, false if the gateway is closed, the outgoing
+  * queue is full or the message has no recipient
   */
   send(msg) {
+    if (this._closed) return false;
+    if (!(msg instanceof Message)) throw new TypeError('Only a Message can be sent');
+    if (!msg.recipient || this.connector.full) return false;
     msg.sender = this.aid;
     this._sendEvent('txmsg', msg);
     const jsonMsg = JSONMessage.createSend(msg, true);
@@ -579,7 +693,21 @@ export class Gateway {
   }
 
   /**
-  * Flush the Gateway _queue for all pending messages. This drops all the pending messages.
+  * Waits for the messages that are queued now to be written to the transport. If there is no connection, this includes
+  * waiting for it and for the subscriptions to be sent, even if no messages are queued. Messages that are not written in
+  * time stay in the queue. If the gateway closes meanwhile, this keeps waiting for close() to send them.
+  *
+  * @param {number} [timeout=5000] - timeout in milliseconds
+  * @returns {Promise<boolean>} - a promise which resolves to true if all messages were written, and false on timeout,
+  * if the gateway is already closed, or if messages were discarded or lost with the connection
+  */
+  async drain(timeout=DEFAULT_DRAIN_TIMEOUT) {
+    if (this._closed) return false;
+    return this.connector.drain(timeout);
+  }
+
+  /**
+  * Discards all received messages that were not consumed yet.
   * @returns {void}
   *
   */
@@ -589,67 +717,65 @@ export class Gateway {
 
   /**
   * Sends a request and waits for a response. This method returns a {Promise} which resolves when a response
-  * is received or if no response is received after the timeout.
+  * is received or if no response is received after the timeout. It rejects if the gateway is closed, or closes
+  * while waiting, and with AuthFailureError if the master container denies the request.
   *
   * @param {Message} msg - message to send
   * @param {number} [timeout=opts.timeout] - timeout in milliseconds
-  * @returns {Promise<Message|void>} - a promise which resolves with the received response message, null on timeout
+  * @returns {Promise<Message|null>} - a promise which resolves with the received response message, null on timeout
+  * or if the outgoing queue is full
   */
   async request(msg, timeout=this._timeout) {
-    this.send(msg);
-    return this.receive(msg, timeout);
+    this._checkOpen();
+    if (!msg.recipient) throw new TypeError('Message has no recipient');
+    if (!this.send(msg)) {
+      this._checkOpen();    // a listener may have closed the gateway
+      return null;
+    }
+    return this._receive(msg, timeout, true);
   }
 
   /**
   * Returns a response message received by the gateway. This method returns a {Promise} which resolves when
-  * a response is received or if no response is received after the timeout.
+  * a response is received or if no response is received after the timeout. It rejects if the gateway is closed, or
+  * closes while waiting.
   *
-  * @param {Function|Message} filter - original message to which a response is expected, or a message constructor for the type
-  * of message to match, or a closure to use to match against the message
+  * @param {Function|Message|string} [filter] - original message to which a response is expected, or a message constructor for the type
+  * of message to match, or a closure to use to match against the message. Matches any message if not specified
   * @param {number} [timeout=0] - timeout in milliseconds
-  * @returns {Promise<Message|void>} - received response message, null on timeout
+  * @returns {Promise<Message|null>} - received response message, null on timeout
   */
   async receive(filter, timeout=0) {
-    return new Promise(resolve => {
-      let msg = this._getMessageFromQueue.call(this,filter);
-      if (msg) {
-        resolve(msg);
-        return;
-      }
-      if (timeout == 0) {
-        if (this.debug) console.log('Receive Timeout : ' + filter);
-        resolve();
-        return;
-      }
-      let lid = UUID7.generate().toString();
-      let timer;
-      if (timeout > 0){
-        timer = setTimeout(() => {
-          this._pending_receives[lid] && delete this._pending_receives[lid];
-          if (this.debug) console.log('Receive Timeout : ' + filter);
-          resolve();
-        }, timeout);
-      }
-      // listener for each pending receive
-      this._pending_receives[lid] = msg => {
-        // skip if the message does not match the filter
-        if (msg && !this._matchMessage(filter, msg)) return false;
-        if(timer) clearTimeout(timer);
-        // if the message matches the filter or is null, delete listener clear timer and resolve
-        this._pending_receives[lid] && delete this._pending_receives[lid];
-        resolve(msg);
-        return true;
-      };
-    });
+    return this._receive(filter, timeout);
   }
 
   /**
-  * Closes the gateway and stops reconnection. Queued writes are discarded if the
-  * connection is not yet open. The gateway may no longer be used after this call.
+  * @private
+  * @param {Function|Message|string} filter
+  * @param {number} timeout
+  * @param {boolean} [isRequest=false] - is this waiting for the response to a request()?
+  * @returns {Promise<Message|null>}
+  */
+  async _receive(filter, timeout, isRequest=false) {
+    this._checkOpen();
+    const msg = this._getMessageFromQueue(filter);
+    if (msg) return msg;
+    if (timeout == 0) return null;
+    this._checkOpen();    // the filter may have closed the gateway
+    return this._addPending(this._pending_receives, UUID7.generate().toString(), timeout, op => {
+      if (this.debug) console.log('Receive Timeout : ' + filter);
+      op.resolve(null);
+    }, { filter, isRequest });
+  }
+
+  /**
+  * Closes the gateway and stops reconnection. If the gateway is connected, messages that are queued are sent first, as
+  * far as possible. Otherwise they are discarded. Use drain() before this to make sure that they are sent. Pending
+  * operations reject with GatewayClosedError, except drain() which waits for the messages to be sent. The gateway may no longer be used after this call.
   * @returns {void}
   */
   close() {
-    this.connector.close();
+    this._close(new GatewayClosedError('Gateway was closed'));
   }
 
 }

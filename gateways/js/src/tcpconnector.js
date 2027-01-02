@@ -1,7 +1,10 @@
+import Connector from './connector.js';
+
 const SOCKET_OPEN = 'open';
 const SOCKET_OPENING = 'opening';
-const DEFAULT_RECONNECT_TIME = 5000;       // ms, delay between retries to connect to the server.
+const DEFAULT_RECONNECT_TIME = 1000;       // ms, delay between retries to connect to the server.
 const CLOSE_TIMEOUT = 500;                 // ms, time for the server to close its side after we sign off.
+const CLOSE_BACKLOG_TIMEOUT = 5000;        // ms, same, if the server has not read everything yet.
 
 var createConnection;
 
@@ -9,7 +12,7 @@ var createConnection;
 * @class
 * @ignore
 */
-class TCPConnector {
+class TCPConnector extends Connector {
 
   /**
   * Create an TCPConnector to connect to a fjage master over TCP
@@ -18,9 +21,10 @@ class TCPConnector {
   * @param {number} [opts.port=1100] - port number of the master container to connect to
   * @param {boolean} [opts.keepAlive=true] - try to reconnect if the connection is lost
   * @param {boolean} [opts.debug=false] - debug info to be logged to console?
-  * @param {number} [opts.reconnectTime=5000] - time before reconnection is attempted after an error
+  * @param {number} [opts.reconnectTime=1000] - time before reconnection is attempted after an error
   */
   constructor(opts = {}) {
+    super();
     let host = opts.hostname || 'localhost';
     let port = opts.port || 1100;
     this._keepAlive = opts.keepAlive;
@@ -31,9 +35,7 @@ class TCPConnector {
     this._buf = '';
     this._firstConn = true;               // if the Gateway has managed to connect to a server before
     this._connectionState = undefined;    // last reported connection state
-    this._closed = false;
     this._reconnectTimer = null;
-    this.pendingOnOpen = [];              // list of callbacks make as soon as gateway is open
     this.connListeners = [];              // external listeners wanting to listen connection events
     this.debug = false;
     this._sockInit(host, port);
@@ -44,6 +46,8 @@ class TCPConnector {
     if (val && this._closed) return;
     const changed = this._connectionState !== val;
     this._connectionState = val;
+    if (val) this._connected = true;
+    this._holdWrites = val;   // messages from listeners go after those already queued
     // Internal cleanup also runs when the public state has not changed.
     if (this._onConnection) this._onConnection(val);
     if (!changed) return;
@@ -61,15 +65,14 @@ class TCPConnector {
 
   _sockInit(host, port){
     if (!createConnection){
-      try {
-        // @ts-ignore
-        import('net').then(module => {
-          createConnection = module.createConnection;
-          this._sockSetup(host, port);
-        });
-      }catch(error){
-        if(this.debug) console.log('Unable to import net module');
-      }
+      // @ts-ignore
+      import('net').then(module => {
+        createConnection = module.createConnection;
+        this._sockSetup(host, port);
+      }, error => {
+        if(this.debug) console.log('Unable to import net module', error);
+        this._onSockClose();
+      });
     }else{
       this._sockSetup(host, port);
     }
@@ -78,15 +81,22 @@ class TCPConnector {
   _sockSetup(host, port){
     if(this._closed || !createConnection) return;
     try{
-      this.sock = createConnection({ 'host': host, 'port': port });
+      const sock = createConnection({ 'host': host, 'port': port });
+      this.sock = Object.assign(sock, { unwritten: 0, send: data => {
+        sock.unwritten += data.length;
+        sock.write(data, error => {
+          if (error) return;
+          sock.unwritten -= data.length;
+          this._flush();
+        });
+      }});
       this.sock.setEncoding('utf8');
       this.sock.on('connect', this._onSockOpen.bind(this));
       this.sock.on('error', error => { if (this.debug) console.log('Connection failed:', error); });
       this.sock.on('close', this._onSockClose.bind(this));
-      this.sock.send = data => {this.sock.write(data);};
     } catch (error) {
-      if(this.debug) console.log('Connection failed to ', this.sock.host + ':' + this.sock.port);
-      return;
+      if(this.debug) console.log('Connection failed to ', host + ':' + port);
+      queueMicrotask(() => this._onSockClose());
     }
   }
 
@@ -94,13 +104,13 @@ class TCPConnector {
     if (this._closed || this._reconnectTimer !== null || this._firstConn || !this._keepAlive || this.sock.readyState == SOCKET_OPENING || this.sock.readyState == SOCKET_OPEN) return;
     this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null;
-      this.pendingOnOpen = [];
       this._sockSetup(this.url.hostname, this.url.port);
     }, this._reconnectTime);
   }
 
   _onSockClose() {
     if (this._closed) return;
+    this._onDisconnect();
     this._sendConnEvent(false);
     this._sockReconnect();
   }
@@ -111,20 +121,17 @@ class TCPConnector {
     this.sock.on('data', this._processSockData.bind(this));
     this._buf = '';
     this._sendConnEvent(true);
-    this.pendingOnOpen.forEach(cb => cb());
-    this.pendingOnOpen.length = 0;
+    this._holdWrites = false;
+    this._flush();
   }
 
   _processSockData(s){
     this._buf += s;
-    var lines = this._buf.split('\n');
-    lines.forEach((l, idx) => {
-      if (idx < lines.length-1){
-        if (l && this._onSockRx) this._onSockRx.call(this,l);
-      } else {
-        this._buf = l;
-      }
-    });
+    const lines = this._buf.split('\n');
+    this._buf = lines.pop();    // incomplete line
+    for (const l of lines) {
+      if (l && this._onSockRx) this._onSockRx.call(this,l);
+    }
   }
 
   toString(){
@@ -133,23 +140,20 @@ class TCPConnector {
     return s;
   }
 
-  /**
-  * Write a string to the connector
-  * @param {string} s - string to be written out of the connector to the master
-  * @return {boolean} - true if connect was able to write or queue the string to the underlying socket
-  */
-  write(s){
-    if (this._closed) return false;
-    if (!this.sock || this.sock.readyState == SOCKET_OPENING){
-      this.pendingOnOpen.push(() => {
-        this.sock.send(s+'\n');
-      });
-      return true;
-    } else if (this.sock.readyState == SOCKET_OPEN) {
-      this.sock.send(s+'\n');
-      return true;
-    }
-    return false;
+  get open() {
+    return !!this.sock && this.sock.readyState == SOCKET_OPEN;
+  }
+
+  get ended() {
+    return !this.sock || this.sock.destroyed;
+  }
+
+  get buffered() {
+    return this.sock && this.sock.unwritten || 0;
+  }
+
+  get busy() {
+    return this.sock.writableLength > 0;
   }
 
   /**
@@ -198,20 +202,20 @@ class TCPConnector {
   }
 
   /**
-  * Close the connector
+  * Close the connector, after sending what is queued if the connection is open
   */
   close(){
     if (this._closed) return;
     this._closed = true;
     clearTimeout(this._reconnectTimer);
     this._reconnectTimer = null;
-    this.pendingOnOpen.length = 0;
+    this._finish();
     if (this.sock) {
       this.sock.removeAllListeners('connect');
       this.sock.removeAllListeners('close');
       this.sock.removeAllListeners('data');
       // Keep the error listener to handle errors from an aborted connection.
-      if (this.sock.readyState == SOCKET_OPEN) {
+      if (this.open) {
         const sock = this.sock;
         // Drain incoming data so the socket sees the server's FIN and closes gracefully.
         // Destroying it with unread data sends an RST, and on Windows the server then
@@ -219,11 +223,12 @@ class TCPConnector {
         sock.resume();
         sock.end('{"alive": false}\n');
         // Force the close if the server keeps its side open.
-        const timer = setTimeout(() => sock.destroy(), CLOSE_TIMEOUT);
+        const timer = setTimeout(() => sock.destroy(), sock.writableLength ? CLOSE_BACKLOG_TIMEOUT : CLOSE_TIMEOUT);
         if (timer.unref) timer.unref();
         sock.once('close', () => clearTimeout(timer));
       } else this.sock.destroy();
     }
+    this._flush();
     this._sendConnEvent(false);
   }
 }
